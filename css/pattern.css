@@ -1,0 +1,576 @@
+/* Pattern Studio, Library & Properties Card */
+
+.pattern-studio-backdrop {
+  position: fixed;
+  inset: 0;
+  z-index: 260;
+  background: var(--backdrop-scrim);
+  backdrop-filter: blur(10px);
+  -webkit-backdrop-filter: blur(10px);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 12px;
+}
+
+.pattern-studio-shell {
+  width: min(1360px, 96vw);
+  height: min(860px, 92dvh);
+  background: var(--bg-surface);
+  border: 1px solid var(--border-strong);
+  border-radius: 14px;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+  box-shadow: var(--shadow-lg), inset 0 1px 0 var(--hairline-inner);
+  animation: modalEnter 150ms cubic-bezier(0.16, 1, 0.3, 1);
+}
+
+.pattern-studio-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 10px 14px;
+  background: var(--bg-elevated);
+  border-bottom: 1px solid var(--border-subtle);
+  flex-shrink: 0;
+}
+
+.pattern-studio-title-group {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+  flex: 1;
+}
+
+.pattern-name-input {
+  max-width: 220px;
+  height: 32px;
+  padding: 0 10px;
+  font-weight: 600;
+}
+
+.pattern-studio-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-shrink: 0;
+}
+
+.pattern-studio-body {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: row;
+  overflow: hidden;
+}
+
+.pattern-canvas-stage {
+  position: relative;
+  flex: 1;
+  min-width: 0;
+  min-height: 220px;
+  background: #11131a;
+  overflow: hidden;
+  touch-action: none;
+}
+
+.pattern-canvas-svg {
+  width: 100%;
+  height: 100%;
+  display: block;
+}
+
+.pattern-canvas-hud {
+  position: absolute;
+  top: 10px;
+  left: 10px;
+  right: 10px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  pointer-events: none;
+}
+
+.pattern-canvas-toolbar {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  padding: 4px;
+  background: var(--glass-elevated);
+  backdrop-filter: blur(12px);
+  -webkit-backdrop-filter: blur(12px);
+  border: 1px solid var(--border-strong);
+  box-shadow: var(--shadow-md);
+  border-radius: 9px;
+  pointer-events: auto;
+  flex-wrap: wrap;
+}
+
+.pattern-tool-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 4px;
+  height: 30px;
+  min-width: 30px;
+  padding: 0 8px;
+  border-radius: 6px;
+  font-size: 11px;
+  font-weight: 500;
+  color: var(--text-secondary);
+  background: transparent;
+  border: 1px solid transparent;
+  transition: background-color 120ms ease, color 120ms ease, border-color 120ms ease;
+}
+
+.pattern-tool-btn:hover {
+  background: var(--bg-hover);
+  color: var(--text-primary);
+}
+
+.pattern-tool-btn[data-active='true'] {
+  background: var(--accent-soft);
+  color: var(--accent-bright);
+  border-color: var(--accent-primary);
+}
+
+.pattern-canvas-bottom-hud {
+  position: absolute;
+  left: 10px;
+  right: 10px;
+  bottom: 10px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  pointer-events: none;
+}
+
+.pattern-status-chip {
+  pointer-events: auto;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 4px 10px;
+  border-radius: 7px;
+  background: var(--glass-elevated);
+  backdrop-filter: blur(10px);
+  -webkit-backdrop-filter: blur(10px);
+  border: 1px solid var(--border-subtle);
+  box-shadow: var(--shadow-sm);
+  font-size: 11px;
+  color: var(--text-secondary);
+}
+
+.pattern-status-chip[data-valid='true'] {
+  border-color: rgba(34, 197, 94, 0.45);
+  color: #4ade80;
+}
+
+.pattern-status-chip[data-valid='false'] {
+  border-color: rgba(245, 158, 11, 0.5);
+  color: #fbbf24;
+}
+
+.pattern-inspector {
+  width: 356px;
+  flex-shrink: 0;
+  background: var(--bg-surface);
+  border-left: 1px solid var(--border-subtle);
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+}
+
+.pattern-inspector-tabs {
+  display: flex;
+  border-bottom: 1px solid var(--border-subtle);
+  background: var(--bg-elevated);
+  padding: 4px;
+  gap: 4px;
+}
+
+.pattern-inspector-tab {
+  flex: 1;
+  height: 32px;
+  border-radius: 6px;
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--text-secondary);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.pattern-inspector-tab[data-active='true'] {
+  background: var(--accent-soft);
+  color: var(--accent-bright);
+}
+
+.pattern-inspector-scroll {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  padding: 12px;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.pattern-section {
+  background: var(--bg-elevated);
+  border: 1px solid var(--border-subtle);
+  border-radius: 8px;
+  padding: 10px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.pattern-section-title {
+  font-family: 'Plus Jakarta Sans', sans-serif;
+  font-size: 11.5px;
+  font-weight: 700;
+  letter-spacing: -0.01em;
+  color: var(--text-primary);
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+}
+
+.pattern-grid-2 {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 8px;
+}
+
+.pattern-grid-3 {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 6px;
+}
+
+.pattern-el-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  padding: 6px 8px;
+  border-radius: 6px;
+  border: 1px solid var(--border-subtle);
+  background: var(--bg-surface);
+  cursor: pointer;
+}
+
+.pattern-el-row[data-selected='true'] {
+  border-color: var(--accent-primary);
+  background: var(--accent-soft);
+}
+
+.pattern-color-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 4px 8px;
+  border-radius: 6px;
+  border: 1px solid var(--border-subtle);
+  background: var(--bg-surface);
+  font-size: 11px;
+}
+
+.pattern-color-swatch {
+  width: 18px;
+  height: 18px;
+  border-radius: 4px;
+  border: 1px solid rgba(255, 255, 255, 0.25);
+  flex-shrink: 0;
+}
+
+/* Library & Generator Modal */
+.pattern-lib-dialog {
+  width: min(960px, 95vw);
+  max-height: 90dvh;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+}
+
+.pattern-lib-body {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  padding: 14px;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.pattern-cat-strip {
+  display: flex;
+  gap: 6px;
+  overflow-x: auto;
+  padding-bottom: 4px;
+  flex-shrink: 0;
+}
+
+.pattern-cat-btn {
+  height: 30px;
+  padding: 0 10px;
+  border-radius: 6px;
+  font-size: 11px;
+  font-weight: 600;
+  white-space: nowrap;
+  border: 1px solid var(--border-subtle);
+  background: var(--bg-elevated);
+  color: var(--text-secondary);
+}
+
+.pattern-cat-btn[data-active='true'] {
+  background: var(--accent-soft);
+  color: var(--accent-bright);
+  border-color: var(--accent-primary);
+}
+
+.pattern-cards-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(156px, 1fr));
+  gap: 10px;
+}
+
+.pattern-card {
+  border: 1px solid var(--border-subtle);
+  background: var(--bg-elevated);
+  border-radius: 10px;
+  overflow: hidden;
+  display: flex;
+  flex-direction: column;
+  box-shadow: inset 0 1px 0 var(--hairline-inner);
+  transition: border-color 140ms ease, transform 140ms ease, box-shadow 140ms ease;
+}
+
+.pattern-card:hover {
+  border-color: var(--accent-primary);
+  transform: translateY(-1px);
+  box-shadow: var(--shadow-sm);
+}
+
+.pattern-card-thumb {
+  width: 100%;
+  aspect-ratio: 1 / 1;
+  background: #131620;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+  overflow: hidden;
+}
+
+.pattern-card-thumb svg {
+  width: 100%;
+  height: 100%;
+  display: block;
+}
+
+.pattern-card-meta {
+  padding: 8px;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.pattern-card-title {
+  font-size: 12px;
+  font-weight: 600;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.pattern-card-actions {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 4px;
+}
+
+.pattern-gen-layout {
+  display: grid;
+  grid-template-columns: 280px 1fr;
+  gap: 14px;
+  align-items: start;
+}
+
+.pattern-gen-preview-box {
+  background: var(--bg-elevated);
+  border: 1px solid var(--border-subtle);
+  border-radius: 10px;
+  padding: 12px;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  align-items: center;
+}
+
+.pattern-gen-preview-svg {
+  width: 240px;
+  height: 240px;
+  border-radius: 8px;
+  overflow: hidden;
+  border: 1px solid var(--border-strong);
+}
+
+/* Properties Panel Pattern Summary Card */
+.prop-pattern-card {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 8px;
+  border-radius: 8px;
+  border: 1px solid var(--border-subtle);
+  background: var(--bg-elevated);
+}
+
+.prop-pattern-thumb {
+  width: 52px;
+  height: 52px;
+  border-radius: 6px;
+  overflow: hidden;
+  border: 1px solid var(--border-strong);
+  flex-shrink: 0;
+}
+
+.prop-pattern-thumb svg {
+  width: 100%;
+  height: 100%;
+  display: block;
+}
+
+@media (max-width: 768px) {
+  .pattern-studio-backdrop {
+    padding: 0;
+  }
+
+  .pattern-studio-shell {
+    width: 100vw;
+    height: 100dvh;
+    max-height: none;
+    border-radius: 0;
+    border: none;
+  }
+
+  .pattern-studio-header {
+    padding: 8px 10px;
+  }
+
+  .pattern-name-input {
+    max-width: 136px;
+    height: 36px;
+  }
+
+  .pattern-studio-body {
+    flex-direction: column;
+  }
+
+  .pattern-canvas-stage {
+    flex: 1 1 52%;
+    min-height: 210px;
+  }
+
+  .pattern-inspector {
+    width: 100%;
+    height: 46%;
+    border-left: none;
+    border-top: 1px solid var(--border-strong);
+  }
+
+  .pattern-inspector-tab {
+    min-height: 42px;
+    font-size: 12px;
+  }
+
+  .pattern-tool-btn {
+    min-height: 38px;
+    min-width: 38px;
+    padding: 0 10px;
+    font-size: 12px;
+  }
+
+  .pattern-gen-layout {
+    grid-template-columns: 1fr;
+  }
+
+  .pattern-cards-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
+
+/* Liquid Glass & Liquid Glass Ultra (Pesado) Pattern Studio */
+:is(html.liquid-glass, html.liquid-glass-heavy) .pattern-studio-backdrop {
+  background: var(--lg-scrim);
+  backdrop-filter: none;
+  -webkit-backdrop-filter: none;
+}
+
+:is(html.liquid-glass, html.liquid-glass-heavy) .pattern-studio-shell {
+  border-radius: 24px;
+  isolation: isolate;
+  background: var(--lg-surface-heavy);
+  backdrop-filter: var(--lg-blur-heavy);
+  -webkit-backdrop-filter: var(--lg-blur-heavy);
+  border: 1px solid var(--border-strong);
+  box-shadow: var(--shadow-lg), var(--lg-specular);
+}
+
+:is(html.liquid-glass, html.liquid-glass-heavy) .pattern-studio-header,
+:is(html.liquid-glass, html.liquid-glass-heavy) .pattern-inspector,
+:is(html.liquid-glass, html.liquid-glass-heavy) .pattern-inspector-tabs {
+  background: transparent;
+  border-color: var(--border-subtle);
+}
+
+:is(html.liquid-glass, html.liquid-glass-heavy) .pattern-canvas-toolbar,
+:is(html.liquid-glass, html.liquid-glass-heavy) .pattern-status-chip {
+  border-radius: 14px;
+  background: var(--lg-surface-heavy);
+  backdrop-filter: none;
+  -webkit-backdrop-filter: none;
+  border: 1px solid var(--border-strong);
+  box-shadow: var(--shadow-md), var(--lg-specular);
+}
+
+:is(html.liquid-glass, html.liquid-glass-heavy) .pattern-section,
+:is(html.liquid-glass, html.liquid-glass-heavy) .pattern-card,
+:is(html.liquid-glass, html.liquid-glass-heavy) .pattern-gen-preview-box,
+:is(html.liquid-glass, html.liquid-glass-heavy) .prop-pattern-card {
+  border-radius: 14px;
+  background: var(--lg-card-bg);
+  border: 1px solid var(--lg-card-border);
+  box-shadow: var(--shadow-sm), var(--lg-specular);
+}
+
+:is(html.liquid-glass, html.liquid-glass-heavy) .pattern-tool-btn,
+:is(html.liquid-glass, html.liquid-glass-heavy) .pattern-inspector-tab {
+  border-radius: 10px;
+}
+
+:is(html.liquid-glass, html.liquid-glass-heavy) .pattern-tool-btn[data-active='true'],
+:is(html.liquid-glass, html.liquid-glass-heavy) .pattern-inspector-tab[data-active='true'] {
+  background: var(--lg-active-bg);
+  border: 1px solid var(--lg-active-border);
+  box-shadow: var(--lg-specular);
+}
+
+:is(html.liquid-glass, html.liquid-glass-heavy) .pattern-status-chip[data-valid='true'] {
+  color: var(--lg-ok-color);
+  border-color: rgba(52, 211, 153, 0.38);
+}
+
+:is(html.liquid-glass, html.liquid-glass-heavy) .pattern-status-chip[data-valid='false'] {
+  color: var(--lg-warn-color);
+  border-color: rgba(251, 191, 36, 0.44);
+}
+

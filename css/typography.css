@@ -1,0 +1,316 @@
+.text-editor-overlay {
+  position: fixed;
+  inset: 0;
+  z-index: 100;
+  display: flex;
+  flex-direction: column;
+  background-color: var(--bg-canvas);
+  color: var(--text-primary);
+}
+
+.text-editor-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: var(--safe-top) 16px 0;
+  height: calc(56px + var(--safe-top));
+  background: var(--bg-surface);
+  border-bottom: 1px solid var(--border-subtle);
+  flex-shrink: 0;
+}
+
+.text-editor-main {
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+  min-height: 0;
+}
+
+@media (min-width: 1024px) {
+  .text-editor-main {
+    flex-direction: row;
+  }
+}
+
+.text-editor-left {
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+  min-height: 0;
+  border-bottom: 1px solid var(--border-subtle);
+}
+
+@media (min-width: 1024px) {
+  .text-editor-left {
+    border-bottom: none;
+    border-right: 1px solid var(--border-subtle);
+  }
+}
+
+.text-preview-stage {
+  flex: 1;
+  min-height: 150px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 16px;
+  overflow: auto;
+  background-image: radial-gradient(circle at 1px 1px, var(--bg-canvas-dot) 1px, transparent 0);
+  background-size: 20px 20px;
+}
+
+.text-preview-box {
+  background: var(--bg-surface);
+  border: 1px solid var(--border-strong);
+  border-radius: 12px;
+  padding: 14px;
+  box-shadow: var(--shadow-md), inset 0 1px 0 var(--hairline-inner);
+  max-width: 100%;
+  overflow: auto;
+}
+
+.text-editor-tools {
+  width: 100%;
+  max-height: 48vh;
+  display: flex;
+  flex-direction: column;
+  background: var(--bg-surface);
+  overflow: hidden;
+}
+
+@media (min-width: 1024px) {
+  .text-editor-tools {
+    width: 420px;
+    max-height: none;
+  }
+}
+
+.text-tabs-grid {
+  display: grid;
+  grid-template-columns: repeat(4, 1fr);
+  border-bottom: 1px solid var(--border-subtle);
+  flex-shrink: 0;
+}
+
+.text-tab-btn {
+  padding: 11px 6px;
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--text-secondary);
+  border-bottom: 2px solid transparent;
+  white-space: nowrap;
+  transition: color 120ms ease, background-color 120ms ease, border-color 120ms ease;
+}
+
+.text-tab-btn:hover {
+  color: var(--text-primary);
+}
+
+.text-tab-btn[data-active="true"] {
+  color: var(--accent-bright);
+  border-bottom-color: var(--accent-primary);
+  background: var(--accent-soft);
+}
+
+.text-editor-footer {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 10px;
+  padding: 12px 16px calc(12px + var(--safe-bottom));
+  background: var(--bg-surface);
+  border-top: 1px solid var(--border-subtle);
+  flex-shrink: 0;
+}
+
+.spellcheck-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 4px 8px;
+  border-radius: 6px;
+  background: var(--bg-elevated);
+  border: 1px solid var(--border-subtle);
+  font-size: 11px;
+}
+
+.spellcheck-error-word {
+  text-decoration: underline wavy var(--danger);
+  text-underline-offset: 3px;
+  font-weight: 600;
+}
+
+/* Rich Text Contextual Bar & Inspector */
+.rich-ctx-bar {
+  gap: 5px;
+}
+
+.rich-scope-tag {
+  display: inline-flex;
+  align-items: center;
+  height: 24px;
+  padding: 0 8px;
+  border-radius: 6px;
+  font-size: 11px;
+  font-weight: 600;
+  letter-spacing: 0.01em;
+  color: var(--accent-bright);
+  background: var(--accent-soft);
+  border: 1px solid var(--border-accent);
+  white-space: nowrap;
+  flex-shrink: 0;
+}
+
+.rich-size-input {
+  width: 50px !important;
+  height: 28px !important;
+  padding: 0 4px !important;
+  text-align: center;
+  font-size: 11px !important;
+  flex-shrink: 0;
+}
+
+.rich-color-pill {
+  position: relative;
+  overflow: hidden;
+  cursor: pointer;
+}
+
+.rich-color-dot {
+  width: 11px;
+  height: 11px;
+  border-radius: 999px;
+  display: inline-block;
+  flex-shrink: 0;
+  border: 1px solid rgba(255, 255, 255, 0.28);
+}
+
+.sr-color-input {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  opacity: 0;
+  cursor: pointer;
+}
+
+.rich-subtabs {
+  display: flex;
+  gap: 2px;
+  border-bottom: 1px solid var(--border-subtle);
+}
+
+.rich-runs-list {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  max-height: 220px;
+  overflow-y: auto;
+}
+
+.rich-run-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  width: 100%;
+  text-align: left;
+  padding: 6px 8px;
+  border-radius: 6px;
+  background: var(--bg-surface);
+  border: 1px solid var(--border-subtle);
+  color: var(--text-primary);
+  font-size: 11.5px;
+  cursor: pointer;
+  transition: background-color 120ms ease, border-color 120ms ease;
+}
+
+.rich-run-row:hover {
+  background: var(--bg-hover);
+}
+
+.rich-run-row[data-active="true"] {
+  background: var(--accent-soft);
+  border-color: var(--accent-primary);
+}
+
+.rich-run-snippet {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  max-width: 124px;
+  padding: 1px 4px;
+  border-radius: 3px;
+}
+
+.text-editor-stats {
+  font-size: 11px;
+  color: var(--text-muted);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+@keyframes caretBlink {
+  0%, 49% {
+    opacity: 1;
+  }
+  50%, 100% {
+    opacity: 0.15;
+  }
+}
+
+.text-caret-pulse {
+  animation: caretBlink 1s steps(1, end) infinite;
+}
+
+/* Liquid Glass & Liquid Glass Ultra (Pesado) Rich Text Studio */
+html.liquid-glass .text-editor-overlay {
+  background:
+    radial-gradient(60% 50% at 12% 10%, rgba(125, 186, 255, 0.34) 0%, transparent 66%),
+    radial-gradient(52% 52% at 88% 88%, rgba(114, 214, 234, 0.24) 0%, transparent 66%),
+    linear-gradient(155deg, #e7eef9 0%, #dce5f4 52%, #e4ebf7 100%);
+}
+
+html.liquid-glass-heavy .text-editor-overlay {
+  background:
+    radial-gradient(64% 52% at 10% 8%, rgba(41, 151, 255, 0.26) 0%, transparent 66%),
+    radial-gradient(52% 52% at 88% 88%, rgba(99, 102, 241, 0.22) 0%, transparent 66%),
+    linear-gradient(155deg, #060913 0%, #0b1222 52%, #090e1c 100%);
+}
+
+:is(html.liquid-glass, html.liquid-glass-heavy) .text-editor-header,
+:is(html.liquid-glass, html.liquid-glass-heavy) .text-editor-tools,
+:is(html.liquid-glass, html.liquid-glass-heavy) .text-editor-footer {
+  isolation: isolate;
+  background: var(--lg-panel-bg);
+  backdrop-filter: var(--lg-blur-heavy);
+  -webkit-backdrop-filter: var(--lg-blur-heavy);
+  border-color: var(--border-subtle);
+}
+
+:is(html.liquid-glass, html.liquid-glass-heavy) .text-tab-btn {
+  border-radius: 10px;
+  border: 1px solid transparent;
+}
+
+:is(html.liquid-glass, html.liquid-glass-heavy) .text-tab-btn:hover {
+  background: var(--lg-hover-bg);
+}
+
+:is(html.liquid-glass, html.liquid-glass-heavy) .text-tab-btn[data-active="true"] {
+  background: var(--lg-active-bg);
+  border-color: var(--lg-active-border);
+  box-shadow: var(--lg-specular);
+}
+
+:is(html.liquid-glass, html.liquid-glass-heavy) .text-preview-box,
+:is(html.liquid-glass, html.liquid-glass-heavy) .rich-run-row,
+:is(html.liquid-glass, html.liquid-glass-heavy) .spellcheck-chip {
+  border-radius: 13px;
+  background: var(--lg-card-bg);
+  border: 1px solid var(--lg-card-border);
+  box-shadow: var(--shadow-sm), var(--lg-specular);
+}
+
+

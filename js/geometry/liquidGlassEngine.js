@@ -1,0 +1,2033 @@
+import { anchorsToSvgPath, getResolvedSubpaths, pathObjectToSvgPath, shapeToAnchors } from './pathParser.js';
+import { clamp } from './math.js';
+import { formatHex, parseColorString } from '../color/colorEngine.js';
+
+export const LIQUID_GLASS_SUPPORTED_KINDS = new Set(['shape', 'path', 'text', 'image', 'group']);
+
+export const DEFAULT_LIQUID_GLASS_CONFIG = {
+  enabled: false,
+  presetId: 'crystal',
+  blur: 18,
+  refraction: 34,
+  ior: 1.52,
+  lightRefraction: 1.45,
+  dispersion: 0.85,
+  saturation: 1.8,
+  brightness: 1.15,
+  tintColor: '#FFFFFF',
+  tintOpacity: 0.16,
+  specularIntensity: 0.82,
+  specularAngle: -42,
+  innerGlow: 0.80,
+  frostGrain: 0.04,
+  edgeThickness: 1.5,
+  edgeRefraction: 1.6,
+  edgeColor: '#FFFFFF',
+  edgeOpacity: 0.62,
+  shadowOpacity: 0.28,
+  shadowBlur: 20,
+  shadowOffsetY: 10,
+  keepObjectFill: false,
+  temperature: 20,
+  heatZones: [],
+};
+
+export const GLASS_MIN_TEMP_C = 0;
+export const GLASS_MAX_TEMP_C = 3000;
+
+export const GLASS_THERMAL_PRESETS = [
+  { id: 'ambient', label: 'Ambiente', shortLabel: '20°C', tempC: 20, swatch: '#94A3B8' },
+  { id: 'anneal', label: 'Recozer', shortLabel: '620°C', tempC: 620, swatch: '#B91C1C' },
+  { id: 'soften', label: 'Amolecer', shortLabel: '950°C', tempC: 950, swatch: '#EA580C' },
+  { id: 'molten', label: 'Fundido', shortLabel: '1450°C', tempC: 1450, swatch: '#F59E0B' },
+  { id: 'whiteHot', label: 'Incandescente', shortLabel: '2200°C', tempC: 2200, swatch: '#FEF08A' },
+  { id: 'plasma', label: 'Plasma', shortLabel: '3000°C', tempC: 3000, swatch: '#E0F2FE' },
+];
+
+const BLACKBODY_STOPS_C = [
+  { t: 0, core: '#94A3B8', mid: '#64748B', outer: '#334155', aura: '#475569' },
+  { t: 480, core: '#7F1D1D', mid: '#581212', outer: '#3B0A0A', aura: '#7F1D1D' },
+  { t: 620, core: '#DC2626', mid: '#991B1B', outer: '#450A0A', aura: '#B91C1C' },
+  { t: 920, core: '#FB923C', mid: '#EA580C', outer: '#9A3412', aura: '#EA580C' },
+  { t: 1350, core: '#FDE047', mid: '#F59E0B', outer: '#C2410C', aura: '#F97316' },
+  { t: 1850, core: '#FEF9C3', mid: '#FACC15', outer: '#EA580C', aura: '#FBBF24' },
+  { t: 2450, core: '#FFFFFF', mid: '#FEF3C7', outer: '#F59E0B', aura: '#FDE68A' },
+  { t: 3000, core: '#F0F9FF', mid: '#BAE6FD', outer: '#FDE68A', aura: '#7DD3FC' },
+];
+
+function lerpColorHex(hexA, hexB, t) {
+  const a = parseColorString(hexA) || { r: 255, g: 255, b: 255 };
+  const b = parseColorString(hexB) || { r: 255, g: 255, b: 255 };
+  const k = clamp(t, 0, 1);
+  return formatHex(
+    {
+      r: Math.round(a.r + (b.r - a.r) * k),
+      g: Math.round(a.g + (b.g - a.g) * k),
+      b: Math.round(a.b + (b.b - a.b) * k),
+      a: 255,
+    },
+    { includeHash: true }
+  );
+}
+
+/**
+ * Solves glass thermodynamic, blackbody radiation, viscosity/melt softening,
+ * thermo-optic refractive index drift, and convective heat-haze state for 0..3000 °C.
+ */
+export function computeGlassThermalState(tempInput = 20) {
+  const tempC = clamp(Number.isFinite(Number(tempInput)) ? Number(tempInput) : 20, GLASS_MIN_TEMP_C, GLASS_MAX_TEMP_C);
+  const kelvin = tempC + 273.15;
+
+  let lo = BLACKBODY_STOPS_C[0];
+  let hi = BLACKBODY_STOPS_C[BLACKBODY_STOPS_C.length - 1];
+  for (let i = 0; i < BLACKBODY_STOPS_C.length - 1; i++) {
+    if (tempC >= BLACKBODY_STOPS_C[i].t && tempC <= BLACKBODY_STOPS_C[i + 1].t) {
+      lo = BLACKBODY_STOPS_C[i];
+      hi = BLACKBODY_STOPS_C[i + 1];
+      break;
+    }
+  }
+  const span = Math.max(1, hi.t - lo.t);
+  const frac = clamp((tempC - lo.t) / span, 0, 1);
+  const coreHex = lerpColorHex(lo.core, hi.core, frac);
+  const midHex = lerpColorHex(lo.mid, hi.mid, frac);
+  const outerHex = lerpColorHex(lo.outer, hi.outer, frac);
+  const auraHex = lerpColorHex(lo.aura, hi.aura, frac);
+
+  // Draper point (~525 °C) marks visible thermal blackbody incandescence in glass
+  const draperNorm = clamp((tempC - 500) / 2500, 0, 1);
+  const glowIntensity = tempC <= 500 ? 0 : clamp(Math.pow(draperNorm, 0.72), 0, 1);
+
+  // Viscosity drop / meniscus softening spans 450 °C -> 1850 °C
+  const meltFactor = tempC <= 450 ? 0 : clamp((tempC - 450) / 1400, 0, 1);
+  // Convective heat shimmer grows cleanly from 320 °C -> 3000 °C
+  const heatShimmer = tempC <= 320 ? 0 : clamp(Math.pow((tempC - 320) / 2680, 0.85), 0, 1);
+  // Glass dn/dT shifts optical index subtly (+ up to ~0.12 at molten plasma)
+  const thermoOpticDeltaN = Number(clamp((tempC - 20) * 0.000042, -0.002, 0.13).toFixed(4));
+
+  let phaseId = 'solid';
+  let phaseLabel = 'Sólido';
+  let badgeColor = '#94A3B8';
+  if (tempC >= 2300) {
+    phaseId = 'plasma';
+    phaseLabel = 'Plasma Vítreo';
+    badgeColor = '#BAE6FD';
+  } else if (tempC >= 1500) {
+    phaseId = 'incandescent';
+    phaseLabel = 'Branco Incandescente';
+    badgeColor = '#FEF08A';
+  } else if (tempC >= 850) {
+    phaseId = 'molten';
+    phaseLabel = 'Vidro Fundido';
+    badgeColor = '#FB923C';
+  } else if (tempC >= 450) {
+    phaseId = 'softening';
+    phaseLabel = 'Amolecimento';
+    badgeColor = '#EF4444';
+  } else if (tempC >= 150) {
+    phaseId = 'warm';
+    phaseLabel = 'Aquecido';
+    badgeColor = '#F59E0B';
+  }
+
+  return {
+    tempC,
+    kelvin: Number(kelvin.toFixed(2)),
+    phaseId,
+    phaseLabel,
+    badgeColor,
+    coreHex,
+    midHex,
+    outerHex,
+    auraHex,
+    glowIntensity,
+    meltFactor,
+    heatShimmer,
+    thermoOpticDeltaN,
+    convectionScale: Number((heatShimmer * 14).toFixed(2)),
+    auraOpacity: Number(clamp(glowIntensity * 0.72, 0, 0.72).toFixed(3)),
+    auraBlur: Number(clamp(10 + glowIntensity * 28, 8, 38).toFixed(1)),
+  };
+}
+
+export const LIQUID_GLASS_PRESETS = [
+  {
+    id: 'crystal',
+    name: 'Liquid Cristal',
+    shortName: 'Cristal',
+    swatch: 'linear-gradient(135deg, rgba(255,255,255,0.88), rgba(186,230,253,0.45) 55%, rgba(255,255,255,0.65))',
+    config: {
+      enabled: true,
+      presetId: 'crystal',
+      blur: 18,
+      refraction: 36,
+      ior: 1.52,
+      lightRefraction: 1.55,
+      dispersion: 0.90,
+      saturation: 1.85,
+      brightness: 1.16,
+      tintColor: '#FFFFFF',
+      tintOpacity: 0.14,
+      specularIntensity: 0.86,
+      specularAngle: -42,
+      innerGlow: 0.85,
+      frostGrain: 0.03,
+      edgeThickness: 1.5,
+      edgeColor: '#FFFFFF',
+      edgeOpacity: 0.65,
+      shadowOpacity: 0.28,
+      shadowBlur: 22,
+      shadowOffsetY: 10,
+      keepObjectFill: false,
+    },
+  },
+  {
+    id: 'frosted',
+    name: 'Vidro Fosco',
+    shortName: 'Fosco',
+    swatch: 'linear-gradient(135deg, rgba(248,250,252,0.92), rgba(203,213,225,0.68))',
+    config: {
+      enabled: true,
+      presetId: 'frosted',
+      blur: 26,
+      refraction: 22,
+      ior: 1.48,
+      lightRefraction: 1.15,
+      dispersion: 0.48,
+      saturation: 1.52,
+      brightness: 1.14,
+      tintColor: '#F8FAFC',
+      tintOpacity: 0.28,
+      specularIntensity: 0.54,
+      specularAngle: -35,
+      innerGlow: 0.62,
+      frostGrain: 0.20,
+      edgeThickness: 1.3,
+      edgeColor: '#FFFFFF',
+      edgeOpacity: 0.52,
+      shadowOpacity: 0.24,
+      shadowBlur: 18,
+      shadowOffsetY: 8,
+      keepObjectFill: false,
+    },
+  },
+  {
+    id: 'obsidian',
+    name: 'Obsidian Escuro',
+    shortName: 'Obsidian',
+    swatch: 'linear-gradient(135deg, rgba(30,41,59,0.92), rgba(15,23,42,0.85) 60%, rgba(148,163,184,0.38))',
+    config: {
+      enabled: true,
+      presetId: 'obsidian',
+      blur: 20,
+      refraction: 30,
+      ior: 1.58,
+      lightRefraction: 1.35,
+      dispersion: 0.78,
+      saturation: 1.70,
+      brightness: 0.88,
+      tintColor: '#0B1020',
+      tintOpacity: 0.45,
+      specularIntensity: 0.74,
+      specularAngle: -45,
+      innerGlow: 0.66,
+      frostGrain: 0.05,
+      edgeThickness: 1.4,
+      edgeColor: '#E2E8F0',
+      edgeOpacity: 0.40,
+      shadowOpacity: 0.42,
+      shadowBlur: 24,
+      shadowOffsetY: 12,
+      keepObjectFill: false,
+    },
+  },
+  {
+    id: 'prism',
+    name: 'Prisma Cromático',
+    shortName: 'Prisma',
+    swatch: 'linear-gradient(135deg, rgba(56,189,248,0.68), rgba(244,114,182,0.52) 50%, rgba(255,255,255,0.78))',
+    config: {
+      enabled: true,
+      presetId: 'prism',
+      blur: 14,
+      refraction: 50,
+      ior: 1.78,
+      lightRefraction: 1.85,
+      dispersion: 1.85,
+      saturation: 2.15,
+      brightness: 1.18,
+      tintColor: '#E0F2FE',
+      tintOpacity: 0.12,
+      specularIntensity: 0.96,
+      specularAngle: -50,
+      innerGlow: 0.95,
+      frostGrain: 0.02,
+      edgeThickness: 1.8,
+      edgeColor: '#FFFFFF',
+      edgeOpacity: 0.78,
+      shadowOpacity: 0.30,
+      shadowBlur: 24,
+      shadowOffsetY: 10,
+      keepObjectFill: false,
+    },
+  },
+  {
+    id: 'polar',
+    name: 'Gelo Polar',
+    shortName: 'Gelo',
+    swatch: 'linear-gradient(135deg, rgba(186,230,253,0.85), rgba(56,189,248,0.45))',
+    config: {
+      enabled: true,
+      presetId: 'polar',
+      blur: 22,
+      refraction: 36,
+      ior: 1.33,
+      lightRefraction: 1.48,
+      dispersion: 1.10,
+      saturation: 1.68,
+      brightness: 1.14,
+      tintColor: '#E0F2FE',
+      tintOpacity: 0.18,
+      specularIntensity: 0.85,
+      specularAngle: -40,
+      innerGlow: 0.82,
+      frostGrain: 0.03,
+      edgeThickness: 1.5,
+      edgeColor: '#FFFFFF',
+      edgeOpacity: 0.65,
+      shadowOpacity: 0.26,
+      shadowBlur: 20,
+      shadowOffsetY: 9,
+      keepObjectFill: false,
+    },
+  },
+
+  {
+    id: 'amber',
+    name: 'Âmbar Dourado',
+    shortName: 'Âmbar',
+    swatch: 'linear-gradient(135deg, rgba(253,230,138,0.85), rgba(245,158,11,0.48))',
+    config: {
+      enabled: true,
+      presetId: 'amber',
+      blur: 16,
+      refraction: 20,
+      ior: 1.54,
+      lightRefraction: 0.95,
+      dispersion: 0.72,
+      saturation: 1.7,
+      brightness: 1.1,
+      tintColor: '#F59E0B',
+      tintOpacity: 0.20,
+      specularIntensity: 0.80,
+      specularAngle: -38,
+      innerGlow: 0.72,
+      frostGrain: 0.06,
+      edgeThickness: 1.5,
+      edgeColor: '#FDE68A',
+      edgeOpacity: 0.56,
+      shadowOpacity: 0.30,
+      shadowBlur: 20,
+      shadowOffsetY: 10,
+      keepObjectFill: false,
+    },
+  },
+];
+
+export function canObjectUseLiquidGlass(obj) {
+  return Boolean(obj && LIQUID_GLASS_SUPPORTED_KINDS.has(obj.kind));
+}
+
+export function hasActiveLiquidGlass(obj) {
+  return Boolean(obj && canObjectUseLiquidGlass(obj) && obj.liquidGlass?.enabled);
+}
+
+export function normalizeLiquidGlassConfig(raw) {
+  const src = raw && typeof raw === 'object' ? raw : {};
+  const preset = LIQUID_GLASS_PRESETS.find((p) => p.id === src.presetId);
+  const base = preset ? { ...DEFAULT_LIQUID_GLASS_CONFIG, ...preset.config } : { ...DEFAULT_LIQUID_GLASS_CONFIG };
+  const num = (v, fb, lo, hi) => {
+    const n = Number(v);
+    return Number.isFinite(n) ? clamp(n, lo, hi) : fb;
+  };
+  return {
+    enabled: Boolean(src.enabled),
+    presetId: typeof src.presetId === 'string' && src.presetId ? src.presetId : base.presetId,
+    blur: num(src.blur, base.blur, 0, 60),
+    refraction: num(src.refraction, base.refraction, 0, 50),
+    ior: num(src.ior, base.ior, 1.0, 2.4),
+    lightRefraction: num(src.lightRefraction, base.lightRefraction, 0, 2.5),
+    dispersion: num(src.dispersion, base.dispersion, 0, 2.5),
+    saturation: num(src.saturation, base.saturation, 0.4, 3),
+    brightness: num(src.brightness, base.brightness, 0.5, 1.8),
+    tintColor: typeof src.tintColor === 'string' && src.tintColor.trim() ? src.tintColor.trim() : base.tintColor,
+    tintOpacity: num(src.tintOpacity, base.tintOpacity, 0, 0.9),
+    specularIntensity: num(src.specularIntensity, base.specularIntensity, 0, 1),
+    specularAngle: num(src.specularAngle, base.specularAngle, -180, 180),
+    innerGlow: num(src.innerGlow, base.innerGlow, 0, 1),
+    frostGrain: num(src.frostGrain, base.frostGrain, 0, 0.5),
+    edgeThickness: num(src.edgeThickness, base.edgeThickness, 0, 12),
+    edgeRefraction: num(src.edgeRefraction, base.edgeRefraction, 0.2, 4.0),
+    edgeColor: typeof src.edgeColor === 'string' && src.edgeColor.trim() ? src.edgeColor.trim() : base.edgeColor,
+    edgeOpacity: num(src.edgeOpacity, base.edgeOpacity, 0, 1),
+    shadowOpacity: num(src.shadowOpacity, base.shadowOpacity, 0, 0.9),
+    shadowBlur: num(src.shadowBlur, base.shadowBlur, 0, 60),
+    shadowOffsetY: num(src.shadowOffsetY, base.shadowOffsetY, -40, 50),
+    keepObjectFill: Boolean(src.keepObjectFill),
+    temperature: num(src.temperature, base.temperature, GLASS_MIN_TEMP_C, GLASS_MAX_TEMP_C),
+    heatZones: Array.isArray(src.heatZones)
+      ? src.heatZones
+          .filter((z) => z && Number.isFinite(Number(z.nx)) && Number.isFinite(Number(z.ny)))
+          .slice(-24)
+          .map((z) => ({
+            nx: clamp(Number(z.nx), -0.1, 1.1),
+            ny: clamp(Number(z.ny), -0.1, 1.1),
+            radiusNorm: clamp(Number(z.radiusNorm) || 0.25, 0.05, 1.25),
+            temp: clamp(Number(z.temp) || 20, GLASS_MIN_TEMP_C, GLASS_MAX_TEMP_C),
+          }))
+      : [],
+  };
+}
+
+export function createLiquidGlassFromPreset(presetId = 'crystal', overrides = {}) {
+  const preset = LIQUID_GLASS_PRESETS.find((p) => p.id === presetId) || LIQUID_GLASS_PRESETS[0];
+  return normalizeLiquidGlassConfig({
+    ...preset.config,
+    ...overrides,
+    enabled: overrides.enabled !== undefined ? overrides.enabled : true,
+    presetId: preset.id,
+  });
+}
+
+// =========================================================================
+// Exact 2D Affine Matrix Math matching computeObjectTransformString
+// Matrix form: [a, b, c, d, e, f] => x' = a*x + c*y + e, y' = b*x + d*y + f
+// =========================================================================
+
+export function multiplyAffine(m1, m2) {
+  return [
+    m1[0] * m2[0] + m1[2] * m2[1],
+    m1[1] * m2[0] + m1[3] * m2[1],
+    m1[0] * m2[2] + m1[2] * m2[3],
+    m1[1] * m2[2] + m1[3] * m2[3],
+    m1[0] * m2[4] + m1[2] * m2[5] + m1[4],
+    m1[1] * m2[4] + m1[3] * m2[5] + m1[5],
+  ];
+}
+
+export function invertAffineMatrix(m) {
+  const [a, b, c, d, e, f] = m;
+  const det = a * d - b * c;
+  if (!Number.isFinite(det) || Math.abs(det) < 1e-10) {
+    return [1, 0, 0, 1, 0, 0];
+  }
+  const invDet = 1 / det;
+  return [
+    d * invDet,
+    -b * invDet,
+    -c * invDet,
+    a * invDet,
+    (c * f - d * e) * invDet,
+    (b * e - a * f) * invDet,
+  ];
+}
+
+export function applyAffineToPoint(m, pt) {
+  return {
+    x: m[0] * pt.x + m[2] * pt.y + m[4],
+    y: m[1] * pt.x + m[3] * pt.y + m[5],
+  };
+}
+
+export function formatSvgMatrix(m, precision = 5) {
+  const fmt = (n) => {
+    const v = Math.abs(n) < 1e-9 ? 0 : n;
+    return Number(v.toFixed(precision));
+  };
+  return `matrix(${fmt(m[0])}, ${fmt(m[1])}, ${fmt(m[2])}, ${fmt(m[3])}, ${fmt(m[4])}, ${fmt(m[5])})`;
+}
+
+export function buildObjectLocalMatrix(obj, offsetX = 0, offsetY = 0) {
+  const tr = obj?.transform || {};
+  const relX = (tr.x || 0) - offsetX;
+  const relY = (tr.y || 0) - offsetY;
+  const width = tr.width || 0;
+  const height = tr.height || 0;
+  const px = width * (tr.pivotX ?? 0.5);
+  const py = height * (tr.pivotY ?? 0.5);
+
+  let m = [1, 0, 0, 1, relX, relY];
+
+  if (tr.rotation) {
+    const rad = (tr.rotation * Math.PI) / 180;
+    const cos = Math.cos(rad);
+    const sin = Math.sin(rad);
+    m = multiplyAffine(m, [1, 0, 0, 1, px, py]);
+    m = multiplyAffine(m, [cos, sin, -sin, cos, 0, 0]);
+    m = multiplyAffine(m, [1, 0, 0, 1, -px, -py]);
+  }
+
+  if (tr.skewX || tr.skewY) {
+    m = multiplyAffine(m, [1, 0, 0, 1, px, py]);
+    if (tr.skewX) {
+      const tx = Math.tan((tr.skewX * Math.PI) / 180);
+      m = multiplyAffine(m, [1, 0, tx, 1, 0, 0]);
+    }
+    if (tr.skewY) {
+      const ty = Math.tan((tr.skewY * Math.PI) / 180);
+      m = multiplyAffine(m, [1, ty, 0, 1, 0, 0]);
+    }
+    m = multiplyAffine(m, [1, 0, 0, 1, -px, -py]);
+  }
+
+  if (tr.flipX || tr.flipY) {
+    const sx = tr.flipX ? -1 : 1;
+    const sy = tr.flipY ? -1 : 1;
+    const fx = tr.flipX ? width : 0;
+    const fy = tr.flipY ? height : 0;
+    m = multiplyAffine(m, [sx, 0, 0, sy, fx, fy]);
+  }
+
+  return m;
+}
+
+export function computeCumulativeWorldMatrix(obj, doc, rootOffsetX = 0, rootOffsetY = 0) {
+  if (!obj) return [1, 0, 0, 1, 0, 0];
+  const chain = [];
+  const seen = new Set();
+  let cur = obj;
+  while (cur && !seen.has(cur.id)) {
+    seen.add(cur.id);
+    chain.unshift(cur);
+    cur = cur.parentId && doc?.objects ? doc.objects[cur.parentId] : null;
+  }
+  let m = [1, 0, 0, 1, 0, 0];
+  for (let i = 0; i < chain.length; i++) {
+    const node = chain[i];
+    const parent = i > 0 ? chain[i - 1] : null;
+    const ox = parent ? (parent.transform?.x || 0) : rootOffsetX;
+    const oy = parent ? (parent.transform?.y || 0) : rootOffsetY;
+    m = multiplyAffine(m, buildObjectLocalMatrix(node, ox, oy));
+  }
+  return m;
+}
+
+export function computeObjectWorldAabb(obj, doc, rootOffsetX = 0, rootOffsetY = 0, pad = 0) {
+  const m = computeCumulativeWorldMatrix(obj, doc, rootOffsetX, rootOffsetY);
+  const b = computeObjectLocalTightBox(obj, doc);
+  const corners = [
+    applyAffineToPoint(m, { x: b.minX, y: b.minY }),
+    applyAffineToPoint(m, { x: b.maxX, y: b.minY }),
+    applyAffineToPoint(m, { x: b.maxX, y: b.maxY }),
+    applyAffineToPoint(m, { x: b.minX, y: b.maxY }),
+  ];
+  const minX = Math.min(...corners.map((p) => p.x)) - pad;
+  const minY = Math.min(...corners.map((p) => p.y)) - pad;
+  const maxX = Math.max(...corners.map((p) => p.x)) + pad;
+  const maxY = Math.max(...corners.map((p) => p.y)) + pad;
+  return { minX, minY, maxX, maxY, width: maxX - minX, height: maxY - minY };
+}
+
+export function aabbOverlaps(a, b, margin = 0) {
+  if (!a || !b) return true;
+  return !(
+    a.maxX + margin < b.minX ||
+    a.minX - margin > b.maxX ||
+    a.maxY + margin < b.minY ||
+    a.minY - margin > b.maxY
+  );
+}
+
+/**
+ * Tight local bounding box for filter regions and gradient endpoints.
+ * Falls back gracefully to transform.width/height, and handles open/zero-thickness paths.
+ */
+export function computeObjectLocalTightBox(obj, doc = null) {
+  const w = Math.max(0, obj?.transform?.width || 0);
+  const h = Math.max(0, obj?.transform?.height || 0);
+  let minX = 0;
+  let minY = 0;
+  let maxX = w;
+  let maxY = h;
+
+  if (obj?.kind === 'path' || obj?.kind === 'shape') {
+    const subs = obj.kind === 'path' ? getResolvedSubpaths(obj) : [{ anchors: shapeToAnchors(obj).anchors }];
+    let pMinX = Infinity;
+    let pMinY = Infinity;
+    let pMaxX = -Infinity;
+    let pMaxY = -Infinity;
+    subs.forEach((sp) => {
+      (sp.anchors || []).forEach((a) => {
+        pMinX = Math.min(pMinX, a.x);
+        pMinY = Math.min(pMinY, a.y);
+        pMaxX = Math.max(pMaxX, a.x);
+        pMaxY = Math.max(pMaxY, a.y);
+        if (a.inHandle) {
+          pMinX = Math.min(pMinX, a.inHandle.x);
+          pMinY = Math.min(pMinY, a.inHandle.y);
+          pMaxX = Math.max(pMaxX, a.inHandle.x);
+          pMaxY = Math.max(pMaxY, a.inHandle.y);
+        }
+        if (a.outHandle) {
+          pMinX = Math.min(pMinX, a.outHandle.x);
+          pMinY = Math.min(pMinY, a.outHandle.y);
+          pMaxX = Math.max(pMaxX, a.outHandle.x);
+          pMaxY = Math.max(pMaxY, a.outHandle.y);
+        }
+      });
+    });
+    if (Number.isFinite(pMinX)) {
+      minX = Math.min(minX, pMinX);
+      minY = Math.min(minY, pMinY);
+      maxX = Math.max(maxX, pMaxX);
+      maxY = Math.max(maxY, pMaxY);
+    }
+  } else if (obj?.kind === 'image') {
+    const crop = obj.crop || { x: 0, y: 0, width: 1, height: 1 };
+    minX = (crop.x || 0) * w;
+    minY = (crop.y || 0) * h;
+    maxX = minX + (crop.width ?? 1) * w;
+    maxY = minY + (crop.height ?? 1) * h;
+  } else if (obj?.kind === 'group' && doc?.objects && Array.isArray(obj.childIds) && obj.childIds.length > 0) {
+    // Expand if children overflow group's nominal width/height
+    let gMinX = 0;
+    let gMinY = 0;
+    let gMaxX = w;
+    let gMaxY = h;
+    obj.childIds.forEach((cid) => {
+      const ch = doc.objects[cid];
+      if (!ch || !ch.visible) return;
+      const lm = buildObjectLocalMatrix(ch, obj.transform.x || 0, obj.transform.y || 0);
+      const cb = computeObjectLocalTightBox(ch, doc);
+      [
+        { x: cb.minX, y: cb.minY },
+        { x: cb.maxX, y: cb.minY },
+        { x: cb.maxX, y: cb.maxY },
+        { x: cb.minX, y: cb.maxY },
+      ].forEach((pt) => {
+        const tp = applyAffineToPoint(lm, pt);
+        gMinX = Math.min(gMinX, tp.x);
+        gMinY = Math.min(gMinY, tp.y);
+        gMaxX = Math.max(gMaxX, tp.x);
+        gMaxY = Math.max(gMaxY, tp.y);
+      });
+    });
+    minX = gMinX;
+    minY = gMinY;
+    maxX = gMaxX;
+    maxY = gMaxY;
+  }
+
+  return {
+    minX,
+    minY,
+    maxX,
+    maxY,
+    width: Math.max(1, maxX - minX),
+    height: Math.max(1, maxY - minY),
+  };
+}
+
+/**
+ * Collects flattened vector path entries { d, fillRule, transformStr } for shapes/paths/images
+ * inside a group so <clipPath> and glass edge overlays never contain invalid nested <g> or duplicate IDs.
+ */
+export function collectGroupClipShapes(groupObj, doc, parentMatrix = [1, 0, 0, 1, 0, 0], out = []) {
+  if (!groupObj || !doc?.objects || !Array.isArray(groupObj.childIds)) return out;
+  const startIdx = (groupObj.hasClipMask || groupObj.hasOpacityMask) && groupObj.childIds.length > 1 ? 1 : 0;
+  for (let i = startIdx; i < groupObj.childIds.length; i++) {
+    const child = doc.objects[groupObj.childIds[i]];
+    if (!child || !child.visible) continue;
+    const localM = buildObjectLocalMatrix(child, groupObj.transform?.x || 0, groupObj.transform?.y || 0);
+    const mat = multiplyAffine(parentMatrix, localM);
+    const trStr = formatSvgMatrix(mat, 4);
+    if (child.kind === 'shape' || child.kind === 'path') {
+      const d = child.kind === 'shape'
+        ? (() => { const { anchors, closed } = shapeToAnchors(child); return anchorsToSvgPath(anchors, closed); })()
+        : pathObjectToSvgPath(child);
+      if (d) {
+        out.push({
+          kind: 'path',
+          d,
+          fillRule: child.fillRule || (child.subpaths && child.subpaths.length > 1 ? 'evenodd' : undefined),
+          transform: trStr,
+        });
+      }
+    } else if (child.kind === 'image') {
+      const w = child.transform?.width || 0;
+      const h = child.transform?.height || 0;
+      const crop = child.crop || { x: 0, y: 0, width: 1, height: 1 };
+      out.push({
+        kind: 'rect',
+        x: (crop.x || 0) * w,
+        y: (crop.y || 0) * h,
+        width: (crop.width ?? 1) * w,
+        height: (crop.height ?? 1) * h,
+        transform: trStr,
+      });
+    } else if (child.kind === 'group') {
+      collectGroupClipShapes(child, doc, mat, out);
+    }
+  }
+  return out;
+}
+
+// =========================================================================
+// Pure-JS Curved Optical Lens Normal-Map PNG Encoder (for SDF Refraction)
+// =========================================================================
+
+const CRC_TABLE = (() => {
+  const t = new Uint32Array(256);
+  for (let n = 0; n < 256; n++) {
+    let c = n;
+    for (let k = 0; k < 8; k++) {
+      c = c & 1 ? 0xedb88320 ^ (c >>> 1) : c >>> 1;
+    }
+    t[n] = c >>> 0;
+  }
+  return t;
+})();
+
+function crc32Bytes(buf, start = 0, end = buf.length) {
+  let c = 0xffffffff;
+  for (let i = start; i < end; i++) {
+    c = CRC_TABLE[(c ^ buf[i]) & 0xff] ^ (c >>> 8);
+  }
+  return (c ^ 0xffffffff) >>> 0;
+}
+
+function adler32Bytes(buf) {
+  let s1 = 1;
+  let s2 = 0;
+  const MOD = 65521;
+  const NMAX = 5552;
+  let i = 0;
+  const len = buf.length;
+  while (i < len) {
+    const chunkEnd = Math.min(i + NMAX, len);
+    for (; i < chunkEnd; i++) {
+      s1 += buf[i];
+      s2 += s1;
+    }
+    s1 %= MOD;
+    s2 %= MOD;
+  }
+  return ((s2 << 16) | s1) >>> 0;
+}
+
+function bytesToBase64(bytes) {
+  if (typeof Buffer !== 'undefined') {
+    return Buffer.from(bytes).toString('base64');
+  }
+  let bin = '';
+  const chunk = 0x8000;
+  for (let i = 0; i < bytes.length; i += chunk) {
+    bin += String.fromCharCode(...bytes.subarray(i, i + chunk));
+  }
+  return btoa(bin);
+}
+
+/**
+ * Encodes an uncompressed 32-bit RGBA buffer into a valid PNG data URI (`data:image/png;base64,...`).
+ */
+export function encodeRgbaToPngDataUrl(width, height, rgba) {
+  const w = Math.max(1, Math.floor(width));
+  const h = Math.max(1, Math.floor(height));
+  const stride = 1 + w * 4;
+  const raw = new Uint8Array(stride * h);
+  for (let y = 0; y < h; y++) {
+    const rowOut = y * stride;
+    raw[rowOut] = 0; // filter type 0 (None)
+    const rowIn = y * w * 4;
+    raw.set(rgba.subarray(rowIn, rowIn + w * 4), rowOut + 1);
+  }
+
+  // Zlib stream containing uncompressed DEFLATE block(s) (max 65535 bytes each)
+  const blockCount = Math.max(1, Math.ceil(raw.length / 65535));
+  const zlibLen = 2 + raw.length + blockCount * 5 + 4;
+  const zlib = new Uint8Array(zlibLen);
+  zlib[0] = 0x78;
+  zlib[1] = 0x01;
+  let zp = 2;
+  let rp = 0;
+  while (rp < raw.length || zp === 2) {
+    const rem = raw.length - rp;
+    const len = Math.min(65535, rem);
+    const isFinal = rp + len >= raw.length ? 1 : 0;
+    zlib[zp++] = isFinal;
+    zlib[zp++] = len & 0xff;
+    zlib[zp++] = (len >>> 8) & 0xff;
+    const nlen = (~len) & 0xffff;
+    zlib[zp++] = nlen & 0xff;
+    zlib[zp++] = (nlen >>> 8) & 0xff;
+    zlib.set(raw.subarray(rp, rp + len), zp);
+    zp += len;
+    rp += len;
+  }
+  const adler = adler32Bytes(raw);
+  zlib[zp++] = (adler >>> 24) & 0xff;
+  zlib[zp++] = (adler >>> 16) & 0xff;
+  zlib[zp++] = (adler >>> 8) & 0xff;
+  zlib[zp++] = adler & 0xff;
+
+  const makeChunk = (typeStr, data) => {
+    const len = data.length;
+    const out = new Uint8Array(12 + len);
+    out[0] = (len >>> 24) & 0xff;
+    out[1] = (len >>> 16) & 0xff;
+    out[2] = (len >>> 8) & 0xff;
+    out[3] = len & 0xff;
+    for (let i = 0; i < 4; i++) out[4 + i] = typeStr.charCodeAt(i);
+    out.set(data, 8);
+    const crc = crc32Bytes(out, 4, 8 + len);
+    out[8 + len] = (crc >>> 24) & 0xff;
+    out[9 + len] = (crc >>> 16) & 0xff;
+    out[10 + len] = (crc >>> 8) & 0xff;
+    out[11 + len] = crc & 0xff;
+    return out;
+  };
+
+  const ihdr = new Uint8Array(13);
+  ihdr[0] = (w >>> 24) & 0xff;
+  ihdr[1] = (w >>> 16) & 0xff;
+  ihdr[2] = (w >>> 8) & 0xff;
+  ihdr[3] = w & 0xff;
+  ihdr[4] = (h >>> 24) & 0xff;
+  ihdr[5] = (h >>> 16) & 0xff;
+  ihdr[6] = (h >>> 8) & 0xff;
+  ihdr[7] = h & 0xff;
+  ihdr[8] = 8; // bit depth
+  ihdr[9] = 6; // RGBA
+  ihdr[10] = 0;
+  ihdr[11] = 0;
+  ihdr[12] = 0;
+
+  const sig = new Uint8Array([137, 80, 78, 71, 13, 10, 26, 10]);
+  const c1 = makeChunk('IHDR', ihdr);
+  const c2 = makeChunk('IDAT', zlib);
+  const c3 = makeChunk('IEND', new Uint8Array(0));
+  const png = new Uint8Array(sig.length + c1.length + c2.length + c3.length);
+  let off = 0;
+  png.set(sig, off); off += sig.length;
+  png.set(c1, off); off += c1.length;
+  png.set(c2, off); off += c2.length;
+  png.set(c3, off);
+
+  return `data:image/png;base64,${bytesToBase64(png)}`;
+}
+
+function flattenAnchorsToPolyline(anchors = [], closed = true, segSteps = 8) {
+  const n = anchors.length;
+  if (n < 2) return [];
+  const pts = [];
+  const count = closed ? n : n - 1;
+  for (let i = 0; i < count; i++) {
+    const a = anchors[i];
+    const b = anchors[(i + 1) % n];
+    const p0x = a.x;
+    const p0y = a.y;
+    const p1x = a.outHandle ? a.outHandle.x : p0x;
+    const p1y = a.outHandle ? a.outHandle.y : p0y;
+    const p2x = b.inHandle ? b.inHandle.x : b.x;
+    const p2y = b.inHandle ? b.inHandle.y : b.y;
+    const p3x = b.x;
+    const p3y = b.y;
+    const isStraight = !a.outHandle && !b.inHandle;
+    const steps = isStraight ? 1 : segSteps;
+    if (i === 0) pts.push({ x: p0x, y: p0y });
+    for (let s = 1; s <= steps; s++) {
+      const t = s / steps;
+      const mt = 1 - t;
+      const x = mt * mt * mt * p0x + 3 * mt * mt * t * p1x + 3 * mt * t * t * p2x + t * t * t * p3x;
+      const y = mt * mt * mt * p0y + 3 * mt * mt * t * p1y + 3 * mt * t * t * p2y + t * t * t * p3y;
+      pts.push({ x, y });
+    }
+  }
+  return pts;
+}
+
+function pointInPolyEvenOddLocal(px, py, polys) {
+  let inside = false;
+  for (let p = 0; p < polys.length; p++) {
+    const poly = polys[p];
+    if (!poly.closed || poly.pts.length < 3) continue;
+    if (px < poly.minX || px > poly.maxX || py < poly.minY || py > poly.maxY) continue;
+    const pts = poly.pts;
+    for (let i = 0, j = pts.length - 1; i < pts.length; j = i++) {
+      const xi = pts[i].x, yi = pts[i].y;
+      const xj = pts[j].x, yj = pts[j].y;
+      if (((yi > py) !== (yj > py)) && (px < ((xj - xi) * (py - yi)) / (yj - yi + 1e-12) + xi)) {
+        inside = !inside;
+      }
+    }
+  }
+  return inside;
+}
+
+const LENS_CACHE_MAX = 256;
+const lensNormalFieldCache = new Map();
+const lensNormalMapCache = new Map();
+const lastLensMapByObjId = new Map();
+
+function lruGet(map, key) {
+  if (!map.has(key)) return undefined;
+  const val = map.get(key);
+  map.delete(key);
+  map.set(key, val);
+  return val;
+}
+
+function lruSet(map, key, val, max = LENS_CACHE_MAX) {
+  if (map.has(key)) map.delete(key);
+  else if (map.size >= max) {
+    const firstKey = map.keys().next().value;
+    map.delete(firstKey);
+  }
+  map.set(key, val);
+}
+
+export function clearLiquidGlassCaches() {
+  lensNormalFieldCache.clear();
+  lensNormalMapCache.clear();
+  lastLensMapByObjId.clear();
+}
+
+export function getLiquidGlassCacheStats() {
+  return {
+    fieldEntries: lensNormalFieldCache.size,
+    pngEntries: lensNormalMapCache.size,
+    fallbackEntries: lastLensMapByObjId.size,
+  };
+}
+
+export function computeGlassWorldMargin(cfg) {
+  const c = normalizeLiquidGlassConfig(cfg);
+  const thermalMaxTemp = (c.heatZones || []).reduce((mx, z) => Math.max(mx, z.temp || 0), c.temperature ?? 20);
+  const thermal = computeGlassThermalState(thermalMaxTemp);
+  const auraPad = thermal.glowIntensity > 0.015 ? thermal.auraBlur * 2.6 + 20 : 0;
+  return Math.max(
+    40,
+    Math.ceil(
+      c.blur * 1.8 +
+        c.refraction * (1.4 + 0.35 * (c.edgeRefraction ?? 1.6)) +
+        c.shadowBlur * 2 +
+        Math.abs(c.shadowOffsetY) +
+        auraPad +
+        24
+    )
+  );
+}
+
+function buildLensNormalMapCacheMeta(obj, localBox, options = {}) {
+  const w = Math.max(8, localBox.width || 100);
+  const h = Math.max(8, localBox.height || 100);
+  const aspect = clamp(w / h, 0.25, 4);
+  const targetRes = options.maxGrid ? clamp(Math.round(options.maxGrid), 32, 128) : 64;
+  const gw = clamp(Math.round(targetRes * Math.sqrt(aspect)), 40, options.maxGrid ? 128 : 96);
+  const gh = clamp(Math.round(targetRes / Math.sqrt(aspect)), 40, options.maxGrid ? 128 : 96);
+
+  let geomSig = '';
+  let polys = [];
+  if (obj.kind === 'shape') {
+    const sh = shapeToAnchors(obj);
+    const pts = flattenAnchorsToPolyline(sh.anchors || [], sh.closed !== false, 6);
+    if (pts.length >= 2) polys.push({ pts, closed: sh.closed !== false });
+    geomSig = `sh:${obj.shapeKind}:${Math.round(w * 2)}:${Math.round(h * 2)}:${obj.cornerRadius ?? 0}:${obj.pointsCount ?? 0}:${obj.innerRadiusRatio ?? 0}`;
+  } else if (obj.kind === 'path') {
+    const subs = getResolvedSubpaths(obj);
+    subs.forEach((sp) => {
+      const pts = flattenAnchorsToPolyline(sp.anchors || [], sp.closed !== false, 5);
+      if (pts.length >= 2) polys.push({ pts, closed: sp.closed !== false });
+    });
+    geomSig = `pa:${Math.round(localBox.minX)}:${Math.round(localBox.minY)}:${Math.round(w)}:${Math.round(h)}:${polys.map((p) => p.pts.slice(0, 6).map((q) => `${Math.round(q.x)},${Math.round(q.y)}`).join(';')).join('|')}`;
+  } else {
+    geomSig = `box:${obj.kind}:${Math.round(w)}:${Math.round(h)}`;
+  }
+
+  const lgCfg = normalizeLiquidGlassConfig(obj.liquidGlass);
+  const edgeRefractParam = clamp(lgCfg.edgeRefraction ?? 1.6, 0.2, 4.0);
+  const refractNorm = clamp((lgCfg.refraction ?? 34) / 50, 0, 1);
+  const ior = clamp(lgCfg.ior ?? 1.52, 1.0, 2.4);
+  const thermalMaxTemp = (lgCfg.heatZones || []).reduce((mx, z) => Math.max(mx, z.temp || 0), lgCfg.temperature ?? 20);
+  const thermalState = computeGlassThermalState(thermalMaxTemp);
+  const meltQ = Math.round(thermalState.meltFactor * 40);
+  const thermalTag = meltQ > 0 ? `:mlt${meltQ}` : '';
+  const cacheKey = `${gw}x${gh}:${geomSig}:er${Math.round(edgeRefractParam * 100)}:rf${Math.round(refractNorm * 100)}:ior${Math.round(ior * 100)}${thermalTag}`;
+
+  return { w, h, gw, gh, polys, edgeRefractParam, refractNorm, ior, meltFactor: thermalState.meltFactor, cacheKey };
+}
+
+/**
+ * Exact 3D Vector Snell's Law surface refraction (n1 * sin(theta1) = n2 * sin(theta2))
+ * for an incident ray I = (0, 0, -1) entering a medium of refractive index n2 from n1 = 1.0,
+ * plus exact unpolarized Fresnel reflectance/transmittance (Rs, Rp).
+ */
+export function solveSnellSurfaceRefraction(slopeX, slopeY, n2 = 1.52, n1 = 1.0) {
+  const safeN2 = Math.max(1.0, n2);
+  const slopeSq = slopeX * slopeX + slopeY * slopeY;
+  const cosI = 1 / Math.sqrt(1 + slopeSq);
+  const sinISq = Math.max(0, 1 - cosI * cosI);
+  const sinI = Math.sqrt(sinISq);
+  const thetaI = Math.asin(clamp(sinI, 0, 1));
+  if (Math.abs(safeN2 - n1) <= 1e-6) {
+    return {
+      rx: 0,
+      ry: 0,
+      cosI,
+      cosT: cosI,
+      thetaI,
+      thetaT: thetaI,
+      fresnelReflectance: 0,
+      fresnelTransmittance: 1,
+    };
+  }
+  const eta = n1 / safeN2;
+  const sinTSq = eta * eta * sinISq;
+  const cosT = Math.sqrt(Math.max(0, 1 - sinTSq));
+
+  // T = eta * I + (eta * cosI - cosT) * N, with N = (-slopeX, -slopeY, 1) * cosI
+  const k = eta * cosI - cosT;
+  const tx = -k * slopeX * cosI;
+  const ty = -k * slopeY * cosI;
+  const tz = -eta + k * cosI;
+  const absTz = Math.max(0.08, -tz);
+
+  // Unpolarized Fresnel reflectance R = 0.5 * (Rs + Rp)
+  const nRatio = safeN2 / Math.max(1.0, n1);
+  const rsDen = cosI + nRatio * cosT;
+  const rpDen = nRatio * cosI + cosT;
+  const rs = rsDen > 1e-6 ? Math.pow((cosI - nRatio * cosT) / rsDen, 2) : 0;
+  const rp = rpDen > 1e-6 ? Math.pow((nRatio * cosI - cosT) / rpDen, 2) : 0;
+  const fresnelReflectance = clamp(0.5 * (rs + rp), 0, 1);
+
+  return {
+    rx: tx / absTz,
+    ry: ty / absTz,
+    cosI,
+    cosT,
+    thetaI,
+    thetaT: Math.asin(clamp(Math.sqrt(sinTSq), 0, 1)),
+    fresnelReflectance,
+    fresnelTransmittance: 1 - fresnelReflectance,
+  };
+}
+
+/**
+ * Fast cache-only lookup for an object's curved lens normal-map PNG so procedural Frame 0
+ * and live slider scrubs preserve curved optical refraction without CPU rebuilds or turbulence flicker.
+ */
+export function getCachedGlassLensNormalMapDataUrl(obj, doc, localBox, allowFallbackById = true) {
+  if (!obj || !localBox) return null;
+  void doc;
+  const { cacheKey } = buildLensNormalMapCacheMeta(obj, localBox);
+  const hit = lruGet(lensNormalMapCache, cacheKey);
+  if (hit) return hit;
+  if (allowFallbackById && obj.id && lastLensMapByObjId.has(obj.id)) {
+    return lruGet(lastLensMapByObjId, obj.id);
+  }
+  return null;
+}
+
+/**
+ * Computes and caches a raw RGBA curved-lens normal field (`{ width, height, rgba, cacheKey }`)
+ * shared directly by WebGL2 GPU textures, Canvas 2D compositors, and SVG PNG export.
+ * R/G encode normalized Snell refraction deflection around neutral 128; B encodes signed-distance inside mask.
+ */
+export function buildGlassLensNormalField(obj, doc, localBox, options = {}) {
+  if (!obj || !localBox) return null;
+  void doc;
+  const { w, h, gw, gh, polys, edgeRefractParam, refractNorm, ior, meltFactor = 0, cacheKey } = buildLensNormalMapCacheMeta(obj, localBox, options);
+  const existing = lruGet(lensNormalFieldCache, cacheKey);
+  if (existing) return existing;
+
+  const segs = [];
+  for (const poly of polys) {
+    const pts = poly.pts;
+    let pMinX = Infinity, pMinY = Infinity, pMaxX = -Infinity, pMaxY = -Infinity;
+    for (let i = 0; i < pts.length; i++) {
+      const pt = pts[i];
+      if (pt.x < pMinX) pMinX = pt.x;
+      if (pt.y < pMinY) pMinY = pt.y;
+      if (pt.x > pMaxX) pMaxX = pt.x;
+      if (pt.y > pMaxY) pMaxY = pt.y;
+    }
+    poly.minX = pMinX;
+    poly.minY = pMinY;
+    poly.maxX = pMaxX;
+    poly.maxY = pMaxY;
+
+    const sc = poly.closed ? pts.length : pts.length - 1;
+    for (let i = 0; i < sc; i++) {
+      const a = pts[i];
+      const b = pts[(i + 1) % pts.length];
+      const dx = b.x - a.x;
+      const dy = b.y - a.y;
+      const lenSq = dx * dx + dy * dy;
+      if (lenSq < 1e-6) continue;
+      segs.push({
+        ax: a.x,
+        ay: a.y,
+        dx,
+        dy,
+        lenSq,
+        minX: a.x < b.x ? a.x : b.x,
+        maxX: a.x > b.x ? a.x : b.x,
+        minY: a.y < b.y ? a.y : b.y,
+        maxY: a.y > b.y ? a.y : b.y,
+      });
+    }
+  }
+
+  const cx = localBox.minX + w * 0.5;
+  const cy = localBox.minY + h * 0.5;
+  const minDim = Math.min(w, h);
+  const bevelW = clamp(minDim * (0.30 + meltFactor * 0.14), 12, 82);
+  const halfW = Math.max(4, w * 0.5);
+  const halfH = Math.max(4, h * 0.5);
+  const rr = clamp(minDim * 0.24, 4, 48);
+
+  const superExp = clamp(lerp(1.85 + 0.38 * edgeRefractParam, 1.52, meltFactor * 0.65), 1.45, 3.4);
+  const slopeScale = (0.58 + 0.68 * edgeRefractParam) * (1 - meltFactor * 0.16);
+  const domeCurvature = 0.36 + 0.42 * refractNorm + meltFactor * 0.28;
+  const edgeSnell = solveSnellSurfaceRefraction(slopeScale * 2.4, 0, ior, 1.0);
+  const edgeMaxRefract = Math.hypot(edgeSnell.rx, edgeSnell.ry) * (0.95 + 0.32 * edgeRefractParam);
+
+  const evalSdfSample = (px, py) => {
+    let signedDist = 0;
+    let gx = 0;
+    let gy = 0;
+
+    if (segs.length > 0) {
+      let bestDSq = Infinity;
+      let bestD = Infinity;
+      let closestX = px;
+      let closestY = py;
+      for (let si = 0; si < segs.length; si++) {
+        const s = segs[si];
+        if (px < s.minX - bestD || px > s.maxX + bestD || py < s.minY - bestD || py > s.maxY + bestD) continue;
+        const t = clamp(((px - s.ax) * s.dx + (py - s.ay) * s.dy) / s.lenSq, 0, 1);
+        const qx = s.ax + t * s.dx;
+        const qy = s.ay + t * s.dy;
+        const dSq = (px - qx) * (px - qx) + (py - qy) * (py - qy);
+        if (dSq < bestDSq) {
+          bestDSq = dSq;
+          bestD = Math.sqrt(dSq);
+          closestX = qx;
+          closestY = qy;
+        }
+      }
+      const rawD = bestD;
+      const inside = pointInPolyEvenOddLocal(px, py, polys);
+      signedDist = inside ? rawD : -rawD;
+      const vx = px - closestX;
+      const vy = py - closestY;
+      const vLen = Math.hypot(vx, vy);
+      if (vLen > 1e-4) {
+        gx = inside ? vx / vLen : -vx / vLen;
+        gy = inside ? vy / vLen : -vy / vLen;
+      }
+    } else {
+      const qx = Math.abs(px - cx) - (halfW - rr);
+      const qy = Math.abs(py - cy) - (halfH - rr);
+      const ox = Math.max(qx, 0);
+      const oy = Math.max(qy, 0);
+      const outD = Math.hypot(ox, oy);
+      const inD = Math.min(Math.max(qx, qy), 0);
+      signedDist = -(outD + inD - rr);
+      const sx = px >= cx ? -1 : 1;
+      const sy = py >= cy ? -1 : 1;
+      if (outD > 1e-4) {
+        gx = (ox / outD) * sx;
+        gy = (oy / outD) * sy;
+      } else if (qx > qy) {
+        gx = sx;
+      } else {
+        gy = sy;
+      }
+    }
+
+    let sx = 0;
+    let sy = 0;
+    let thicknessNorm = 0.72;
+    let outsideFade = 1;
+
+    if (signedDist >= 0) {
+      const u = clamp(signedDist / bevelW, 0, 1);
+      const t = clamp(1 - u, 0, 0.996);
+      const meniscusH = Math.pow(Math.max(0, 1 - Math.pow(t, superExp)), 1 / superExp);
+      thicknessNorm = 0.72 + 0.28 * meniscusH;
+      if (t > 1e-4) {
+        const oneMinusTp = Math.max(1e-4, 1 - Math.pow(t, superExp));
+        const rawSlope = Math.pow(t, superExp - 1) / Math.pow(oneMinusTp, 1 - 1 / superExp);
+        const bevelSlope = rawSlope * slopeScale;
+        sx += gx * bevelSlope;
+        sy += gy * bevelSlope;
+      }
+      const dxC = (px - cx) / halfW;
+      const dyC = (py - cy) / halfH;
+      sx -= dxC * domeCurvature;
+      sy -= dyC * domeCurvature;
+    } else {
+      outsideFade = clamp(1 + signedDist / Math.max(2, bevelW * 0.2), 0, 1);
+      const rimFalloff = Math.exp(signedDist / (bevelW * 0.16)) * 0.65 * outsideFade;
+      const vx = gx * edgeMaxRefract * rimFalloff;
+      const vy = gy * edgeMaxRefract * rimFalloff;
+      const vLen = Math.hypot(vx, vy);
+      if (vLen > 1e-5) {
+        const smoothScale = (Math.tanh(vLen * 1.08) * 0.98) / vLen;
+        return { signedDist, fx: vx * smoothScale, fy: vy * smoothScale };
+      }
+      return { signedDist, fx: 0, fy: 0 };
+    }
+
+    const snell = solveSnellSurfaceRefraction(sx, sy, ior, 1.0);
+    const fresnelGrazing = 1 + 0.36 * Math.pow(1 - snell.cosI, 2.0);
+    const deflectGain = thicknessNorm * fresnelGrazing * (0.85 + 0.24 * edgeRefractParam);
+    const vx = snell.rx * deflectGain;
+    const vy = snell.ry * deflectGain;
+    const vLen = Math.hypot(vx, vy);
+    if (vLen > 1e-5) {
+      const smoothScale = (Math.tanh(vLen * 1.08) * 0.98) / vLen;
+      return { signedDist, fx: vx * smoothScale, fy: vy * smoothScale };
+    }
+    return { signedDist, fx: 0, fy: 0 };
+  };
+
+  const stepX = w / gw;
+  const stepY = h / gh;
+  const rgba = new Uint8Array(gw * gh * 4);
+  const edgeMask = new Uint8Array(gw * gh);
+  for (let iy = 0; iy < gh; iy++) {
+    const py = localBox.minY + ((iy + 0.5) / gh) * h;
+    for (let ix = 0; ix < gw; ix++) {
+      const px = localBox.minX + ((ix + 0.5) / gw) * w;
+      const center = evalSdfSample(px, py);
+      let fx = center.fx;
+      let fy = center.fy;
+
+      if (Math.abs(center.signedDist) < bevelW * 0.48) {
+        const s1 = evalSdfSample(px - stepX * 0.25, py - stepY * 0.25);
+        const s2 = evalSdfSample(px + stepX * 0.25, py - stepY * 0.25);
+        const s3 = evalSdfSample(px - stepX * 0.25, py + stepY * 0.25);
+        const s4 = evalSdfSample(px + stepX * 0.25, py + stepY * 0.25);
+        fx = (center.fx + s1.fx + s2.fx + s3.fx + s4.fx) * 0.2;
+        fy = (center.fy + s1.fy + s2.fy + s3.fy + s4.fy) * 0.2;
+      }
+
+      const pIdx = iy * gw + ix;
+      const idx = pIdx * 4;
+      rgba[idx] = Math.round(128 + clamp(fx, -1, 1) * 124);
+      rgba[idx + 1] = Math.round(128 + clamp(fy, -1, 1) * 124);
+      rgba[idx + 2] = 128;
+      rgba[idx + 3] = 255;
+
+      // Normalized bevel proximity (0 in flat center, 255 on rim) for GPU shaders
+      const rimProx = center.signedDist >= 0 ? clamp(1 - center.signedDist / Math.max(4, bevelW * 0.45), 0, 1) : 1;
+      edgeMask[pIdx] = Math.round(rimProx * 255);
+    }
+  }
+
+  const field = {
+    width: gw,
+    height: gh,
+    rgba,
+    edgeMask,
+    cacheKey,
+    bevelW,
+  };
+  lruSet(lensNormalFieldCache, cacheKey, field);
+  return field;
+}
+
+/**
+ * Generates a curved 3D glass-lens normal-map PNG (`data:image/png;base64,...`) in `localBox`
+ * encoding bevel & dome optical refraction gradients for `<feDisplacementMap>`.
+ */
+export function buildGlassLensNormalMapDataUrl(obj, doc, localBox) {
+  if (!obj || !localBox) return null;
+  void doc;
+  const { cacheKey } = buildLensNormalMapCacheMeta(obj, localBox);
+  const cachedUrl = lruGet(lensNormalMapCache, cacheKey);
+  if (cachedUrl) {
+    if (obj.id) lruSet(lastLensMapByObjId, obj.id, cachedUrl);
+    return cachedUrl;
+  }
+
+  const field = buildGlassLensNormalField(obj, doc, localBox);
+  if (!field) return null;
+
+  const url = encodeRgbaToPngDataUrl(field.width, field.height, field.rgba);
+  lruSet(lensNormalMapCache, cacheKey, url);
+  if (obj.id) lruSet(lastLensMapByObjId, obj.id, url);
+  return url;
+}
+
+/**
+ * Computes SVG <filter> primitive specifications for the optical Liquid Glass backdrop & outer shadow.
+ * Supports curved lens bevel refraction, organic liquid ripple, true RGB wavelength dispersion,
+ * and high-luminance background light bloom/scatter.
+ */
+export function buildLiquidGlassFilterSpec(cfg, localBox, lowComplexity = false, options = {}) {
+  const c = normalizeLiquidGlassConfig(cfg);
+  const zoneMax = (c.heatZones || []).reduce((mx, z) => Math.max(mx, z.temp || 0), c.temperature ?? 20);
+  const effectiveTempC = Number.isFinite(Number(options.effectiveTempC)) ? Number(options.effectiveTempC) : zoneMax;
+  const thermal = computeGlassThermalState(effectiveTempC);
+  const stdDev = Number(((c.blur + thermal.meltFactor * 6) * (lowComplexity ? 0.44 : 0.52)).toFixed(2));
+  const refraction = c.refraction;
+  const edgeRefract = clamp(c.edgeRefraction ?? 1.6, 0.2, 4.0);
+  const ior = clamp((c.ior ?? 1.52) + thermal.thermoOpticDeltaN, 1.0, 2.45);
+  // Characteristic Snell deviation gain normalized at crown glass n=1.52 (n=1.0 -> zero Snell bending)
+  const thetaRef = (44 * Math.PI) / 180;
+  const sinRef = Math.sin(thetaRef);
+  const snellDev = (n) => {
+    if (n <= 1.001) return 0;
+    const thetaT = Math.asin(clamp(sinRef / n, 0, 0.9999));
+    return Math.tan(Math.max(0, thetaRef - thetaT));
+  };
+  const snellCrownRef = Math.max(1e-4, snellDev(1.52));
+  const snellGain = snellDev(ior) / snellCrownRef;
+  const lensScale = Number((refraction * (1.12 + 0.32 * edgeRefract) * snellGain).toFixed(2));
+  const minDim = Math.max(40, Math.min(localBox.width, localBox.height));
+  const baseFreq = Number(clamp(2.4 / minDim, 0.004, 0.026).toFixed(4));
+  const dispPad = lowComplexity ? 0 : c.dispersion * 52;
+  const thermalPad = lowComplexity ? 0 : thermal.convectionScale * 1.4;
+  const margin = Math.ceil(c.blur * 1.8 + Math.max(refraction * 1.6, (lensScale + dispPad) * 1.25) + thermalPad + 40);
+
+  const fx = Number((localBox.minX - margin).toFixed(2));
+  const fy = Number((localBox.minY - margin).toFixed(2));
+  const fw = Number((localBox.width + margin * 2).toFixed(2));
+  const fh = Number((localBox.height + margin * 2).toFixed(2));
+
+  const primitives = [];
+  let lastResult = 'SourceGraphic';
+  const hasRefractionPass = refraction > 0.2 && ior > 1.005;
+  const preBlur = hasRefractionPass ? Number((stdDev * 0.85).toFixed(2)) : stdDev;
+
+  if (preBlur > 0.05) {
+    primitives.push({
+      tag: 'feGaussianBlur',
+      attrs: {
+        in: lastResult,
+        stdDeviation: preBlur,
+        edgeMode: 'duplicate',
+        result: 'lg_blur',
+      },
+    });
+    lastResult = 'lg_blur';
+  }
+
+  if (Math.abs(c.saturation - 1) > 0.01) {
+    primitives.push({
+      tag: 'feColorMatrix',
+      attrs: {
+        in: lastResult,
+        type: 'saturate',
+        values: Number(c.saturation.toFixed(3)),
+        result: 'lg_sat',
+      },
+    });
+    lastResult = 'lg_sat';
+  }
+
+  if (Math.abs(c.brightness - 1) > 0.01) {
+    const slope = Number(c.brightness.toFixed(3));
+    primitives.push({
+      tag: 'feComponentTransfer',
+      attrs: { in: lastResult, result: 'lg_bright' },
+      children: [
+        { tag: 'feFuncR', attrs: { type: 'linear', slope } },
+        { tag: 'feFuncG', attrs: { type: 'linear', slope } },
+        { tag: 'feFuncB', attrs: { type: 'linear', slope } },
+      ],
+    });
+    lastResult = 'lg_bright';
+  }
+
+  // Optical Refraction: curved Snell bevel/dome normal map + organic liquid ripple + Cauchy RGB dispersion
+  if (hasRefractionPass) {
+    const lensMapUrl = typeof options.lensMapDataUrl === 'string' && options.lensMapDataUrl ? options.lensMapDataUrl : null;
+    const rippleScale = lowComplexity ? 0 : Number((refraction * snellGain * (lensMapUrl ? 0.36 : 1.0)).toFixed(2));
+    const doChromatic = !lowComplexity && c.dispersion > 0.02 && refraction >= 1.5;
+
+    if (lensMapUrl) {
+      const smoothStd = Number(clamp(minDim * 0.0055, 0.85, 1.85).toFixed(2));
+      primitives.push({
+        tag: 'feFlood',
+        attrs: {
+          'flood-color': '#808080',
+          'flood-opacity': 1,
+          result: 'lg_lens_neutral',
+        },
+      });
+      primitives.push({
+        tag: 'feImage',
+        attrs: {
+          href: lensMapUrl,
+          x: Number(localBox.minX.toFixed(2)),
+          y: Number(localBox.minY.toFixed(2)),
+          width: Number(localBox.width.toFixed(2)),
+          height: Number(localBox.height.toFixed(2)),
+          preserveAspectRatio: 'none',
+          result: 'lg_lens_map',
+        },
+      });
+      primitives.push({
+        tag: 'feComposite',
+        attrs: {
+          in: 'lg_lens_map',
+          in2: 'lg_lens_neutral',
+          operator: 'over',
+          result: 'lg_lens_padded',
+        },
+      });
+      primitives.push({
+        tag: 'feGaussianBlur',
+        attrs: {
+          in: 'lg_lens_padded',
+          stdDeviation: smoothStd,
+          edgeMode: 'duplicate',
+          result: 'lg_lens_smooth',
+        },
+      });
+    }
+
+    if (rippleScale > 0.15) {
+      primitives.push({
+        tag: 'feTurbulence',
+        attrs: {
+          type: 'fractalNoise',
+          baseFrequency: baseFreq,
+          numOctaves: lensMapUrl ? 1 : 2,
+          seed: 7,
+          result: 'lg_ripple',
+        },
+      });
+    }
+
+    const dispMapId = lensMapUrl ? 'lg_lens_smooth' : (rippleScale > 0.15 ? 'lg_ripple' : null);
+    const primaryScale = lensMapUrl ? lensScale : rippleScale;
+
+    if (dispMapId && doChromatic) {
+      // Snell + Cauchy wavelength dispersion (n(lambda) = ior + B/lambda^2: blue bends strictly further than red)
+      const deltaN = clamp(c.dispersion * (ior - 1) * 0.24, 0.015, 0.42);
+      const nR = Math.max(1.002, ior - deltaN * 0.46);
+      const nB = ior + deltaN * 0.78;
+      const sfG = Math.max(1e-4, snellDev(ior));
+      const cauchyRatioR = snellDev(nR) / sfG;
+      const cauchyRatioB = snellDev(nB) / sfG;
+      const spread = clamp(primaryScale * c.dispersion * (0.44 + 0.12 * edgeRefract), 2.0, 52);
+      const rawRedShift = Math.max(spread * 0.72, primaryScale * (1 - cauchyRatioR) + spread * 0.36);
+      const rawBlueShift = Math.max(rawRedShift * 1.42, primaryScale * (cauchyRatioB - 1) + spread * 0.62);
+      const scaleG = Number(primaryScale.toFixed(2));
+      const scaleR = Number(Math.max(0.05, primaryScale - rawRedShift).toFixed(2));
+      const scaleB = Number((primaryScale + Math.max(rawBlueShift, (scaleG - scaleR) * 1.35)).toFixed(2));
+
+      // Green channel (optical center reference)
+      primitives.push({
+        tag: 'feDisplacementMap',
+        attrs: {
+          in: lastResult,
+          in2: dispMapId,
+          scale: scaleG,
+          xChannelSelector: 'R',
+          yChannelSelector: 'G',
+          result: 'lg_disp_g_full',
+        },
+      });
+      primitives.push({
+        tag: 'feColorMatrix',
+        attrs: {
+          in: 'lg_disp_g_full',
+          type: 'matrix',
+          values: '0 0 0 0 0  0 1 0 0 0  0 0 0 0 0  0 0 0 1 0',
+          result: 'lg_ch_g',
+        },
+      });
+
+      // Red channel (bent less)
+      primitives.push({
+        tag: 'feDisplacementMap',
+        attrs: {
+          in: lastResult,
+          in2: dispMapId,
+          scale: scaleR,
+          xChannelSelector: 'R',
+          yChannelSelector: 'G',
+          result: 'lg_disp_r_full',
+        },
+      });
+      primitives.push({
+        tag: 'feColorMatrix',
+        attrs: {
+          in: 'lg_disp_r_full',
+          type: 'matrix',
+          values: '1 0 0 0 0  0 0 0 0 0  0 0 0 0 0  0 0 0 1 0',
+          result: 'lg_ch_r',
+        },
+      });
+
+      // Blue channel (bent more)
+      primitives.push({
+        tag: 'feDisplacementMap',
+        attrs: {
+          in: lastResult,
+          in2: dispMapId,
+          scale: scaleB,
+          xChannelSelector: 'R',
+          yChannelSelector: 'G',
+          result: 'lg_disp_b_full',
+        },
+      });
+      primitives.push({
+        tag: 'feColorMatrix',
+        attrs: {
+          in: 'lg_disp_b_full',
+          type: 'matrix',
+          values: '0 0 0 0 0  0 0 0 0 0  0 0 1 0 0  0 0 0 1 0',
+          result: 'lg_ch_b',
+        },
+      });
+
+      primitives.push({
+        tag: 'feBlend',
+        attrs: { in: 'lg_ch_r', in2: 'lg_ch_g', mode: 'screen', result: 'lg_ch_rg' },
+      });
+      primitives.push({
+        tag: 'feBlend',
+        attrs: { in: 'lg_ch_rg', in2: 'lg_ch_b', mode: 'screen', result: 'lg_ch_rgb' },
+      });
+      primitives.push({
+        tag: 'feComposite',
+        attrs: { in: 'lg_ch_rgb', in2: 'lg_disp_g_full', operator: 'in', result: 'lg_disp_primary' },
+      });
+      lastResult = 'lg_disp_primary';
+    } else if (dispMapId) {
+      primitives.push({
+        tag: 'feDisplacementMap',
+        attrs: {
+          in: lastResult,
+          in2: dispMapId,
+          scale: Number(primaryScale.toFixed(2)),
+          xChannelSelector: 'R',
+          yChannelSelector: 'G',
+          result: 'lg_disp_primary',
+        },
+      });
+      lastResult = 'lg_disp_primary';
+    }
+
+    if (lensMapUrl && rippleScale > 0.15) {
+      primitives.push({
+        tag: 'feDisplacementMap',
+        attrs: {
+          in: lastResult,
+          in2: 'lg_ripple',
+          scale: rippleScale,
+          xChannelSelector: 'R',
+          yChannelSelector: 'G',
+          result: 'lg_disp',
+        },
+      });
+      lastResult = 'lg_disp';
+    }
+  }
+
+  // Refracted Background Light Scatter & Internal Optical Bloom
+  if (!lowComplexity && c.lightRefraction > 0.02) {
+    const bloomStd = Number(clamp(7 + c.blur * 0.38 + c.lightRefraction * 4.5, 6, 22).toFixed(2));
+    const bloomGain = Number(clamp(c.lightRefraction * (0.42 + c.refraction * 0.011), 0.04, 1.05).toFixed(3));
+    primitives.push({
+      tag: 'feComponentTransfer',
+      attrs: { in: lastResult, result: 'lg_bloom_thresh' },
+      children: [
+        { tag: 'feFuncR', attrs: { type: 'table', tableValues: '0 0 0 0.05 0.26 0.68 1' } },
+        { tag: 'feFuncG', attrs: { type: 'table', tableValues: '0 0 0 0.05 0.26 0.68 1' } },
+        { tag: 'feFuncB', attrs: { type: 'table', tableValues: '0 0 0 0.05 0.26 0.68 1' } },
+      ],
+    });
+    primitives.push({
+      tag: 'feGaussianBlur',
+      attrs: {
+        in: 'lg_bloom_thresh',
+        stdDeviation: bloomStd,
+        edgeMode: 'duplicate',
+        result: 'lg_bloom_blur',
+      },
+    });
+    primitives.push({
+      tag: 'feComponentTransfer',
+      attrs: { in: 'lg_bloom_blur', result: 'lg_bloom_scaled' },
+      children: [
+        { tag: 'feFuncR', attrs: { type: 'linear', slope: bloomGain } },
+        { tag: 'feFuncG', attrs: { type: 'linear', slope: bloomGain } },
+        { tag: 'feFuncB', attrs: { type: 'linear', slope: bloomGain } },
+      ],
+    });
+    primitives.push({
+      tag: 'feBlend',
+      attrs: { in: lastResult, in2: 'lg_bloom_scaled', mode: 'screen', result: 'lg_lit_bloom' },
+    });
+    lastResult = 'lg_lit_bloom';
+  }
+
+  if (c.frostGrain > 0.01 && !lowComplexity) {
+    const grainScale = Number((c.frostGrain * 26).toFixed(2));
+    primitives.push({
+      tag: 'feTurbulence',
+      attrs: {
+        type: 'fractalNoise',
+        baseFrequency: '0.68',
+        numOctaves: 1,
+        seed: 19,
+        result: 'lg_grain_noise',
+      },
+    });
+    primitives.push({
+      tag: 'feDisplacementMap',
+      attrs: {
+        in: lastResult,
+        in2: 'lg_grain_noise',
+        scale: grainScale,
+        xChannelSelector: 'R',
+        yChannelSelector: 'B',
+        result: 'lg_grain',
+      },
+    });
+    lastResult = 'lg_grain';
+  }
+
+  // Convective thermal air shimmer & viscous melt ripple for heated glass (320..3000 °C)
+  if (!lowComplexity && thermal.convectionScale > 0.15) {
+    const heatFreq = Number(clamp(4.8 / minDim, 0.01, 0.048).toFixed(4));
+    primitives.push({
+      tag: 'feTurbulence',
+      attrs: {
+        type: 'turbulence',
+        baseFrequency: `${heatFreq} ${Number((heatFreq * 0.65).toFixed(4))}`,
+        numOctaves: 2,
+        seed: 41,
+        result: 'lg_heat_plume',
+      },
+    });
+    primitives.push({
+      tag: 'feDisplacementMap',
+      attrs: {
+        in: lastResult,
+        in2: 'lg_heat_plume',
+        scale: thermal.convectionScale,
+        xChannelSelector: 'R',
+        yChannelSelector: 'G',
+        result: 'lg_heat_shimmer',
+      },
+    });
+    lastResult = 'lg_heat_shimmer';
+  }
+
+  // Fallback no-op if all sliders are zeroed so <filter> remains valid
+  if (primitives.length === 0) {
+    primitives.push({
+      tag: 'feOffset',
+      attrs: { in: 'SourceGraphic', dx: 0, dy: 0, result: 'lg_noop' },
+    });
+  }
+
+  return {
+    filterAttrs: {
+      filterUnits: 'userSpaceOnUse',
+      x: fx,
+      y: fy,
+      width: fw,
+      height: fh,
+      'color-interpolation-filters': 'sRGB',
+    },
+    primitives,
+    worldPadBounds: { x: fx - 40, y: fy - 40, width: fw + 80, height: fh + 80 },
+    margin,
+  };
+}
+
+export function computeSpecularGradientEndpoints(angleDeg = -42) {
+  const rad = ((angleDeg || 0) * Math.PI) / 180;
+  const cx = 50;
+  const cy = 50;
+  const dx = 50 * Math.cos(rad);
+  const dy = 50 * Math.sin(rad);
+  return {
+    x1: `${Number((cx - dx).toFixed(1))}%`,
+    y1: `${Number((cy - dy).toFixed(1))}%`,
+    x2: `${Number((cx + dx).toFixed(1))}%`,
+    y2: `${Number((cy + dy).toFixed(1))}%`,
+  };
+}
+
+// =========================================================================
+// Analytical Background Light & Luminous Object Refraction Solver
+// Computes refracted transmission lobes & opposite-rim caustic focus arcs
+// =========================================================================
+
+function colorMetrics(rawColor, doc) {
+  if (!rawColor || rawColor === 'none') return null;
+  let hexStr = rawColor;
+  if (typeof hexStr === 'string' && hexStr.startsWith('var:')) {
+    const vid = hexStr.slice(4);
+    const v = (doc?.variables || []).find((x) => x.id === vid);
+    if (v?.value) hexStr = v.value;
+  }
+  const rgba = parseColorString(hexStr);
+  if (!rgba || rgba.a <= 0.02) return null;
+  const r = rgba.r / 255;
+  const g = rgba.g / 255;
+  const b = rgba.b / 255;
+  const max = Math.max(r, g, b);
+  const min = Math.min(r, g, b);
+  const sat = max > 1e-4 ? (max - min) / max : 0;
+  const lum = 0.2126 * r + 0.7152 * g + 0.0722 * b;
+  const hex = formatHex({ r: rgba.r, g: rgba.g, b: rgba.b, a: 1 }, { includeHash: true });
+  return { hex, lum, sat, alpha: rgba.a, r: rgba.r, g: rgba.g, b: rgba.b };
+}
+
+function extractLuminousSignature(obj, doc) {
+  if (!obj || !obj.visible || obj.kind === 'light') return null;
+  const objOp = clamp(obj.opacity ?? 1, 0, 1);
+  if (objOp <= 0.05) return null;
+
+  let bestColor = null;
+  let bestLuminosity = 0;
+
+  const consider = (raw, weight = 1) => {
+    const m = colorMetrics(raw, doc);
+    if (!m) return;
+    // Vivid saturated hues or bright fills act as colored luminous emitters
+    const score = clamp((m.lum * 0.82 + m.sat * 0.42 - 0.14) * m.alpha * weight, 0, 1.4);
+    if (score > bestLuminosity) {
+      bestLuminosity = score;
+      bestColor = m;
+    }
+  };
+
+  if (obj.kind === 'shape' || obj.kind === 'path') {
+    const fill = obj.fill;
+    const fillOp = fill?.opacity ?? 1;
+    if (fill?.type === 'solid') {
+      consider(obj.bindings?.fillColorVarId ? `var:${obj.bindings.fillColorVarId}` : fill.color, fillOp);
+    } else if ((fill?.type === 'linear' || fill?.type === 'radial') && Array.isArray(fill.gradientStops)) {
+      fill.gradientStops.forEach((st) => consider(st.color, fillOp * (st.opacity ?? 1) * 1.1));
+    }
+    if ((obj.stroke?.width || 0) > 0) {
+      const swBoost = clamp(0.65 + (obj.stroke.width || 0) / 14, 0.65, 1.35);
+      consider(obj.bindings?.strokeColorVarId ? `var:${obj.bindings.strokeColorVarId}` : obj.stroke.color, (obj.stroke.opacity ?? 1) * swBoost);
+    }
+    if (hasActiveLiquidGlass(obj)) {
+      const lg = normalizeLiquidGlassConfig(obj.liquidGlass);
+      consider(lg.edgeColor, lg.edgeOpacity * 0.6);
+      const peakT = (lg.heatZones || []).reduce((mx, z) => Math.max(mx, z.temp || 0), lg.temperature ?? 20);
+      if (peakT >= 525) {
+        const th = computeGlassThermalState(peakT);
+        consider(th.coreHex, 0.75 + th.glowIntensity * 0.85);
+      }
+    }
+  } else if (obj.kind === 'text' && obj.text) {
+    if (obj.text.fillMode === 'gradient' && Array.isArray(obj.text.gradientStops)) {
+      obj.text.gradientStops.forEach((st) => consider(st.color, 1.05));
+    } else {
+      consider(obj.text.color, 1.0);
+    }
+  }
+
+  // Drop-shadow / outer glow with bright color strongly boosts object's optical radiance
+  const ds = obj.effects?.dropShadow;
+  if (ds?.enabled && ds.color) {
+    const glowM = colorMetrics(ds.color, doc);
+    if (glowM && glowM.lum > 0.25) {
+      const glowScore = clamp((glowM.lum * 0.8 + glowM.sat * 0.45) * (ds.opacity ?? 0.6) * clamp((ds.blur || 0) / 18, 0.5, 1.4), 0, 1.5);
+      if (glowScore > bestLuminosity) {
+        bestLuminosity = glowScore;
+        bestColor = glowM;
+      }
+    }
+  }
+
+  if (!bestColor || bestLuminosity <= 0.08) return null;
+  return {
+    hex: bestColor.hex,
+    rgb: { r: bestColor.r, g: bestColor.g, b: bestColor.b },
+    luminosity: clamp(bestLuminosity * objOp, 0, 1.35),
+  };
+}
+
+function mixHexColors(hexA, hexB, t) {
+  const a = parseColorString(hexA) || { r: 255, g: 255, b: 255 };
+  const b = parseColorString(hexB) || { r: 255, g: 255, b: 255 };
+  const k = clamp(t, 0, 1);
+  return formatHex({
+    r: Math.round(a.r + (b.r - a.r) * k),
+    g: Math.round(a.g + (b.g - a.g) * k),
+    b: Math.round(a.b + (b.b - a.b) * k),
+    a: 255,
+  }, { includeHash: true });
+}
+
+/**
+ * Computes analytical refracted light transmission lobes & opposite-rim caustic focus arcs
+ * inside `glassObj` from background luminous objects and 2D lights.
+ */
+export function computeRefractedBackgroundLights(glassObj, doc, options = {}) {
+  if (!glassObj || !doc || !hasActiveLiquidGlass(glassObj)) {
+    return { sources: [], lobes: [], causticArcs: [] };
+  }
+  const cfg = normalizeLiquidGlassConfig(glassObj.liquidGlass);
+  const lightGain = clamp(cfg.lightRefraction ?? 0.85, 0, 2.5);
+  if (lightGain <= 0.02) {
+    return { sources: [], lobes: [], causticArcs: [] };
+  }
+
+  const rootOffsetX = options.rootOffsetX || 0;
+  const rootOffsetY = options.rootOffsetY || 0;
+  const localBox = options.localBox || computeObjectLocalTightBox(glassObj, doc);
+  const worldMat = options.worldMat || computeCumulativeWorldMatrix(glassObj, doc, rootOffsetX, rootOffsetY);
+  const invWorldMat = options.invWorldMat || invertAffineMatrix(worldMat);
+
+  const localCx = (localBox.minX + localBox.maxX) * 0.5;
+  const localCy = (localBox.minY + localBox.maxY) * 0.5;
+  const halfW = Math.max(8, localBox.width * 0.5);
+  const halfH = Math.max(8, localBox.height * 0.5);
+  const localRadius = Math.hypot(halfW, halfH);
+
+  const glassWorldAabb = computeObjectWorldAabb(glassObj, doc, rootOffsetX, rootOffsetY, 0);
+  const glassWorldCx = (glassWorldAabb.minX + glassWorldAabb.maxX) * 0.5;
+  const glassWorldCy = (glassWorldAabb.minY + glassWorldAabb.maxY) * 0.5;
+  const glassWorldR = Math.max(16, Math.hypot(glassWorldAabb.width, glassWorldAabb.height) * 0.5);
+
+  const candidates = [];
+  const priorIds = options.priorObjectIds instanceof Set
+    ? options.priorObjectIds
+    : new Set((options.lgBackdrop?.priorEntries || []).map((e) => String(e.nodeId || '').replace(/^sc_obj_/, '')));
+
+  // Collect ordered artboard lights + objects so any doc layout works cleanly in unit tests & runtime
+  const layerMap = new Map((doc.layers || []).map((l) => [l.id, l]));
+  const orderedIds = [];
+  let glassPaintIdx = Infinity;
+  const visitL = (layer) => {
+    if (!layer || layer.visible === false) return;
+    (layer.objectIds || []).forEach((oid) => {
+      if (oid === glassObj.id) glassPaintIdx = orderedIds.length;
+      orderedIds.push(oid);
+    });
+    (layer.childLayerIds || []).forEach((cid) => visitL(layerMap.get(cid)));
+  };
+  (doc.layers || []).filter((l) => !l.parentLayerId).forEach(visitL);
+
+  const boundHostSet = new Set();
+  Object.values(doc.objects || {}).forEach((o) => {
+    if (o?.kind === 'light' && o.visible !== false && o.light?.hostObjectId) {
+      boundHostSet.add(o.light.hostObjectId);
+    }
+  });
+
+  // 1. Evaluate 2D lights (`kind === 'light'`) in the same artboard
+  const idxMap = new Map(orderedIds.map((id, i) => [id, i]));
+  Object.values(doc.objects || {}).forEach((o) => {
+    if (!o || o.kind !== 'light' || o.visible === false) return;
+    if (glassObj.artboardId && o.artboardId && o.artboardId !== glassObj.artboardId) return;
+    const lt = o.light || {};
+    const radius = Math.max(24, Number(lt.radius) || 260);
+    const lx = (o.transform?.x || 0) + (o.transform?.width || 0) * 0.5 - rootOffsetX;
+    const ly = (o.transform?.y || 0) + (o.transform?.height || 0) * 0.5 - rootOffsetY;
+
+    let srcX = lx;
+    let srcY = ly;
+    let srcHex = lt.color || '#FFE6B8';
+    const hostObj = lt.hostObjectId ? doc.objects?.[lt.hostObjectId] : null;
+    if (hostObj && hostObj.visible) {
+      const hBox = computeObjectWorldAabb(hostObj, doc, rootOffsetX, rootOffsetY, 0);
+      srcX = (hBox.minX + hBox.maxX) * 0.5;
+      srcY = (hBox.minY + hBox.maxY) * 0.5;
+      if (lt.emitterSyncColor !== false) {
+        const sig = extractLuminousSignature(hostObj, doc);
+        if (sig?.hex) srcHex = sig.hex;
+      }
+    }
+
+    const d = Math.hypot(glassWorldCx - srcX, glassWorldCy - srcY);
+    if (d > Math.max(radius * 5, 2000) + glassWorldR * 3) return;
+
+    // Respect spotlight cone if spot/directional
+    const isSpot = hostObj ? lt.emitterMode === 'directional' : lt.emitterType === 'spot';
+    let coneAtten = 1;
+    if (isSpot && d > 4) {
+      const dirRad = ((lt.angle || 0) * Math.PI) / 180;
+      const halfCone = (clamp(lt.coneAngle ?? 58, 8, 172) * 0.5 * Math.PI) / 180 + 0.25;
+      const angToGlass = Math.atan2(glassWorldCy - srcY, glassWorldCx - srcX);
+      let diff = ((angToGlass - dirRad + Math.PI) % (Math.PI * 2)) - Math.PI;
+      if (diff < -Math.PI) diff += Math.PI * 2;
+      const absDiff = Math.abs(diff);
+      if (absDiff > halfCone + Math.atan2(glassWorldR, d) + 0.35) return;
+      coneAtten = clamp(1 - (absDiff / (halfCone + 0.45)) * 0.45, 0.18, 1);
+    }
+
+    const lightIdx = hostObj ? (idxMap.get(hostObj.id) ?? idxMap.get(o.id) ?? -1) : (idxMap.get(o.id) ?? -1);
+    const isBehind = glassPaintIdx === Infinity || (lightIdx >= 0 && lightIdx < glassPaintIdx);
+    const zBoost = isBehind ? 1.25 : 0.72;
+    const distAtten = clamp(1 / (1 + (d / Math.max(80, radius)) * 0.55), 0.06, 1);
+    const nitsGain = clamp(Math.pow((lt.luminanceCdM2 ?? 1000) / 1000, 0.36), 0.45, 1.85);
+    const intensityNorm = clamp(((lt.intensity ?? 110) / 100) * (lt.opacity ?? 1), 0.05, 2.2);
+    const power = clamp(distAtten * coneAtten * nitsGain * intensityNorm * zBoost * lightGain, 0, 1.65);
+
+    if (power > 0.06) {
+      candidates.push({
+        id: o.id,
+        kind: 'light',
+        worldX: srcX,
+        worldY: srcY,
+        colorHex: srcHex,
+        power,
+        isBehind,
+      });
+    }
+  });
+
+  // 2. Evaluate luminous background objects behind `glassObj`
+  for (let i = 0; i < orderedIds.length; i++) {
+    const oid = orderedIds[i];
+    if (oid === glassObj.id) break;
+    if (boundHostSet.has(oid)) continue; // already accounted for by its bound 2D light emitter
+    const o = doc.objects?.[oid];
+    if (!o || o.parentId !== null || !o.visible || o.kind === 'light') continue;
+    if (glassObj.artboardId && o.artboardId && o.artboardId !== glassObj.artboardId) continue;
+    if (priorIds.size > 0 && !priorIds.has(oid) && glassPaintIdx === Infinity) continue;
+
+    const sig = extractLuminousSignature(o, doc);
+    if (!sig) continue;
+
+    const oBox = computeObjectWorldAabb(o, doc, rootOffsetX, rootOffsetY, 0);
+    const reachMargin = clamp(Math.max(oBox.width, oBox.height) * 0.85 + 36, 40, 180);
+    if (!aabbOverlaps(glassWorldAabb, oBox, reachMargin)) continue;
+
+    const ox = (oBox.minX + oBox.maxX) * 0.5;
+    const oy = (oBox.minY + oBox.maxY) * 0.5;
+    const d = Math.hypot(glassWorldCx - ox, glassWorldCy - oy);
+    const maxD = glassWorldR + Math.hypot(oBox.width, oBox.height) * 0.5 + reachMargin;
+    const overlapDist = clamp(1 - Math.max(0, d - glassWorldR * 0.35) / Math.max(24, maxD), 0.1, 1);
+    const power = clamp(sig.luminosity * overlapDist * 0.92 * lightGain, 0, 1.35);
+
+    if (power > 0.08) {
+      candidates.push({
+        id: o.id,
+        kind: 'object',
+        worldX: ox,
+        worldY: oy,
+        colorHex: sig.hex,
+        power,
+        isBehind: true,
+      });
+    }
+  }
+
+  if (candidates.length === 0) {
+    return { sources: [], lobes: [], causticArcs: [] };
+  }
+
+  candidates.sort((a, b) => b.power - a.power);
+  const topSources = candidates.slice(0, 4);
+
+  const refractRatio = clamp(cfg.refraction / 50, 0, 1);
+  const dispNorm = clamp(cfg.dispersion, 0, 2.5);
+  const lobes = [];
+  const causticArcs = [];
+
+  for (const src of topSources) {
+    const localSrc = applyAffineToPoint(invWorldMat, { x: src.worldX, y: src.worldY });
+    const dx = localCx - localSrc.x;
+    const dy = localCy - localSrc.y;
+    const dLocal = Math.hypot(dx, dy);
+
+    // Direction vector pointing FROM background light THROUGH glass center toward the far rim
+    let dirX = 0.707;
+    let dirY = 0.707;
+    if (dLocal > 1.5) {
+      dirX = dx / dLocal;
+      dirY = dy / dLocal;
+    }
+
+    // Exact 3D oblique Snell's Law (n1*sin(thetaI) = n2*sin(thetaT)) + unpolarized Fresnel equations + Beer-Lambert volume attenuation
+    const zSep = Math.max(24, localRadius * 0.68);
+    const cosIncidence = clamp(zSep / Math.hypot(dLocal, zSep), 0.18, 1);
+    const sinIncidence = Math.sqrt(Math.max(0, 1 - cosIncidence * cosIncidence));
+    const ior = clamp(cfg.ior ?? 1.52, 1.0, 2.4);
+    const thetaI = Math.acos(cosIncidence);
+    const thetaT = Math.asin(clamp(sinIncidence / ior, 0, 0.999));
+    const cosT = Math.cos(thetaT);
+    const snellDeflect = 2 * Math.max(0, thetaI - thetaT);
+    const snellBendGain = clamp(snellDeflect / 0.44, 0, 2.1);
+
+    const rsDen = cosIncidence + ior * cosT;
+    const rpDen = ior * cosIncidence + cosT;
+    const rs = rsDen > 1e-6 ? Math.pow((cosIncidence - ior * cosT) / rsDen, 2) : 0;
+    const rp = rpDen > 1e-6 ? Math.pow((ior * cosIncidence - cosT) / rpDen, 2) : 0;
+    const fresnelReflect = clamp(0.5 * (rs + rp), 0, 1);
+    const fresnelTransmit = clamp(1 - fresnelReflect, 0.22, 1.0);
+    const edgeFocusGain = clamp(0.84 + 0.22 * (cfg.edgeRefraction ?? 1.6), 0.72, 1.75) * (0.55 + 0.58 * snellBendGain);
+
+    const pathLength = Math.max(8, Math.min(halfW, halfH) * 1.6);
+    const absCoeff = 0.008 * cfg.blur + 0.32 * cfg.frostGrain + 0.45 * cfg.tintOpacity;
+    const beerAttenuation = Math.exp(-absCoeff * (pathLength / 32));
+    const transmissionFactor = clamp(fresnelTransmit * beerAttenuation * lightGain, 0.04, 2.2);
+    const pNorm = clamp(src.power * transmissionFactor, 0.04, 1.65);
+
+    const whiteBlend = mixHexColors(src.colorHex, '#FFFFFF', 0.42);
+    const tintMixed = cfg.tintOpacity > 0.22 ? mixHexColors(src.colorHex, cfg.tintColor, 0.25) : src.colorHex;
+
+    // 1. Entry & Refracted Internal Transmission Lobe (glowing light passing through glass volume)
+    const behindFactor = clamp(1 - dLocal / Math.max(24, localRadius * 1.4), 0, 1);
+    const entryDist = lerp(Math.min(halfW, halfH) * 0.42, 0, behindFactor);
+    const entryCx = localCx - dirX * entryDist;
+    const entryCy = localCy - dirY * entryDist;
+    const lobeRx = clamp(localRadius * (0.48 + 0.34 * refractRatio), 24, localRadius * 1.15);
+    const lobeRy = clamp(lobeRx * (0.72 + 0.22 * behindFactor), 20, localRadius);
+
+    lobes.push({
+      id: src.id,
+      cx: Number(entryCx.toFixed(2)),
+      cy: Number(entryCy.toFixed(2)),
+      rx: Number(lobeRx.toFixed(2)),
+      ry: Number(lobeRy.toFixed(2)),
+      angleDeg: Number(((Math.atan2(dirY, dirX) * 180) / Math.PI).toFixed(1)),
+      coreHex: whiteBlend,
+      outerHex: tintMixed,
+      opacity: Number(clamp(pNorm * (0.32 + 0.24 * lightGain), 0.05, 0.72).toFixed(3)),
+    });
+
+    // 2. Opposite-Rim Refracted Caustic Focus Crescent (Two-interface Snell bending + edge focal compression)
+    const angleDeg = (Math.atan2(dirY, dirX) * 180) / Math.PI;
+    const rimDist = Math.min(halfW, halfH) * clamp(0.56 + 0.24 * refractRatio + 0.08 * snellBendGain, 0.50, 0.92);
+    const causticCx = localCx + dirX * rimDist;
+    const causticCy = localCy + dirY * rimDist;
+    const cRx = clamp(localRadius * (0.46 + 0.18 * refractRatio), 22, localRadius * 0.95);
+    const cRy = clamp(cRx * clamp(0.58 - 0.10 * (edgeFocusGain - 1), 0.36, 0.64), 12, localRadius * 0.68);
+
+    causticArcs.push({
+      id: src.id,
+      cx: Number(causticCx.toFixed(2)),
+      cy: Number(causticCy.toFixed(2)),
+      rx: Number(cRx.toFixed(2)),
+      ry: Number(cRy.toFixed(2)),
+      angleDeg: Number(angleDeg.toFixed(1)),
+      colorHex: whiteBlend,
+      edgeHex: src.colorHex,
+      opacity: Number(clamp(pNorm * (0.36 + cfg.innerGlow * 0.38) * fresnelTransmit * clamp(Math.sqrt(edgeFocusGain), 0.55, 1.45), 0.06, 0.88).toFixed(3)),
+      dispersionOffset: Number((dispNorm * (3.6 + refractRatio * 5.8) * clamp(snellBendGain, 0, 1.5)).toFixed(2)),
+      dispersionOpacity: Number(clamp(dispNorm * pNorm * 0.72 * clamp(snellBendGain, 0, 1.4), 0, 0.78).toFixed(3)),
+    });
+  }
+
+  return {
+    sources: topSources,
+    lobes,
+    causticArcs,
+  };
+}
+
+function lerp(a, b, t) {
+  return a + (b - a) * t;
+}
+

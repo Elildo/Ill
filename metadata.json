@@ -1,0 +1,8 @@
+{
+  "name": "Remix Illustra Studio",
+  "description": "Professional vector graphic design software with advanced illustration, typography, and editing tools optimized for mobile and web.",
+  "requestFramePermissions": [],
+  "majorCapabilities": [
+    "MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"
+  ]
+}
