@@ -78,6 +78,12 @@ import {
 } from './geometry/lighting2dEngine.js';
 import { buildGlassHeatContextBar } from './tools/glassHeatBar.js';
 import { buildWaterDropContextBar } from './tools/waterDropBar.js';
+import { buildCompassContextBar } from './tools/compassBar.js';
+import {
+  DEFAULT_COMPASS_CONFIG,
+  normalizeCompassConfig,
+  swapCompassPivotAndLead,
+} from './geometry/compassEngine.js';
 import { buildKnifeContextBar } from './tools/knifeBar.js';
 import { buildLightingContextBar } from './tools/lightingBar.js';
 import { buildPenContextBar } from './tools/penBar.js';
@@ -112,6 +118,11 @@ import { openConvert3dModal } from './ui/convert3dModal.js';
 import { openColorIdentifyModal } from './color/colorIdentifyModal.js';
 import { installUniversalColorPaletteAccess } from './color/savedPalettePopover.js';
 import { buildObjectCutterFloatingPanel } from './tools/objectCutterPanel.js';
+import { buildPathfinderFloatingPanel } from './tools/pathfinderPanel.js';
+import {
+  PATHFINDER_DEFAULT_CONFIG,
+  executePathfinderOperation,
+} from './geometry/pathfinderEngine.js';
 import { buildSelectionContextBar } from './tools/selectionBar.js';
 import { createSelectionDialController } from './tools/selectionDial.js';
 import {
@@ -220,6 +231,8 @@ function bootstrapStudio() {
   let lassoConfig = { ...LASSO_DEFAULT_CONFIG };
   let lightToolConfig = { ...DEFAULT_LIGHT_TOOL_CONFIG };
   let glassHeatConfig = { ...DEFAULT_GLASS_HEAT_TOOL_CONFIG };
+  let compassConfig = { ...DEFAULT_COMPASS_CONFIG };
+  let pathfinderConfig = { ...PATHFINDER_DEFAULT_CONFIG };
   let waterDropClipboard = null;
   let lastCapturedSample = null;
   let colorTarget = { kind: 'fill', stopIndex: 0 };
@@ -306,6 +319,7 @@ function bootstrapStudio() {
   const mobileSheetHost = el('div', { style: { display: 'contents' } });
   const mobileTextPillHost = el('div', { style: { display: 'contents' } });
   const ocPanelHost = el('div', { style: { display: 'contents' } });
+  const pfPanelHost = el('div', { style: { display: 'contents' } });
   const propsFloatingHost = el('div', { style: { display: 'contents' } });
   const toastEl = el('div', { className: 'studio-toast hidden' });
 
@@ -1505,10 +1519,62 @@ function bootstrapStudio() {
     if (panel) ocPanelHost.appendChild(panel);
   }
 
+  function runPathfinderAction(op) {
+    const activeDoc = getActiveDoc();
+    const res = executePathfinderOperation(activeDoc, selectedIds, op, pathfinderConfig);
+    if (!res.ok) {
+      notify(res.message || 'Não foi possível executar o Pathfinder.', 'warning');
+      return;
+    }
+    commitDoc(res.nextDoc, `Pathfinder: ${res.label}`);
+    if (res.selectedIds && res.selectedIds.length > 0) {
+      selectedIds = res.selectedIds;
+    }
+    syncAllViews();
+    if (res.message) notify(res.message, 'success');
+  }
+
+  function openPathfinderTool() {
+    if (textEdit) {
+      svgCanvas.flushTypingCommit();
+      textEdit = null;
+    }
+    if (activeTool === 'objectCutter') {
+      objectCutterSession = null;
+      objectCutterAnalysis = null;
+    }
+    activeTool = 'pathfinder';
+    if (device === 'mobile') mobileSheet = null;
+    syncAllViews();
+  }
+
+  function renderPathfinderFloatingPanel() {
+    pfPanelHost.innerHTML = '';
+    if (activeTool !== 'pathfinder') return;
+    const panel = buildPathfinderFloatingPanel({
+      visible: true,
+      doc: getActiveDoc(),
+      selectedIds,
+      config: pathfinderConfig,
+      isMobile: device === 'mobile',
+      onUpdateConfig: (patch) => {
+        pathfinderConfig = { ...pathfinderConfig, ...patch };
+        renderPathfinderFloatingPanel();
+        propertiesPanel.update({ pathfinderConfig });
+      },
+      onExecuteOp: (op) => runPathfinderAction(op),
+      onClose: () => {
+        activeTool = 'select';
+        syncAllViews();
+      },
+    });
+    if (panel) pfPanelHost.appendChild(panel);
+  }
+
   function renderPropertiesFloating() {
     propsFloatingHost.innerHTML = '';
     const isMobile = device === 'mobile';
-    if (isMobile && activeTool === 'objectCutter') return;
+    if (isMobile && (activeTool === 'objectCutter' || activeTool === 'pathfinder')) return;
 
     const isOpen = isMobile ? mobileSheet === 'propriedades' : propertiesFloatingOpen;
 
@@ -1762,6 +1828,15 @@ function bootstrapStudio() {
     },
     onWaterDropLiveChange: () => {
       // Visual updates are already pushed through svgCanvas liveObjects
+    },
+    onCompassConfigChange: (nextCfg) => {
+      compassConfig = normalizeCompassConfig(nextCfg);
+      renderNodeContextBar();
+    },
+    onCompassExit: () => {
+      activeTool = 'select';
+      renderToolRail();
+      syncCanvasAndPanels();
     },
     onNotify: notify,
   });
@@ -2320,6 +2395,7 @@ function bootstrapStudio() {
     onPasteWaterDrop: pasteWaterDropToSelection,
     onDuplicateWaterDrop: duplicateWaterDropSelection,
     onToggleWaterDropHandles: toggleWaterDropHandles,
+    onOpenPathfinder: openPathfinderTool,
     onNotify: notify,
   };
 
@@ -3691,6 +3767,40 @@ function bootstrapStudio() {
               }
             },
           })
+        : activeTool === 'compass'
+        ? buildCompassContextBar({
+            activeTool,
+            compassConfig,
+            isMobile: device === 'mobile',
+            onCompassConfigChange: (nextCfg) => {
+              compassConfig = normalizeCompassConfig(nextCfg);
+              syncCanvasAndPanels();
+              renderNodeContextBar();
+            },
+            onCommitCompassDraft: () => {
+              svgCanvas.commitCompassDraft(compassConfig);
+            },
+            onSwapCompassLegs: () => {
+              compassConfig = swapCompassPivotAndLead(compassConfig);
+              syncCanvasAndPanels();
+              renderNodeContextBar();
+              notify('Pontas invertidas — pivô movido para a ponta do grafite.', 'info');
+            },
+            onCenterCompass: () => {
+              const doc = getActiveDoc();
+              const art = doc?.artboards?.find((a) => a.id === doc.activeArtboardId) || doc?.artboards?.[0];
+              if (art) {
+                compassConfig = normalizeCompassConfig({
+                  ...compassConfig,
+                  centerX: art.x + art.width * 0.5,
+                  centerY: art.y + art.height * 0.5,
+                  initialized: true,
+                });
+                syncCanvasAndPanels();
+                renderNodeContextBar();
+              }
+            },
+          })
         : activeTool === 'zoom'
         ? buildZoomContextBar({
             activeTool,
@@ -3781,11 +3891,16 @@ function bootstrapStudio() {
         canLiquidGlass: lgIds.length > 0,
         isLiquidGlassActive: isLgOn,
         canIdentifyColors: selectedIds.length === 1,
+        canPathfinder: selectedIds.length >= 2 || selectedIds.some((oid) => {
+          const o = activeDoc.objects[oid];
+          return o?.kind === 'path' && Array.isArray(o.subpaths) && o.subpaths.length > 1;
+        }),
         isMobile: device === 'mobile',
         onToggleProp: toggleSelectionDialProp,
         onClearProps: clearSelectionDialProps,
         onOpenConvert3d: () => openConvert3dForIds(convertible3dIds),
         onOpenIdentifyColors: () => openColorIdentifyForSelection(),
+        onOpenPathfinder: openPathfinderTool,
         onToggleLiquidGlass: (altPressed) =>
           openOrToggleLiquidGlassForIds(lgIds, {
             disable: altPressed && isLgOn,
@@ -3904,6 +4019,7 @@ function bootstrapStudio() {
         hexIncludeHash: prefs.hexIncludeHash !== false,
         waterDropShowHandles: prefs.waterDropShowHandles !== false,
         hasCopiedWaterDrop: Boolean(waterDropClipboard),
+        pathfinderConfig,
         isMobile: true,
       });
       sheetBody.appendChild(propertiesPanel.el);
@@ -4141,6 +4257,7 @@ function bootstrapStudio() {
       objectCutterSession,
       liquidGlassRenderer: prefs.liquidGlassRenderer || 'auto',
       waterDropShowHandles: prefs.waterDropShowHandles !== false,
+      compassConfig,
     });
 
     propertiesPanel.update({
@@ -4165,6 +4282,7 @@ function bootstrapStudio() {
       liquidGlassActiveBackend: svgCanvas.getLiquidGlassBackend(),
       waterDropShowHandles: prefs.waterDropShowHandles !== false,
       hasCopiedWaterDrop: Boolean(waterDropClipboard),
+      pathfinderConfig,
       isMobile: device === 'mobile',
     });
 
@@ -4231,6 +4349,7 @@ function bootstrapStudio() {
     }
     renderNodeContextBar();
     renderObjectCutterFloatingPanel();
+    renderPathfinderFloatingPanel();
     syncSelectionDial();
     renderMobileTextPill();
     renderPropertiesFloating();
@@ -4282,7 +4401,7 @@ function bootstrapStudio() {
     bottomDock.el
   );
 
-  canvasHost.append(svgCanvas.el, ocPanelHost, selectionDialCtrl.el, mobileTextPillHost, propsFloatingHost);
+  canvasHost.append(svgCanvas.el, ocPanelHost, pfPanelHost, selectionDialCtrl.el, mobileTextPillHost, propsFloatingHost);
   centerCol.append(canvasHost, resizerY, dockHost);
   workspace.append(railHost, leftLayersHost, centerCol, resizerX, inspectorHost);
   shell.append(svgInput, imgInput, vidInput, topbarHost, workspace, mobileBarHost, mobileSheetHost, toastEl);
@@ -4398,6 +4517,17 @@ function bootstrapStudio() {
     if (activeTool === 'knife' && e.key === 'Escape' && (knifeStatus.hasPendingStrokes || knifeStatus.strokesCount > 0 || knifeStatus.multipointCount > 0)) {
       e.preventDefault();
       svgCanvas.cancelKnife();
+      return;
+    }
+    if (activeTool === 'compass' && e.key === 'Enter') {
+      e.preventDefault();
+      svgCanvas.commitCompassDraft(compassConfig);
+      return;
+    }
+    if (activeTool === 'pathfinder' && e.key === 'Escape') {
+      e.preventDefault();
+      activeTool = 'select';
+      syncAllViews();
       return;
     }
     if (e.key === 'Escape' && (isolatedItem || isolatedGroupId)) {

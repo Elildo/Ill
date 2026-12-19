@@ -49,6 +49,15 @@ import {
   createWaterDropFromPreset,
   hasActiveWaterDrop,
 } from '../geometry/waterDropEngine.js';
+import {
+  DEFAULT_COMPASS_CONFIG,
+  buildCompassDraftObjects,
+  hitTestCompassPart,
+  normalizeAngleDeg,
+  normalizeCompassConfig,
+  snapCompassAngle,
+} from '../geometry/compassEngine.js';
+import { renderCompassOverlay } from './compassOverlay.js';
 import { analyzeLassoSelection, LASSO_DEFAULT_CONFIG, lassoClickSelect } from '../tools/lassoEngine.js';
 import {
   addVertexAtEndpoints,
@@ -173,6 +182,7 @@ export function createSvgCanvas(callbacks) {
     glassHeatConfig: { ...DEFAULT_GLASS_HEAT_TOOL_CONFIG },
     liquidGlassRenderer: 'auto',
     waterDropShowHandles: true,
+    compassConfig: { ...DEFAULT_COMPASS_CONFIG },
   };
 
   const PASSTHROUGH_TOOLS = new Set([
@@ -193,6 +203,7 @@ export function createSvgCanvas(callbacks) {
     'polygon',
     'star',
     'line',
+    'compass',
     'artboard',
   ]);
 
@@ -205,6 +216,8 @@ export function createSvgCanvas(callbacks) {
   let hoverSegmentInfo = null;
   let hoverEmitterCandidateId = null;
   let glassHeatCursor = null; // { worldPt, hoverObjId, currentTemp }
+  let compassHoverPart = null;
+  let compassSweepPreview = null;
   let endpointDragPreview = null;
   let cornerDragInfo = null;
   let spacePressed = false;
@@ -2527,12 +2540,12 @@ export function createSvgCanvas(callbacks) {
       return;
     }
 
-    if (state.activeTool !== 'select' && state.activeTool !== 'direct') return;
+    if (state.activeTool !== 'select' && state.activeTool !== 'pathfinder' && state.activeTool !== 'direct') return;
     e.stopPropagation();
     capturePointer(e);
 
     const resolvedId = state.activeTool === 'direct' ? rawId : resolveSelectableId(rawId);
-    const targetId = state.activeTool === 'select' && !e.shiftKey && state.selectedIds.includes(rawId)
+    const targetId = (state.activeTool === 'select' || state.activeTool === 'pathfinder') && !e.shiftKey && state.selectedIds.includes(rawId)
       ? rawId
       : resolvedId;
     const obj = doc.objects[targetId];
@@ -2766,6 +2779,123 @@ export function createSvgCanvas(callbacks) {
       return;
     }
 
+    if (tool === 'compass') {
+      const cfg = normalizeCompassConfig(state.compassConfig);
+      const hitPart = hitTestCompassPart(cfg, world, state.zoom);
+      if (hitPart === 'pivot') {
+        if (cfg.pinned) {
+          callbacks.onNotify?.('Compasso fixado — clique em "Fixado" para mover o pivô.', 'info');
+          return;
+        }
+        drag = {
+          kind: 'compassPivot',
+          baseCfg: cfg,
+          currentCfg: cfg,
+        };
+        compassHoverPart = 'pivot';
+        renderPreviewAndOverlays();
+        return;
+      }
+      if (hitPart === 'hinge') {
+        if (cfg.pinned) {
+          callbacks.onNotify?.('Compasso fixado — clique em "Fixado" para reposicionar.', 'info');
+          return;
+        }
+        drag = {
+          kind: 'compassMoveAll',
+          startWorld: world,
+          baseCfg: cfg,
+          currentCfg: cfg,
+        };
+        compassHoverPart = 'hinge';
+        renderPreviewAndOverlays();
+        return;
+      }
+      if (hitPart === 'radius') {
+        if (cfg.pinned) {
+          callbacks.onNotify?.('Compasso fixado — clique em "Fixado" para alterar o raio.', 'info');
+          return;
+        }
+        drag = {
+          kind: 'compassRadius',
+          baseCfg: cfg,
+          currentCfg: cfg,
+        };
+        compassHoverPart = 'radius';
+        renderPreviewAndOverlays();
+        return;
+      }
+      if (hitPart === 'end') {
+        drag = {
+          kind: 'compassEndAngle',
+          baseCfg: cfg,
+          currentCfg: cfg,
+        };
+        compassHoverPart = 'end';
+        renderPreviewAndOverlays();
+        return;
+      }
+      if (hitPart === 'lead') {
+        if (cfg.dragAction === 'sweep') {
+          const startPointerDeg = normalizeAngleDeg((Math.atan2(world.y - cfg.centerY, world.x - cfg.centerX) * 180) / Math.PI);
+          drag = {
+            kind: 'compassSweep',
+            baseCfg: cfg,
+            currentCfg: cfg,
+            lastPointerDeg: startPointerDeg,
+            accumulatedSweep: 0,
+          };
+          compassSweepPreview = 1;
+          compassHoverPart = 'lead';
+        } else {
+          if (cfg.pinned) {
+            callbacks.onNotify?.('Compasso fixado — desafixe para ajustar abertura/ângulo ou mude para "Arrastar: Traçar".', 'info');
+            return;
+          }
+          drag = {
+            kind: 'compassLeadAdjust',
+            baseCfg: cfg,
+            currentCfg: cfg,
+          };
+          compassHoverPart = 'lead';
+        }
+        renderPreviewAndOverlays();
+        return;
+      }
+      if (cfg.pinned) {
+        return;
+      }
+      // Empty canvas click: reposition pivot magnetically and drag outward to set opening radius
+      const snapRes = computeMagneticPointSnap(state.doc, world, {
+        zoom: state.zoom,
+        toolId: 'compass',
+        snapCache: getSnapCache(state.doc, 'compass'),
+        lastSnap: lastMagneticSnap,
+        isTouchLayout: state.isTouchLayout,
+        event: e,
+      });
+      lastMagneticSnap = snapRes.target;
+      snapIndicators = snapRes.indicators;
+      const pivotPt = snapRes.snapped ? { x: snapRes.x, y: snapRes.y } : world;
+      const placed = normalizeCompassConfig({
+        ...cfg,
+        centerX: pivotPt.x,
+        centerY: pivotPt.y,
+        initialized: true,
+      });
+      state.compassConfig = placed;
+      drag = {
+        kind: 'compassPlaceRadius',
+        startPivot: pivotPt,
+        baseCfg: placed,
+        currentCfg: placed,
+        moved: false,
+      };
+      renderSnapGuides();
+      renderPreviewAndOverlays();
+      return;
+    }
+
     if (tool === 'knife') {
       const mode = state.knifeConfig?.drawMode || 'free';
       const snapRes = computeMagneticPointSnap(state.doc, world, {
@@ -2818,7 +2948,7 @@ export function createSvgCanvas(callbacks) {
       callbacks.onExitTextEdit?.();
     }
 
-    if (tool === 'select') {
+    if (tool === 'select' || tool === 'pathfinder') {
       if (!e.shiftKey) callbacks.onSelectIds([]);
       if (getActiveIsolatedItem()) callbacks.onEnterGroup(null);
       drag = { kind: 'marquee', startWorld: world, currentWorld: world };
@@ -3316,6 +3446,174 @@ export function createSvgCanvas(callbacks) {
         currentTemp: glassHeatCursor?.currentTemp ?? null,
       };
       applyGlassHeatStamp(drag, world, false);
+      renderPreviewAndOverlays();
+      return;
+    }
+
+    if (state.activeTool === 'compass' && drag.kind === 'none') {
+      const cfg = normalizeCompassConfig(state.compassConfig);
+      const nextHover = hitTestCompassPart(cfg, world, state.zoom);
+      if (nextHover !== compassHoverPart) {
+        compassHoverPart = nextHover;
+        svg.style.cursor = nextHover === 'pivot' || nextHover === 'hinge'
+          ? (cfg.pinned ? 'not-allowed' : 'grab')
+          : nextHover === 'radius'
+          ? (cfg.pinned ? 'not-allowed' : 'ew-resize')
+          : nextHover === 'lead' || nextHover === 'end'
+          ? 'crosshair'
+          : 'crosshair';
+        renderPreviewAndOverlays();
+      }
+      return;
+    }
+
+    if (drag.kind === 'compassPivot') {
+      const snapRes = computeMagneticPointSnap(state.doc, world, {
+        zoom: state.zoom,
+        toolId: 'compass',
+        snapCache: getSnapCache(state.doc, 'compass'),
+        lastSnap: lastMagneticSnap,
+        isTouchLayout: state.isTouchLayout,
+        event: ev,
+      });
+      lastMagneticSnap = snapRes.target;
+      snapIndicators = snapRes.indicators;
+      const px = snapRes.snapped ? snapRes.x : world.x;
+      const py = snapRes.snapped ? snapRes.y : world.y;
+      const nextCfg = normalizeCompassConfig({ ...drag.baseCfg, centerX: px, centerY: py, initialized: true });
+      drag.currentCfg = nextCfg;
+      state.compassConfig = nextCfg;
+      renderSnapGuides();
+      renderPreviewAndOverlays();
+      return;
+    }
+
+    if (drag.kind === 'compassMoveAll') {
+      const dx = world.x - drag.startWorld.x;
+      const dy = world.y - drag.startWorld.y;
+      const nextCfg = normalizeCompassConfig({
+        ...drag.baseCfg,
+        centerX: drag.baseCfg.centerX + dx,
+        centerY: drag.baseCfg.centerY + dy,
+        initialized: true,
+      });
+      drag.currentCfg = nextCfg;
+      state.compassConfig = nextCfg;
+      renderPreviewAndOverlays();
+      return;
+    }
+
+    if (drag.kind === 'compassRadius' || drag.kind === 'compassPlaceRadius') {
+      const snapRes = computeMagneticPointSnap(state.doc, world, {
+        zoom: state.zoom,
+        toolId: 'compass',
+        snapCache: getSnapCache(state.doc, 'compass'),
+        lastSnap: lastMagneticSnap,
+        isTouchLayout: state.isTouchLayout,
+        event: ev,
+      });
+      lastMagneticSnap = snapRes.target;
+      snapIndicators = snapRes.indicators;
+      const pt = snapRes.snapped ? { x: snapRes.x, y: snapRes.y } : world;
+      const dx = pt.x - drag.baseCfg.centerX;
+      const dy = pt.y - drag.baseCfg.centerY;
+      const dist = Math.hypot(dx, dy);
+      if (drag.kind === 'compassPlaceRadius' && dist < 8 / Math.max(0.1, state.zoom)) {
+        renderSnapGuides();
+        renderPreviewAndOverlays();
+        return;
+      }
+      if (drag.kind === 'compassPlaceRadius') drag.moved = true;
+      const rawAng = (Math.atan2(dy, dx) * 180) / Math.PI;
+      const nextR = drag.kind === 'compassRadius' ? Math.max(6, dist * 2) : Math.max(6, dist);
+      const nextCfg = normalizeCompassConfig({
+        ...drag.baseCfg,
+        radius: nextR,
+        ...(drag.kind === 'compassPlaceRadius'
+          ? { startAngle: snapCompassAngle(rawAng, drag.baseCfg.angleSnapStep, ev.shiftKey) }
+          : {}),
+        initialized: true,
+      });
+      drag.currentCfg = nextCfg;
+      state.compassConfig = nextCfg;
+      renderSnapGuides();
+      renderPreviewAndOverlays();
+      return;
+    }
+
+    if (drag.kind === 'compassLeadAdjust') {
+      const snapRes = computeMagneticPointSnap(state.doc, world, {
+        zoom: state.zoom,
+        toolId: 'compass',
+        snapCache: getSnapCache(state.doc, 'compass'),
+        lastSnap: lastMagneticSnap,
+        isTouchLayout: state.isTouchLayout,
+        event: ev,
+      });
+      lastMagneticSnap = snapRes.target;
+      snapIndicators = snapRes.indicators;
+      const pt = snapRes.snapped ? { x: snapRes.x, y: snapRes.y } : world;
+      const dx = pt.x - drag.baseCfg.centerX;
+      const dy = pt.y - drag.baseCfg.centerY;
+      const dist = Math.max(6, Math.hypot(dx, dy));
+      const ang = snapCompassAngle((Math.atan2(dy, dx) * 180) / Math.PI, drag.baseCfg.angleSnapStep, ev.shiftKey);
+      const nextCfg = normalizeCompassConfig({
+        ...drag.baseCfg,
+        radius: dist,
+        startAngle: ang,
+        initialized: true,
+      });
+      drag.currentCfg = nextCfg;
+      state.compassConfig = nextCfg;
+      renderSnapGuides();
+      renderPreviewAndOverlays();
+      return;
+    }
+
+    if (drag.kind === 'compassEndAngle') {
+      const dx = world.x - drag.baseCfg.centerX;
+      const dy = world.y - drag.baseCfg.centerY;
+      const ptrAng = snapCompassAngle((Math.atan2(dy, dx) * 180) / Math.PI, drag.baseCfg.angleSnapStep, ev.shiftKey);
+      let delta = drag.baseCfg.clockwise
+        ? ptrAng - drag.baseCfg.startAngle
+        : drag.baseCfg.startAngle - ptrAng;
+      if (delta <= 0) delta += 360;
+      const nextCfg = normalizeCompassConfig({
+        ...drag.baseCfg,
+        sweepAngle: Math.max(1, Math.min(360, delta)),
+        initialized: true,
+      });
+      drag.currentCfg = nextCfg;
+      state.compassConfig = nextCfg;
+      renderPreviewAndOverlays();
+      return;
+    }
+
+    if (drag.kind === 'compassSweep') {
+      const dx = world.x - drag.baseCfg.centerX;
+      const dy = world.y - drag.baseCfg.centerY;
+      const ptrDeg = normalizeAngleDeg((Math.atan2(dy, dx) * 180) / Math.PI);
+      let stepDelta = ptrDeg - drag.lastPointerDeg;
+      if (stepDelta > 180) stepDelta -= 360;
+      if (stepDelta < -180) stepDelta += 360;
+      drag.lastPointerDeg = ptrDeg;
+      drag.accumulatedSweep = (drag.accumulatedSweep || 0) + stepDelta;
+
+      const absRaw = Math.abs(drag.accumulatedSweep);
+      const clockwise = drag.accumulatedSweep >= 0;
+      const effectiveStep = ev.shiftKey ? 15 : (Number(drag.baseCfg.angleSnapStep) || 0);
+      const snappedSweep = effectiveStep > 0
+        ? Math.max(effectiveStep, Math.min(360, Math.round(absRaw / effectiveStep) * effectiveStep))
+        : Math.max(1, Math.min(360, absRaw));
+      compassSweepPreview = snappedSweep;
+      const nextCfg = normalizeCompassConfig({
+        ...drag.baseCfg,
+        clockwise,
+        sweepAngle: snappedSweep,
+        initialized: true,
+      });
+      drag.currentCfg = nextCfg;
+      state.compassConfig = nextCfg;
       renderPreviewAndOverlays();
       return;
     }
@@ -4394,6 +4692,7 @@ export function createSvgCanvas(callbacks) {
     const shouldProcessEyedropperHover = state.activeTool === 'eyedropper' && !isTouchPointer;
     const shouldProcessPencilHover = state.activeTool === 'pencil' && !isTouchPointer;
     const shouldProcessGlassHeatHover = state.activeTool === 'glassHeat' && !isTouchPointer;
+    const shouldProcessCompassHover = state.activeTool === 'compass' && !isTouchPointer;
     const shouldProcessLightEmitterHover =
       state.activeTool === 'light2d' && Boolean(state.lightToolConfig?.objectEmitterPick) && !isTouchPointer;
 
@@ -4418,7 +4717,7 @@ export function createSvgCanvas(callbacks) {
       }
     }
 
-    if (drag.kind === 'none' && !shouldProcessPenMove && !shouldProcessMultipointMove && !shouldProcessEyedropperHover && !shouldProcessPencilHover && !shouldProcessGlassHeatHover && !shouldProcessLightEmitterHover) return;
+    if (drag.kind === 'none' && !shouldProcessPenMove && !shouldProcessMultipointMove && !shouldProcessEyedropperHover && !shouldProcessPencilHover && !shouldProcessGlassHeatHover && !shouldProcessCompassHover && !shouldProcessLightEmitterHover) return;
 
     pendingMoveEvent = {
       clientX: e.clientX,
@@ -4541,6 +4840,36 @@ export function createSvgCanvas(callbacks) {
           { x, y, width, height, right: x + width, bottom: y + height, cx: x + width / 2, cy: y + height / 2 },
           finishedDrag.zoomOut
         );
+      }
+      renderSnapGuides();
+      renderPreviewAndOverlays();
+      return;
+    }
+
+    if (
+      finishedDrag.kind === 'compassPivot' ||
+      finishedDrag.kind === 'compassMoveAll' ||
+      finishedDrag.kind === 'compassRadius' ||
+      finishedDrag.kind === 'compassLeadAdjust' ||
+      finishedDrag.kind === 'compassEndAngle' ||
+      finishedDrag.kind === 'compassPlaceRadius'
+    ) {
+      const finalCfg = normalizeCompassConfig(finishedDrag.currentCfg || state.compassConfig);
+      state.compassConfig = finalCfg;
+      callbacks.onCompassConfigChange?.(finalCfg);
+      renderSnapGuides();
+      renderPreviewAndOverlays();
+      return;
+    }
+
+    if (finishedDrag.kind === 'compassSweep') {
+      const finalSweep = compassSweepPreview;
+      compassSweepPreview = null;
+      const finalCfg = normalizeCompassConfig(finishedDrag.currentCfg || state.compassConfig);
+      state.compassConfig = finalCfg;
+      callbacks.onCompassConfigChange?.(finalCfg);
+      if (finalSweep && finalSweep >= 4) {
+        commitCompassDraft(finalCfg, finalSweep);
       }
       renderSnapGuides();
       renderPreviewAndOverlays();
@@ -5179,7 +5508,7 @@ export function createSvgCanvas(callbacks) {
         : 'zoom-in'
       : state.activeTool === 'eyedropper'
       ? EYEDROPPER_CURSOR_URI
-      : state.activeTool === 'select' || state.activeTool === 'waterDrop'
+      : state.activeTool === 'select' || state.activeTool === 'pathfinder' || state.activeTool === 'waterDrop'
       ? 'default'
       : 'crosshair';
   }
@@ -6797,7 +7126,7 @@ export function createSvgCanvas(callbacks) {
       overlayG.appendChild(wdGroup);
     };
 
-    if (state.activeTool === 'select') {
+    if (state.activeTool === 'select' || state.activeTool === 'pathfinder') {
       const effectiveDoc = buildLiveDocProxy(doc);
       const selectedLights = state.selectedIds.filter((id) => effectiveDoc.objects[id]?.kind === 'light');
       const nonLightSelected = state.selectedIds.filter((id) => effectiveDoc.objects[id]?.kind !== 'light');
@@ -8349,6 +8678,33 @@ export function createSvgCanvas(callbacks) {
       previewG.appendChild(hg);
     }
 
+    if (state.compassConfig && (state.activeTool === 'compass' || (state.compassConfig.pinned && state.compassConfig.initialized))) {
+      const isCompassTool = state.activeTool === 'compass';
+      const activePart = !isCompassTool
+        ? null
+        : drag.kind === 'compassPivot'
+        ? 'pivot'
+        : drag.kind === 'compassMoveAll'
+        ? 'hinge'
+        : drag.kind === 'compassRadius' || drag.kind === 'compassPlaceRadius'
+        ? 'radius'
+        : drag.kind === 'compassLeadAdjust'
+        ? 'lead'
+        : drag.kind === 'compassEndAngle'
+        ? 'end'
+        : drag.kind === 'compassSweep'
+        ? 'sweep'
+        : null;
+      renderCompassOverlay(previewG, state.compassConfig, {
+        zoom: state.zoom,
+        activePart,
+        hoverPart: isCompassTool ? compassHoverPart : null,
+        sweepPreview: isCompassTool ? compassSweepPreview : null,
+        isTouchLayout: state.isTouchLayout,
+        isPinnedOverlay: !isCompassTool,
+      });
+    }
+
     if (state.activeTool === 'glassHeat' && glassHeatCursor?.worldPt) {
       const pt = glassHeatCursor.worldPt;
       const gCfg = { ...DEFAULT_GLASS_HEAT_TOOL_CONFIG, ...(state.glassHeatConfig || {}) };
@@ -8599,6 +8955,26 @@ export function createSvgCanvas(callbacks) {
     if (prevTool === 'glassHeat' && state.activeTool !== 'glassHeat') {
       glassHeatCursor = null;
     }
+    if (prevTool === 'compass' && state.activeTool !== 'compass') {
+      compassHoverPart = null;
+      compassSweepPreview = null;
+    }
+    if (state.activeTool === 'compass' && state.doc && (!state.compassConfig || !state.compassConfig.initialized)) {
+      const activeArt = state.doc.artboards.find((a) => a.id === state.doc.activeArtboardId) || state.doc.artboards[0];
+      const cx = activeArt ? activeArt.x + activeArt.width * 0.5 : 400;
+      const cy = activeArt ? activeArt.y + activeArt.height * 0.5 : 300;
+      const initR = activeArt ? Math.max(40, Math.min(220, Math.round(Math.min(activeArt.width, activeArt.height) * 0.24))) : 120;
+      const nextCfg = normalizeCompassConfig({
+        ...DEFAULT_COMPASS_CONFIG,
+        ...(state.compassConfig || {}),
+        centerX: cx,
+        centerY: cy,
+        radius: initR,
+        initialized: true,
+      });
+      state.compassConfig = nextCfg;
+      callbacks.onCompassConfigChange?.(nextCfg);
+    }
     if (isPenToolActive(prevTool) && !isPenToolActive(state.activeTool)) {
       penAnchors = [];
       penCursor = null;
@@ -8624,11 +9000,35 @@ export function createSvgCanvas(callbacks) {
     }
   }
 
+  function commitCompassDraft(cfgOverride = null, sweepOverride = null) {
+    const baseDoc = state.doc;
+    if (!baseDoc) return null;
+    const cfg = normalizeCompassConfig(cfgOverride || state.compassConfig);
+    const built = buildCompassDraftObjects(baseDoc, cfg, sweepOverride);
+    const next = cloneDeep(baseDoc);
+    built.objects.forEach((o) => {
+      next.objects[o.id] = o;
+    });
+    const layer = next.layers.find((l) => l.id === next.activeLayerId) ?? next.layers[0];
+    if (layer && built.rootObject) {
+      layer.objectIds.push(built.rootObject.id);
+    }
+    state.doc = next;
+    snapCache.invalidate();
+    callbacks.onCommitDoc?.(next, built.label, { selectIds: built.selectedIds });
+    callbacks.onSelectIds?.(built.selectedIds);
+    if (!cfg.keepAfterDraw) {
+      callbacks.onCompassExit?.();
+    }
+    return built;
+  }
+
   return {
     el: root,
     update,
     confirmKnife,
     cancelKnife,
+    commitCompassDraft,
     finalizePenPath,
     undoLastPenPoint,
     cancelPenPath,

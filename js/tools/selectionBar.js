@@ -16,12 +16,14 @@ export function buildSelectionContextBar(ctx) {
     canLiquidGlass = false,
     isLiquidGlassActive = false,
     canIdentifyColors = false,
+    canPathfinder = false,
     isMobile = false,
     onToggleProp,
     onClearProps,
     onOpenConvert3d,
     onToggleLiquidGlass,
     onOpenIdentifyColors,
+    onOpenPathfinder,
   } = ctx;
 
   if (activeTool !== 'select') return null;
@@ -137,6 +139,22 @@ export function buildSelectionContextBar(ctx) {
           onClick: () => onOpenConvert3d(),
         },
         [icon('convert3d', 12), el('span', {}, isEditing3d ? 'Editar 3D' : '3D')]
+      )
+    );
+  }
+
+  if (canPathfinder && onOpenPathfinder) {
+    bar.appendChild(el('span', { className: 'node-ctx-sep' }));
+    bar.appendChild(
+      el(
+        'button',
+        {
+          className: `node-ctx-btn ${isMobile ? 'touch-target' : ''}`,
+          'data-sel-pathfinder': 'true',
+          title: 'Abrir Pathfinder Completo (B) para unir, subtrair, dividir, aparar, mesclar e recortar',
+          onClick: () => onOpenPathfinder(),
+        },
+        [icon('pathfinder', 12), el('span', {}, isMobile ? 'Pathf.' : 'Pathfinder')]
       )
     );
   }

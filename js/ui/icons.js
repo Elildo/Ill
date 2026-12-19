@@ -143,6 +143,22 @@ const ICON_PATHS = {
   glassHeat: '<path d="M8.5 14.5A2.5 2.5 0 0 0 11 12c0-1.38-.5-2-1-3-1.072-2.143-.224-4.054 2-6 .5 2.5 2 4.9 4 6.5 2 1.6 3 3.5 3 5.5a7 7 0 1 1-14 0c0-1.153.433-2.294 1-3a2.5 2.5 0 0 0 2.5 2.5z"/>',
   snowCool: '<line x1="12" y1="2" x2="12" y2="22"/><line x1="2" y1="12" x2="22" y2="12"/><path d="m17 7-5 5-5-5"/><path d="m17 17-5-5-5 5"/>',
   waterDrop: '<path d="M12 2.69l5.66 5.66a8 8 0 1 1-11.31 0z"/><path d="M9.5 14.5a3 3 0 0 0 3 2.5" opacity="0.85"/>',
+  compass: '<circle cx="12" cy="5" r="2"/><path d="M10.8 6.7L5.2 21"/><path d="M13.2 6.7L18.8 21"/><path d="M7.5 14.5a7.5 7.5 0 0 0 9 0"/><circle cx="12" cy="14.5" r="1" fill="currentColor"/><path d="M18.8 21l1.2-2.2" opacity="0.7"/>',
+  pin: '<line x1="12" y1="17" x2="12" y2="22"/><path d="M5 17h14v-1.76a2 2 0 0 0-1.11-1.79l-1.78-.9A2 2 0 0 1 15 10.76V6h1a2 2 0 0 0 0-4H8a2 2 0 0 0 0 4h1v4.76a2 2 0 0 1-1.11 1.79l-1.78.9A2 2 0 0 0 5 15.24Z"/>',
+  pathfinder: '<rect x="3" y="3" width="11" height="11" rx="1.5" fill="currentColor" fill-opacity="0.22"/><rect x="10" y="10" width="11" height="11" rx="1.5" fill="currentColor" fill-opacity="0.22"/><rect x="10" y="10" width="4" height="4" fill="currentColor"/>',
+  pfUnite: '<path d="M3 4a1 1 0 0 1 1-1h9a1 1 0 0 1 1 1v5h5a1 1 0 0 1 1 1v10a1 1 0 0 1-1 1h-9a1 1 0 0 1-1-1v-5H4a1 1 0 0 1-1-1V4z" fill="currentColor" fill-opacity="0.88" stroke="none"/>',
+  pfMinusFront: '<path d="M3 10a1 1 0 0 1 1-1h6v5a1 1 0 0 0 1 1h4v5a1 1 0 0 1-1 1H4a1 1 0 0 1-1-1V10z" fill="currentColor" fill-opacity="0.88"/><rect x="10" y="3" width="11" height="11" rx="1" stroke-dasharray="2 1.8"/>',
+  pfIntersect: '<rect x="3" y="9" width="11" height="12" rx="1" stroke-dasharray="2 1.8" opacity="0.65"/><rect x="10" y="3" width="11" height="11" rx="1" stroke-dasharray="2 1.8" opacity="0.65"/><rect x="10" y="9" width="4" height="5" fill="currentColor" fill-opacity="0.92"/>',
+  pfExclude: '<path d="M3 9h7v5h4v7H3V9zM10 3h11v11h-7V9h-4V3z" fill="currentColor" fill-opacity="0.88" fill-rule="evenodd"/><rect x="10" y="9" width="4" height="5" fill="none" stroke-dasharray="1.5 1.5" opacity="0.7"/>',
+  pfDivide: '<rect x="3" y="9" width="11" height="12" rx="1"/><rect x="10" y="3" width="11" height="11" rx="1"/><rect x="10" y="9" width="4" height="5" fill="currentColor" fill-opacity="0.45"/>',
+  pfTrim: '<path d="M3 9h7v5h4v7H3z" fill="currentColor" fill-opacity="0.32"/><rect x="10" y="3" width="11" height="11" rx="1" fill="currentColor" fill-opacity="0.85"/>',
+  pfMerge: '<path d="M3 9h7v5h4v7H3z" fill="currentColor" fill-opacity="0.38"/><path d="M10 3h11v11H10z" fill="currentColor" fill-opacity="0.85"/><line x1="10" y1="9" x2="10" y2="14" stroke-dasharray="1.5 1.5"/>',
+  pfCrop: '<rect x="3" y="9" width="11" height="12" rx="1" opacity="0.35" stroke-dasharray="2 2"/><rect x="10" y="3" width="11" height="11" rx="1" stroke-dasharray="2 1.5"/><rect x="10" y="9" width="4" height="5" fill="currentColor" fill-opacity="0.92"/>',
+  pfOutline: '<rect x="3" y="9" width="11" height="12" rx="1" stroke-width="1.8"/><rect x="10" y="3" width="11" height="11" rx="1" stroke-width="1.8"/><circle cx="10" cy="9" r="1.4" fill="currentColor" stroke="none"/><circle cx="14" cy="14" r="1.4" fill="currentColor" stroke="none"/>',
+  pfMinusBack: '<rect x="3" y="9" width="11" height="12" rx="1" stroke-dasharray="2 1.8"/><path d="M10 3h11v11h-7V9h-4V3z" fill="currentColor" fill-opacity="0.88"/>',
+  pfCompound: '<path d="M4 4h16v16H4V4zm4 4v8h8V8H8z" fill="currentColor" fill-opacity="0.82" fill-rule="evenodd"/>',
+  pfRelease: '<rect x="3" y="3" width="18" height="18" rx="1.5" stroke-dasharray="2.5 2"/><rect x="8" y="8" width="8" height="8" rx="1"/>',
+  pfExpandStroke: '<rect x="4" y="4" width="16" height="16" rx="2.5" stroke-width="2"/><rect x="8" y="8" width="8" height="8" rx="1" stroke-dasharray="2 1.5"/>',
 };
 
 export function icon(name, size = 16, className = '') {

@@ -214,7 +214,7 @@ export function extractWorldLoopsFromLeaf(doc, obj, overridesMap = null) {
   return shapeFromLoops(loops, fillRule);
 }
 
-function segBBox(seg) {
+export function segBBox(seg) {
   if (!seg.isCurved) {
     return {
       minX: Math.min(seg.p0.x, seg.p3.x),
@@ -231,7 +231,7 @@ function segBBox(seg) {
   };
 }
 
-function boxesOverlap(a, b, pad = 0.25) {
+export function boxesOverlap(a, b, pad = 0.25) {
   return !(a.maxX < b.minX - pad || a.minX > b.maxX + pad || a.maxY < b.minY - pad || a.minY > b.maxY + pad);
 }
 
@@ -256,12 +256,12 @@ export function shapeFromLoops(loops, fillRule = 'evenodd') {
   };
 }
 
-function evalSegPoint(seg, t) {
+export function evalSegPoint(seg, t) {
   if (!seg.isCurved) return lerpVec(seg.p0, seg.p3, t);
   return evalCubicBezier(seg.p0, seg.p1, seg.p2, seg.p3, t);
 }
 
-function evalSegTangent(seg, t) {
+export function evalSegTangent(seg, t) {
   if (!seg.isCurved) {
     const dx = seg.p3.x - seg.p0.x;
     const dy = seg.p3.y - seg.p0.y;
@@ -290,7 +290,7 @@ function evalSegTangent(seg, t) {
   return len > 1e-8 ? { x: dx / len, y: dy / len } : { x: 1, y: 0 };
 }
 
-function reverseSeg(seg) {
+export function reverseSeg(seg) {
   return {
     p0: { ...seg.p3 },
     p1: seg.isCurved ? { ...seg.p2 } : { ...seg.p3 },
@@ -300,7 +300,7 @@ function reverseSeg(seg) {
   };
 }
 
-function cubicFlatness(p0, p1, p2, p3) {
+export function cubicFlatness(p0, p1, p2, p3) {
   const dx = p3.x - p0.x;
   const dy = p3.y - p0.y;
   const len = Math.hypot(dx, dy);
@@ -407,7 +407,7 @@ function lineSegHitAll(a1, a2, b1, b2) {
 /**
  * Finds all intersections between two segments (line or cubic Bezier) with sub-0.02px precision.
  */
-function intersectWorldSegments(segA, segB) {
+export function intersectWorldSegments(segA, segB) {
   const boxA = segA.box || segBBox(segA);
   const boxB = segB.box || segBBox(segB);
   if (!boxesOverlap(boxA, boxB, 0.35)) return [];
@@ -475,7 +475,7 @@ function intersectWorldSegments(segA, segB) {
   return out;
 }
 
-function splitSegmentAtParams(seg, params) {
+export function splitSegmentAtParams(seg, params) {
   const sorted = params
     .map((t) => clamp(t, 0, 1))
     .filter((t) => t > SPLIT_T_EPS && t < 1 - SPLIT_T_EPS)
@@ -511,7 +511,7 @@ function splitSegmentAtParams(seg, params) {
   return out.filter((s) => dist(s.p0, s.p3) > MIN_SEG_LEN || s.isCurved);
 }
 
-function findMinDistanceToOtherSegments(pt, selfIdx, allSegs) {
+export function findMinDistanceToOtherSegments(pt, selfIdx, allSegs) {
   let minD = Infinity;
   for (let i = 0; i < allSegs.length; i++) {
     if (i === selfIdx) continue;
@@ -526,7 +526,7 @@ function findMinDistanceToOtherSegments(pt, selfIdx, allSegs) {
   return minD;
 }
 
-function snapVerticesAndDeduplicate(edges) {
+export function snapVerticesAndDeduplicate(edges) {
   if (edges.length === 0) return [];
   const points = [];
   const snapPt = (p) => {
@@ -571,7 +571,7 @@ function snapVerticesAndDeduplicate(edges) {
   return unique;
 }
 
-function stitchDirectedEdgesToLoops(directedEdges) {
+export function stitchDirectedEdgesToLoops(directedEdges) {
   if (directedEdges.length === 0) return [];
 
   // Re-snap vertex references cleanly
@@ -663,7 +663,7 @@ function stitchDirectedEdgesToLoops(directedEdges) {
   return loops;
 }
 
-function sampleLoopPolygon(loop) {
+export function sampleLoopPolygon(loop) {
   const pts = [];
   loop.forEach((seg) => {
     if (!seg.isCurved) {
@@ -677,7 +677,7 @@ function sampleLoopPolygon(loop) {
   return pts;
 }
 
-function computePolygonArea(poly) {
+export function computePolygonArea(poly) {
   if (!poly || poly.length < 3) return 0;
   let sum = 0;
   for (let i = 0; i < poly.length; i++) {
@@ -688,7 +688,7 @@ function computePolygonArea(poly) {
   return Math.abs(sum) * 0.5;
 }
 
-function getStrictLoopInteriorPoint(loop) {
+export function getStrictLoopInteriorPoint(loop) {
   const poly = sampleLoopPolygon(loop);
   if (poly.length < 3) return null;
   let minY = Infinity, maxY = -Infinity;
@@ -716,7 +716,7 @@ function getStrictLoopInteriorPoint(loop) {
   return poly[0];
 }
 
-function simplifyCollinearLoopSegments(loop) {
+export function simplifyCollinearLoopSegments(loop) {
   if (loop.length <= 2) return loop;
   const out = [];
   for (const s of loop) {
@@ -760,7 +760,7 @@ function simplifyCollinearLoopSegments(loop) {
 /**
  * Nests closed loops into independent outer-with-holes shape groups.
  */
-function groupLoopsIntoShapes(rawLoops) {
+export function groupLoopsIntoShapes(rawLoops) {
   const valid = rawLoops
     .map((l) => simplifyCollinearLoopSegments(l))
     .map((loop) => {

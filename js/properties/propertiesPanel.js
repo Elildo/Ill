@@ -2,6 +2,8 @@ import { el, svgEl } from '../core/dom.js';
 import { createId } from '../core/id.js';
 import {
   cloneDeep,
+  createDefaultFill,
+  createDefaultStroke,
   duplicateObjectTree,
   getCollectDescendants,
   getLightOrigin,
@@ -23,7 +25,13 @@ import {
   removeLightEmittersForObjects,
   rgbToHex,
 } from '../geometry/lighting2dEngine.js';
-import { performBooleanOperation } from '../geometry/booleanOps.js';
+import {
+  PATHFINDER_EXTRAS,
+  PATHFINDER_OPS,
+  PATHFINDER_SHAPE_MODES,
+  analyzePathfinderSelection,
+  executePathfinderOperation,
+} from '../geometry/pathfinderEngine.js';
 import { canObjectBeConverted3d } from '../geometry/convert3dEngine.js';
 import {
   GLASS_MAX_TEMP_C,
@@ -417,7 +425,11 @@ export function createPropertiesPanel(callbacks) {
     const next = cloneDeep(state.doc);
     state.selectedIds.forEach((id) => {
       const o = next.objects[id];
-      if (o) updater(o);
+      if (!o) return;
+      if (!o.fill) o.fill = createDefaultFill('#38BDF8', 'none');
+      if (!o.stroke) o.stroke = createDefaultStroke('#000000', 0);
+      if (!Array.isArray(o.effects)) o.effects = [];
+      updater(o);
     });
     callbacks.onCommitDoc(next, label);
   }
@@ -510,54 +522,16 @@ export function createPropertiesPanel(callbacks) {
   }
 
   function runBoolean(op) {
-    const selectedObjs = state.selectedIds.map((id) => state.doc.objects[id]).filter(Boolean);
-    if (selectedObjs.length < 2) return;
-    const a = selectedObjs[0];
-    const b = selectedObjs[1];
-    const useStrokeBoolean = shouldCutWithStroke(a) || shouldCutWithStroke(b);
-    const results = useStrokeBoolean
-      ? performStrokeAwareBooleanOperation(state.doc, a, b, op)
-      : performBooleanOperation(a, b, op);
-    if (results.length === 0) {
-      callbacks.onNotify('A operação booleana resultou em geometria vazia.', 'warning');
+    const res = executePathfinderOperation(state.doc, state.selectedIds, op, state.pathfinderConfig);
+    if (!res.ok) {
+      callbacks.onNotify?.(res.message || 'A operação Pathfinder resultou em geometria vazia.', 'warning');
       return;
     }
-    const next = cloneDeep(state.doc);
-    const createdIds = [];
-    const parentGroup = a.parentId && next.objects[a.parentId]?.kind === 'group' ? next.objects[a.parentId] : null;
-    const layer = next.layers.find((l) => l.id === a.layerId) ?? next.layers[0];
-    const insertIdx = parentGroup
-      ? parentGroup.childIds.indexOf(a.id)
-      : (layer ? layer.objectIds.indexOf(a.id) : -1);
-
-    results.forEach((r) => {
-      if (!parentGroup) r.parentId = null;
-      next.objects[r.id] = r;
-      createdIds.push(r.id);
-    });
-
-    if (parentGroup) {
-      if (insertIdx >= 0) parentGroup.childIds.splice(insertIdx, 1, ...createdIds);
-      else parentGroup.childIds.push(...createdIds);
-    } else if (layer) {
-      if (insertIdx >= 0) layer.objectIds.splice(insertIdx, 1, ...createdIds);
-      else layer.objectIds.push(...createdIds);
+    callbacks.onCommitDoc(res.nextDoc, `Pathfinder: ${res.label}`);
+    if (res.selectedIds && res.selectedIds.length > 0) {
+      callbacks.onSelectIds(res.selectedIds);
     }
-
-    [a.id, b.id].forEach((id) => {
-      const obj = next.objects[id];
-      if (obj?.parentId && next.objects[obj.parentId]?.kind === 'group') {
-        const grp = next.objects[obj.parentId];
-        grp.childIds = (grp.childIds || []).filter((cid) => cid !== id);
-      }
-      delete next.objects[id];
-      next.layers.forEach((l) => {
-        l.objectIds = l.objectIds.filter((oid) => oid !== id);
-      });
-    });
-
-    callbacks.onCommitDoc(next, `Booleana: ${op}`);
-    callbacks.onSelectIds(createdIds);
+    if (res.message) callbacks.onNotify?.(res.message, 'success');
   }
 
   function convertShapeToPath(shape) {
@@ -1722,7 +1696,15 @@ export function createPropertiesPanel(callbacks) {
       return;
     }
 
-    const primary = selectedObjs.length === 1 ? selectedObjs[0] : null;
+    const rawPrimary = selectedObjs.length === 1 ? selectedObjs[0] : null;
+    const primary = rawPrimary
+      ? {
+          ...rawPrimary,
+          fill: rawPrimary.fill || createDefaultFill('#38BDF8', 'none'),
+          stroke: rawPrimary.stroke || createDefaultStroke('#000000', 0),
+          effects: Array.isArray(rawPrimary.effects) ? rawPrimary.effects : [],
+        }
+      : null;
 
     catBar.classList.remove('hidden');
     catBar.innerHTML = '';
@@ -2797,15 +2779,84 @@ export function createPropertiesPanel(callbacks) {
         );
       }
 
-      if (selectedObjs.length >= 2 && selectedObjs.slice(0, 2).every((o) => o.kind === 'shape' || o.kind === 'path')) {
-        sec.appendChild(el('span', { style: { fontSize: '11px', color: 'var(--text-secondary)' } }, 'Operações Booleanas'));
+      const pfAnalysis = analyzePathfinderSelection(doc, selectedObjs.map((o) => o.id), state.pathfinderConfig);
+      if (pfAnalysis.canRunMultiOp || pfAnalysis.canReleaseCompound) {
         sec.appendChild(
-          el('div', { className: 'grid-4' }, [
-            el('button', { className: 'studio-btn', onClick: () => runBoolean('union') }, 'União'),
-            el('button', { className: 'studio-btn', onClick: () => runBoolean('subtract') }, 'Subtr.'),
-            el('button', { className: 'studio-btn', onClick: () => runBoolean('intersect') }, 'Inters.'),
-            el('button', { className: 'studio-btn', onClick: () => runBoolean('difference') }, 'Difer.'),
+          el('div', { style: { display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginTop: '4px' } }, [
+            el('span', { style: { fontSize: '11px', color: 'var(--text-secondary)', fontWeight: '600' } }, 'Pathfinder'),
+            callbacks.onOpenPathfinder
+              ? el(
+                  'button',
+                  {
+                    className: 'studio-btn outline',
+                    style: { padding: '2px 7px', fontSize: '10px', height: '22px' },
+                    title: 'Abrir painel flutuante do Pathfinder com opções avançadas (B)',
+                    onClick: () => callbacks.onOpenPathfinder(),
+                  },
+                  'Opções'
+                )
+              : null,
           ])
+        );
+        if (pfAnalysis.canRunMultiOp) {
+          sec.appendChild(
+            el(
+              'div',
+              { className: 'pf-grid-4' },
+              PATHFINDER_SHAPE_MODES.map((m) =>
+                el(
+                  'button',
+                  {
+                    className: 'studio-btn pf-op-btn compact',
+                    title: `${m.label}: ${m.desc}`,
+                    onClick: () => runBoolean(m.id),
+                  },
+                  [icon(m.icon, 15), el('span', {}, m.shortLabel)]
+                )
+              )
+            )
+          );
+          sec.appendChild(
+            el(
+              'div',
+              { className: 'pf-grid-3' },
+              PATHFINDER_OPS.map((op) =>
+                el(
+                  'button',
+                  {
+                    className: 'studio-btn pf-op-btn compact',
+                    title: `${op.label}: ${op.desc}`,
+                    onClick: () => runBoolean(op.id),
+                  },
+                  [icon(op.icon, 15), el('span', {}, op.shortLabel)]
+                )
+              )
+            )
+          );
+        }
+        sec.appendChild(
+          el(
+            'div',
+            { className: 'pf-grid-3' },
+            PATHFINDER_EXTRAS.map((ex) => {
+              const enabled =
+                ex.id === 'makeCompound'
+                  ? pfAnalysis.canMakeCompound
+                  : ex.id === 'releaseCompound'
+                  ? pfAnalysis.canReleaseCompound
+                  : pfAnalysis.canExpandStroke;
+              return el(
+                'button',
+                {
+                  className: 'studio-btn pf-op-btn compact',
+                  disabled: !enabled,
+                  title: `${ex.label}: ${ex.desc}`,
+                  onClick: () => runBoolean(ex.id),
+                },
+                [icon(ex.icon, 15), el('span', {}, ex.shortLabel)]
+              );
+            })
+          )
         );
       }
 
