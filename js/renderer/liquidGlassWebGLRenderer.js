@@ -224,17 +224,51 @@ float ellipseFalloff(vec2 p, vec2 center, vec2 radii, float angleRad) {
   return length(n);
 }
 
+float snellDev(float n) {
+  if (n <= 1.001) return 0.0;
+  float sinRef = 0.69465837; // sin(44 deg)
+  float thetaT = asin(clamp(sinRef / n, 0.0, 0.9999));
+  return tan(max(0.0, 0.76794487 - thetaT));
+}
+
+float computeSnellGainGlsl(float ior) {
+  float crownRef = max(0.0001, snellDev(1.52));
+  return snellDev(ior) / crownRef;
+}
+
+float computeHarmonicLensScaleGlsl(float refraction, float ior, float edgeRefract) {
+  float r = clamp(refraction, 0.0, 50.0);
+  float rNorm = r / 50.0;
+  float refractEase = r * (0.40 + 0.82 * pow(rNorm, 1.65));
+  float e = clamp(edgeRefract, 0.2, 4.0);
+  float edgeFactor = 0.65 + 0.24 * e + 0.08 * pow(max(0.0, e - 1.5), 1.4);
+  return refractEase * edgeFactor * computeSnellGainGlsl(ior);
+}
+
+float computeHarmonicDispersionGlsl(float d) {
+  float dc = clamp(d, 0.0, 2.5);
+  return pow(dc / 2.5, 1.35) * 2.5;
+}
+
 void main() {
   float maskA = texture(u_maskTex, v_uv).a;
   if (maskA < 0.005) discard;
 
-  // Curved 3D Snell meniscus normal sample (128/255 is exact zero-slope neutral)
+  // Curved 3D Snell meniscus normal sample (RG = Snell deflection around 128/255, B = meniscus elevation 0..1)
   vec4 nSamp = texture(u_normalTex, v_uv);
   vec2 nVec = (nSamp.rg - (128.0 / 255.0)) * 2.0; // approx [-0.97..0.97]
+  float meniscusH = clamp(nSamp.b, 0.0, 1.0);
+  float nMag = clamp(length(nVec), 0.0, 0.99);
 
-  // Snell gain relative to crown glass n=1.52
-  float snellGain = clamp((u_ior - 1.0) / 0.52, 0.0, 2.5);
-  float lensScale = u_refraction * (1.12 + 0.32 * u_edgeRefract) * snellGain;
+  // True Snell deviation gain & progressive natural-to-exaggerated harmonic scale
+  float snellGain = computeSnellGainGlsl(u_ior);
+  float lensScale = computeHarmonicLensScaleGlsl(u_refraction, u_ior, u_edgeRefract);
+  float dispEase = computeHarmonicDispersionGlsl(u_dispersion);
+
+  // Schlick Fresnel reflection coefficient from glass surface cosine (higher reflection at steep curved rim)
+  float f0 = pow((u_ior - 1.0) / (u_ior + 1.0), 2.0);
+  float cosSurf = clamp(mix(0.28, 1.0, meniscusH) * sqrt(max(0.02, 1.0 - nMag * nMag * 0.72)), 0.0, 1.0);
+  float fresnel = f0 + (1.0 - f0) * pow(1.0 - cosSurf, 4.2);
 
   // Convective thermal heat shimmer wave (320..3000 C)
   vec2 shimmer = vec2(0.0);
@@ -256,16 +290,32 @@ void main() {
   vec2 baseOff = nVec * lensScale + shimmer + grainOff;
 
   vec3 col;
-  if (u_dispersion > 0.02 && u_refraction >= 1.5) {
-    // True Cauchy wavelength dispersion: Blue bends strictly further than Red in ONE GPU pass
-    float spread = clamp(lensScale * u_dispersion * (0.38 + 0.10 * u_edgeRefract), 1.5, 42.0);
-    vec2 offG = baseOff;
-    vec2 offR = nVec * max(0.0, lensScale - spread * 0.75) + shimmer + grainOff;
-    vec2 offB = nVec * (lensScale + spread * 1.15) + shimmer + grainOff;
-    float r = sampleBlurredBackdrop(v_worldPos + offR, blurWorld).r;
-    float g = sampleBlurredBackdrop(v_worldPos + offG, blurWorld).g;
-    float b = sampleBlurredBackdrop(v_worldPos + offB, blurWorld).b;
-    col = vec3(r, g, b);
+  if (u_dispersion > 0.02 && u_refraction >= 1.5 && u_ior > 1.005) {
+    // 5-band Snell + Cauchy spectral dispersion (n(lambda) = n_d + B/lambda^2)
+    float deltaN = clamp(dispEase * max(0.08, u_ior - 1.0) * 0.22, 0.012, 0.44);
+    float sfG = max(0.0001, snellDev(u_ior));
+    float rRatio = snellDev(max(1.002, u_ior - deltaN * 0.45)) / sfG;
+    float yRatio = snellDev(max(1.002, u_ior - deltaN * 0.20)) / sfG;
+    float cRatio = snellDev(u_ior + deltaN * 0.34) / sfG;
+    float bRatio = snellDev(u_ior + deltaN * 0.80) / sfG;
+    float spread = clamp(lensScale * dispEase * (0.28 + 0.08 * u_edgeRefract), 1.0, 54.0);
+
+    float sG = lensScale;
+    float sR = max(0.0, lensScale - max(spread * 0.62, lensScale * (1.0 - rRatio) + spread * 0.28));
+    float sY = max(0.0, lensScale - max(spread * 0.28, lensScale * (1.0 - yRatio) + spread * 0.12));
+    float sC = lensScale + max(spread * 0.42, lensScale * (cRatio - 1.0) + spread * 0.24);
+    float sB = lensScale + max(spread * 0.96, lensScale * (bRatio - 1.0) + spread * 0.54);
+
+    vec3 cR = sampleBlurredBackdrop(v_worldPos + nVec * sR + shimmer + grainOff, blurWorld);
+    vec3 cY = sampleBlurredBackdrop(v_worldPos + nVec * sY + shimmer + grainOff, blurWorld);
+    vec3 cG = sampleBlurredBackdrop(v_worldPos + nVec * sG + shimmer + grainOff, blurWorld);
+    vec3 cC = sampleBlurredBackdrop(v_worldPos + nVec * sC + shimmer + grainOff, blurWorld);
+    vec3 cB = sampleBlurredBackdrop(v_worldPos + nVec * sB + shimmer + grainOff, blurWorld);
+
+    // Normalized spectral weights keep neutral whites clean while edges bloom into harmonic rainbows
+    col.r = cR.r * 0.68 + cY.r * 0.32;
+    col.g = cY.g * 0.24 + cG.g * 0.52 + cC.g * 0.24;
+    col.b = cC.b * 0.30 + cB.b * 0.70;
   } else {
     col = sampleBlurredBackdrop(v_worldPos + baseOff, blurWorld);
   }
@@ -286,18 +336,26 @@ void main() {
     col = mix(col, u_keepFill.rgb, u_keepFill.a);
   }
 
-  // Translucent glass body tint
+  // Translucent glass body tint with subtle meniscus depth (Beer-Lambert optical density)
   if (u_tint.a > 0.005) {
-    col = mix(col, u_tint.rgb, u_tint.a);
+    float depthTint = clamp(u_tint.a * (0.86 + 0.26 * meniscusH), 0.0, 0.95);
+    col = mix(col, u_tint.rgb, depthTint);
+  }
+
+  // Subtle physical Fresnel glass sheen (concentrated harmonically on steep meniscus bevels)
+  if (u_ior > 1.01) {
+    float fresnelBoost = fresnel * (0.22 + 0.42 * u_specIntensity) * (0.72 + 0.28 * clamp(snellGain, 0.0, 1.5));
+    vec3 envColor = vec3(0.94, 0.97, 1.0);
+    col = mix(col, envColor, clamp(fresnelBoost, 0.0, 0.42));
   }
 
   // Directional specular sheen matching computeSpecularGradientEndpoints
   if (u_specIntensity > 0.01) {
     vec2 dir = vec2(cos(u_specAngleRad), sin(u_specAngleRad));
     float proj = dot(v_uv - 0.5, dir) + 0.5;
-    float g0 = smoothstep(0.32, 0.0, proj) * 0.56;
-    float g1 = smoothstep(0.68, 1.0, proj) * 0.28;
-    float sheen = clamp((g0 + g1) * u_specIntensity, 0.0, 0.85);
+    float g0 = smoothstep(0.34, 0.0, proj) * 0.50;
+    float g1 = smoothstep(0.68, 1.0, proj) * 0.24;
+    float sheen = clamp((g0 + g1) * u_specIntensity, 0.0, 0.80);
     col = 1.0 - (1.0 - col) * (1.0 - vec3(sheen));
   }
 
@@ -313,27 +371,28 @@ void main() {
   float mD = (uvD.x < 0.0 || uvD.x > 1.0 || uvD.y < 0.0 || uvD.y > 1.0) ? 0.0 : texture(u_maskTex, uvD).a;
   float rimAmt = clamp(1.0 - min(min(mL, mR), min(mU, mD)), 0.0, 1.0);
 
-  // Inner caustic specular rim glow + directional rim highlight
+  // Inner caustic specular rim glow + directional rim highlight modulated by Fresnel curve
   if (u_innerGlow > 0.01 && rimAmt > 0.01) {
     vec2 specDir = vec2(cos(u_specAngleRad), sin(u_specAngleRad));
     float edgeDir = dot(v_uv - 0.5, specDir) * 2.0;
     float rimWeight = mix(0.24, 0.96, clamp(0.5 - edgeDir * 0.5, 0.0, 1.0));
-    float rimGlow = rimAmt * rimWeight * u_innerGlow * 0.78;
-    col = 1.0 - (1.0 - col) * (1.0 - vec3(rimGlow));
+    float fresnelRim = mix(0.75, 1.15, clamp(fresnel * 2.2, 0.0, 1.0));
+    float rimGlow = rimAmt * rimWeight * u_innerGlow * 0.72 * fresnelRim;
+    col = 1.0 - (1.0 - col) * (1.0 - vec3(clamp(rimGlow, 0.0, 0.85)));
   }
 
-  // Prismatic chromatic edge bevel dispersion (cyan/rose/violet)
+  // Prismatic chromatic edge bevel dispersion (cyan/rose/violet) driven harmonically by Fresnel & dispEase
   if (u_dispersion > 0.02 && rimAmt > 0.01) {
-    float dispEdge = rimAmt * clamp(u_dispersion * 0.48, 0.0, 0.72);
+    float dispEdge = rimAmt * clamp(dispEase * (0.28 + 0.34 * clamp(fresnel * 2.5, 0.0, 1.0)), 0.0, 0.72);
     vec2 uvA = v_uv + pxUv * 1.4;
     vec2 uvB = v_uv - pxUv * 1.4;
     float mA = (uvA.x < 0.0 || uvA.x > 1.0 || uvA.y < 0.0 || uvA.y > 1.0) ? 0.0 : texture(u_maskTex, uvA).a;
     float mB = (uvB.x < 0.0 || uvB.x > 1.0 || uvB.y < 0.0 || uvB.y > 1.0) ? 0.0 : texture(u_maskTex, uvB).a;
-    float sideA = clamp(mA - maskA + rimAmt * 0.7, 0.0, 1.0);
-    float sideB = clamp(mB - maskA + rimAmt * 0.7, 0.0, 1.0);
-    vec3 prism = vec3(0.133, 0.827, 0.933) * sideA * dispEdge * 0.52
-               + vec3(0.957, 0.247, 0.369) * sideB * dispEdge * 0.46;
-    if (u_dispersion > 0.35) {
+    float sideA = clamp(mA - maskA + rimAmt * 0.65, 0.0, 1.0);
+    float sideB = clamp(mB - maskA + rimAmt * 0.65, 0.0, 1.0);
+    vec3 prism = vec3(0.133, 0.827, 0.933) * sideA * dispEdge * 0.48
+               + vec3(0.957, 0.247, 0.369) * sideB * dispEdge * 0.42;
+    if (dispEase > 0.35) {
       prism += vec3(0.659, 0.333, 0.969) * rimAmt * dispEdge * 0.24;
     }
     col = 1.0 - (1.0 - col) * (1.0 - clamp(prism, 0.0, 0.85));

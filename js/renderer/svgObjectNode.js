@@ -18,6 +18,8 @@ import {
   hasActiveLiquidGlass,
 } from '../geometry/liquidGlassEngine.js';
 import { appendLiquidGlassDomNodes, appendLiquidGlassGpuHostDomNodes } from './liquidGlassSvgComposer.js';
+import { hasActiveWaterDrop } from '../geometry/waterDropEngine.js';
+import { appendWaterDropDomNodes } from './waterDropSvgComposer.js';
 
 export function computeObjectTransformString(obj, offsetX = 0, offsetY = 0) {
   const relX = obj.transform.x - offsetX;
@@ -517,12 +519,32 @@ export function buildSvgObjectNode(obj, doc, handlers = {}, options = {}) {
   if (paintDefs) g.appendChild(paintDefs);
 
   const useLiquidGlass = !isMaskClone && hasActiveLiquidGlass(obj);
+  const useWaterDrop = !isMaskClone && hasActiveWaterDrop(obj) && !obj.waterDrop?.compareOriginal;
 
   if (obj.kind === 'shape' || obj.kind === 'path') {
     const d = pathObjectToSvgPath(obj);
     const fillOpacityVal = obj.fill?.type === 'pattern' && obj.fill?.patternId
       ? (obj.fill?.opacity ?? 1) * (obj.fill?.patternInstance?.opacity ?? 1)
       : (obj.fill?.opacity ?? 1);
+    if (useWaterDrop) {
+      const fillRuleVal = obj.fillRule || (obj.subpaths && obj.subpaths.length > 1 ? 'evenodd' : undefined);
+      appendWaterDropDomNodes(g, obj, doc, {
+        lowComplexity,
+        lgBackdrop,
+        resolvedStrokeColor,
+        dashArray,
+        startMarkerId,
+        endMarkerId,
+        renderOriginalContent: () => svgEl('path', {
+          d,
+          fill: fillAttr,
+          'fill-opacity': fillOpacityVal,
+          'fill-rule': fillRuleVal,
+          stroke: 'none',
+        }),
+      });
+      return g;
+    }
     if (useLiquidGlass) {
       if (lgRenderMode === 'gpu') {
         appendLiquidGlassGpuHostDomNodes(g, obj, doc, {
@@ -607,6 +629,18 @@ export function buildSvgObjectNode(obj, doc, handlers = {}, options = {}) {
   }
 
   if (obj.kind === 'text') {
+    if (useWaterDrop) {
+      appendWaterDropDomNodes(g, obj, doc, {
+        lowComplexity,
+        lgBackdrop,
+        resolvedStrokeColor,
+        dashArray,
+        startMarkerId,
+        endMarkerId,
+        renderOriginalContent: () => buildTextContent(obj, doc, lowComplexity),
+      });
+      return g;
+    }
     if (useLiquidGlass) {
       if (lgRenderMode === 'gpu') {
         appendLiquidGlassGpuHostDomNodes(g, obj, doc, {
@@ -629,6 +663,21 @@ export function buildSvgObjectNode(obj, doc, handlers = {}, options = {}) {
   }
 
   if (obj.kind === 'image') {
+    if (useWaterDrop) {
+      appendWaterDropDomNodes(g, obj, doc, {
+        lowComplexity,
+        lgBackdrop,
+        resolvedStrokeColor,
+        dashArray,
+        renderOriginalContent: () => svgEl('image', {
+          href: obj.src,
+          width,
+          height,
+          preserveAspectRatio: 'none',
+        }),
+      });
+      return g;
+    }
     if (useLiquidGlass) {
       if (lgRenderMode === 'gpu') {
         appendLiquidGlassGpuHostDomNodes(g, obj, doc, {
@@ -808,6 +857,17 @@ export function buildSvgObjectNode(obj, doc, handlers = {}, options = {}) {
       });
       return contentG;
     };
+
+    if (useWaterDrop) {
+      appendWaterDropDomNodes(g, obj, doc, {
+        lowComplexity,
+        lgBackdrop,
+        resolvedStrokeColor,
+        dashArray,
+        renderOriginalContent: renderGroupChildren,
+      });
+      return g;
+    }
 
     if (useLiquidGlass) {
       if (lgRenderMode === 'gpu') {

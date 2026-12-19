@@ -77,6 +77,7 @@ import {
   removeLightEmittersForObjects,
 } from './geometry/lighting2dEngine.js';
 import { buildGlassHeatContextBar } from './tools/glassHeatBar.js';
+import { buildWaterDropContextBar } from './tools/waterDropBar.js';
 import { buildKnifeContextBar } from './tools/knifeBar.js';
 import { buildLightingContextBar } from './tools/lightingBar.js';
 import { buildPenContextBar } from './tools/penBar.js';
@@ -101,6 +102,12 @@ import {
   hasActiveLiquidGlass,
   normalizeLiquidGlassConfig,
 } from './geometry/liquidGlassEngine.js';
+import {
+  canObjectUseWaterDrop,
+  createWaterDropFromPreset,
+  hasActiveWaterDrop,
+  normalizeWaterDropConfig,
+} from './geometry/waterDropEngine.js';
 import { openConvert3dModal } from './ui/convert3dModal.js';
 import { openColorIdentifyModal } from './color/colorIdentifyModal.js';
 import { installUniversalColorPaletteAccess } from './color/savedPalettePopover.js';
@@ -213,6 +220,7 @@ function bootstrapStudio() {
   let lassoConfig = { ...LASSO_DEFAULT_CONFIG };
   let lightToolConfig = { ...DEFAULT_LIGHT_TOOL_CONFIG };
   let glassHeatConfig = { ...DEFAULT_GLASS_HEAT_TOOL_CONFIG };
+  let waterDropClipboard = null;
   let lastCapturedSample = null;
   let colorTarget = { kind: 'fill', stopIndex: 0 };
 
@@ -1748,8 +1756,166 @@ function bootstrapStudio() {
       if (!targetId) return;
       openConvert3dForIds([targetId]);
     },
+    onApplyWaterDropAtObj: (targetId, wdCfg) => {
+      if (!targetId) return;
+      applyWaterDropToIds([targetId], wdCfg, 'Aplicar Water Drop');
+    },
+    onWaterDropLiveChange: () => {
+      // Visual updates are already pushed through svgCanvas liveObjects
+    },
     onNotify: notify,
   });
+
+  function applyWaterDropToIds(targetIds, cfgInput, label = 'Aplicar Water Drop') {
+    const doc = getActiveDoc();
+    if (!doc) return;
+    const validIds = (targetIds || []).filter((id) => canObjectUseWaterDrop(doc.objects?.[id]));
+    if (validIds.length === 0) {
+      notify('Selecione uma forma, caminho, texto, imagem ou grupo compatível.', 'info');
+      return;
+    }
+    const next = cloneDeep(doc);
+    let changed = false;
+    validIds.forEach((id) => {
+      const o = next.objects[id];
+      if (!o || !canObjectUseWaterDrop(o)) return;
+      const base = cfgInput ? normalizeWaterDropConfig({ ...cfgInput, enabled: true }) : createWaterDropFromPreset('crystal');
+      o.waterDrop = base;
+      changed = true;
+    });
+    if (changed) {
+      commitDoc(next, validIds.length > 1 ? `${label} (${validIds.length})` : label);
+      renderNodeContextBar();
+    }
+  }
+
+  function updateWaterDropForIds(targetIds, patch, commit = true, label = 'Water Drop') {
+    const doc = getActiveDoc();
+    if (!doc) return;
+    const validIds = (targetIds || []).filter((id) => canObjectUseWaterDrop(doc.objects?.[id]));
+    if (validIds.length === 0) return;
+
+    if (!commit) {
+      const liveObjects = {};
+      validIds.forEach((id) => {
+        const base = doc.objects[id];
+        if (!base) return;
+        const cloned = cloneDeep(base);
+        cloned.waterDrop = normalizeWaterDropConfig({
+          ...(cloned.waterDrop || createWaterDropFromPreset('crystal')),
+          ...patch,
+        });
+        liveObjects[id] = cloned;
+      });
+      svgCanvas.setLiveSelectionOverrides({ liveObjects });
+      return;
+    }
+
+    svgCanvas.clearLiveSelectionOverrides(false);
+    const next = cloneDeep(doc);
+    let changed = false;
+    validIds.forEach((id) => {
+      const o = next.objects[id];
+      if (!o || !canObjectUseWaterDrop(o)) return;
+      o.waterDrop = normalizeWaterDropConfig({
+        ...(o.waterDrop || createWaterDropFromPreset('crystal')),
+        ...patch,
+      });
+      changed = true;
+    });
+    if (changed) {
+      commitDoc(next, label);
+      renderNodeContextBar();
+    }
+  }
+
+  function removeWaterDropForIds(targetIds) {
+    const doc = getActiveDoc();
+    if (!doc) return;
+    const validIds = (targetIds || []).filter((id) => doc.objects?.[id]?.waterDrop);
+    if (validIds.length === 0) return;
+    const next = cloneDeep(doc);
+    validIds.forEach((id) => {
+      if (next.objects[id]) delete next.objects[id].waterDrop;
+    });
+    commitDoc(next, validIds.length > 1 ? `Remover Water Drop (${validIds.length})` : 'Remover Water Drop');
+    notify('Efeito Water Drop removido. Objeto original preservado.', 'info');
+    renderNodeContextBar();
+  }
+
+  function resetWaterDropForIds(targetIds) {
+    const doc = getActiveDoc();
+    if (!doc) return;
+    const validIds = (targetIds || []).filter((id) => canObjectUseWaterDrop(doc.objects?.[id]));
+    if (validIds.length === 0) return;
+    const next = cloneDeep(doc);
+    validIds.forEach((id) => {
+      const o = next.objects[id];
+      if (!o) return;
+      const presetId = o.waterDrop?.presetId || 'crystal';
+      o.waterDrop = createWaterDropFromPreset(presetId);
+    });
+    commitDoc(next, 'Redefinir parâmetros Water Drop');
+    renderNodeContextBar();
+  }
+
+  function copyWaterDropFromSelection() {
+    const doc = getActiveDoc();
+    if (!doc) return;
+    const src = selectedIds.map((id) => doc.objects?.[id]).find((o) => o && hasActiveWaterDrop(o));
+    if (!src) {
+      notify('Selecione um objeto com Water Drop ativo para copiar.', 'info');
+      return;
+    }
+    waterDropClipboard = normalizeWaterDropConfig({ ...cloneDeep(src.waterDrop), enabled: true, compareOriginal: false });
+    notify('Configuração Water Drop copiada.', 'success');
+    syncCanvasAndPanels();
+    renderNodeContextBar();
+  }
+
+  function pasteWaterDropToSelection() {
+    if (!waterDropClipboard) {
+      notify('Nenhuma configuração Water Drop copiada.', 'info');
+      return;
+    }
+    applyWaterDropToIds(selectedIds, cloneDeep(waterDropClipboard), 'Colar Water Drop');
+  }
+
+  function duplicateWaterDropSelection() {
+    const doc = getActiveDoc();
+    if (!doc || selectedIds.length === 0) return;
+    let working = cloneDeep(doc);
+    const createdIds = [];
+    selectedIds.forEach((id) => {
+      if (!working.objects?.[id]) return;
+      const res = duplicateObjectTree(working, id, 28);
+      if (res?.nextDoc && res?.rootId) {
+        working = res.nextDoc;
+        createdIds.push(res.rootId);
+      }
+    });
+    if (createdIds.length > 0) {
+      selectedIds = createdIds;
+      commitDoc(working, createdIds.length > 1 ? `Duplicar gotas (${createdIds.length})` : 'Duplicar gota');
+      renderNodeContextBar();
+    }
+  }
+
+  function toggleWaterDropCompare() {
+    const doc = getActiveDoc();
+    if (!doc) return;
+    const src = selectedIds.map((id) => doc.objects?.[id]).find((o) => o && o.waterDrop?.enabled);
+    if (!src) return;
+    updateWaterDropForIds(selectedIds, { compareOriginal: !src.waterDrop.compareOriginal }, true, 'Water Drop: Comparar original');
+  }
+
+  function toggleWaterDropHandles(nextVal) {
+    const enabled = typeof nextVal === 'boolean' ? nextVal : prefs.waterDropShowHandles === false;
+    prefs = { ...prefs, waterDropShowHandles: enabled };
+    savePreferences(prefs);
+    syncCanvasAndPanels();
+    renderNodeContextBar();
+  }
 
   function convertObjectsToEmittersAndSelect(targetIds, opts = {}) {
     const doc = getActiveDoc();
@@ -2146,6 +2312,14 @@ function bootstrapStudio() {
       savePreferences(prefs);
       syncCanvasAndPanels();
     },
+    onApplyWaterDrop: (cfg) => applyWaterDropToIds(selectedIds, cfg, 'Aplicar Water Drop'),
+    onUpdateWaterDrop: (patch, commit = true, label = 'Water Drop') => updateWaterDropForIds(selectedIds, patch, commit, label),
+    onRemoveWaterDrop: () => removeWaterDropForIds(selectedIds),
+    onResetWaterDrop: () => resetWaterDropForIds(selectedIds),
+    onCopyWaterDrop: copyWaterDropFromSelection,
+    onPasteWaterDrop: pasteWaterDropToSelection,
+    onDuplicateWaterDrop: duplicateWaterDropSelection,
+    onToggleWaterDropHandles: toggleWaterDropHandles,
     onNotify: notify,
   };
 
@@ -3495,6 +3669,28 @@ function bootstrapStudio() {
             },
             onOpenSheet: openMobileSheet,
           })
+        : activeTool === 'waterDrop'
+        ? buildWaterDropContextBar({
+            doc: getActiveDoc(),
+            activeTool,
+            selectedIds,
+            isMobile: device === 'mobile',
+            showHandles: prefs.waterDropShowHandles !== false,
+            hasCopiedWaterDrop: Boolean(waterDropClipboard),
+            onApplyWaterDropPreset: (cfg) => applyWaterDropToIds(selectedIds, cfg, 'Water Drop: Material'),
+            onToggleCompare: toggleWaterDropCompare,
+            onToggleHandles: toggleWaterDropHandles,
+            onCopyWaterDrop: copyWaterDropFromSelection,
+            onPasteWaterDrop: pasteWaterDropToSelection,
+            onRemoveWaterDrop: () => removeWaterDropForIds(selectedIds),
+            onOpenPanel: () => {
+              if (device === 'mobile') openMobileSheet('propriedades');
+              else {
+                propertiesPanel.setCategory('aparencia');
+                syncCanvasAndPanels();
+              }
+            },
+          })
         : activeTool === 'zoom'
         ? buildZoomContextBar({
             activeTool,
@@ -3706,6 +3902,8 @@ function bootstrapStudio() {
         copiedRichStyle,
         colorTarget,
         hexIncludeHash: prefs.hexIncludeHash !== false,
+        waterDropShowHandles: prefs.waterDropShowHandles !== false,
+        hasCopiedWaterDrop: Boolean(waterDropClipboard),
         isMobile: true,
       });
       sheetBody.appendChild(propertiesPanel.el);
@@ -3942,6 +4140,7 @@ function bootstrapStudio() {
       objectCutterConfig,
       objectCutterSession,
       liquidGlassRenderer: prefs.liquidGlassRenderer || 'auto',
+      waterDropShowHandles: prefs.waterDropShowHandles !== false,
     });
 
     propertiesPanel.update({
@@ -3964,6 +4163,8 @@ function bootstrapStudio() {
       hexIncludeHash: prefs.hexIncludeHash !== false,
       liquidGlassRenderer: prefs.liquidGlassRenderer || 'auto',
       liquidGlassActiveBackend: svgCanvas.getLiquidGlassBackend(),
+      waterDropShowHandles: prefs.waterDropShowHandles !== false,
+      hasCopiedWaterDrop: Boolean(waterDropClipboard),
       isMobile: device === 'mobile',
     });
 

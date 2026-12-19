@@ -24,6 +24,7 @@ export const DEFAULT_PREFERENCES = {
   selectionDialProps: [],
   selectionDialActiveProp: 'rotation',
   liquidGlassRenderer: 'auto',
+  waterDropShowHandles: true,
 };
 
 export function loadPreferences() {

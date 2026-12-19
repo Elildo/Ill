@@ -1,6 +1,8 @@
 import {
   computeGlassThermalState,
+  computeHarmonicLensScale,
   computeRefractedBackgroundLights,
+  computeSnellGain,
 } from '../geometry/liquidGlassEngine.js';
 import { clamp } from '../geometry/math.js';
 import { boundsOverlap, isBoundsInViewport } from './liquidGlassSharedBackdrop.js';
@@ -182,8 +184,9 @@ export class LiquidGlassCanvas2DRenderer {
       if ('filter' in wctx && filterParts.length > 0) {
         wctx.filter = filterParts.join(' ');
       }
-      // Subtle dome magnification representing Snell lensing
-      const refractMag = 1 + clamp((cfg.refraction / 50) * ((cfg.ior ?? 1.52) - 1) * 0.16, 0, 0.18);
+      // Harmonic dome magnification governed by true Snell's Law deviation
+      const snellScale = computeHarmonicLensScale(cfg.refraction, cfg.ior ?? 1.52, cfg.edgeRefraction ?? 1.45);
+      const refractMag = 1 + clamp((snellScale / Math.max(40, Math.min(lb.width, lb.height))) * 0.52, 0, 0.34);
       const lcx = lb.minX + lb.width * 0.5;
       const lcy = lb.minY + lb.height * 0.5;
       wctx.translate(lw * 0.5, lh * 0.5);
@@ -218,17 +221,18 @@ export class LiquidGlassCanvas2DRenderer {
         wctx.restore();
       }
 
-      // 4. Directional specular sheen
+      // 4. Directional specular sheen + subtle Schlick Fresnel rim lift
       if (cfg.specularIntensity > 0.01) {
         const rad = ((cfg.specularAngle || -42) * Math.PI) / 180;
         const dx = Math.cos(rad) * lw * 0.5;
         const dy = Math.sin(rad) * lh * 0.5;
         const grad = wctx.createLinearGradient(lw * 0.5 - dx, lh * 0.5 - dy, lw * 0.5 + dx, lh * 0.5 + dy);
         const si = cfg.specularIntensity;
-        grad.addColorStop(0, `rgba(255,255,255,${(0.56 * si).toFixed(3)})`);
-        grad.addColorStop(0.28, `rgba(255,255,255,${(0.14 * si).toFixed(3)})`);
+        const snellLift = clamp(computeSnellGain(cfg.ior ?? 1.52), 0, 1.6);
+        grad.addColorStop(0, `rgba(255,255,255,${(0.48 * si * (0.8 + 0.2 * snellLift)).toFixed(3)})`);
+        grad.addColorStop(0.28, `rgba(255,255,255,${(0.12 * si).toFixed(3)})`);
         grad.addColorStop(0.55, 'rgba(255,255,255,0)');
-        grad.addColorStop(1, `rgba(255,255,255,${(0.28 * si).toFixed(3)})`);
+        grad.addColorStop(1, `rgba(255,255,255,${(0.24 * si).toFixed(3)})`);
         wctx.save();
         wctx.globalCompositeOperation = 'screen';
         wctx.fillStyle = grad;

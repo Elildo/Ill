@@ -7,24 +7,24 @@ export const LIQUID_GLASS_SUPPORTED_KINDS = new Set(['shape', 'path', 'text', 'i
 export const DEFAULT_LIQUID_GLASS_CONFIG = {
   enabled: false,
   presetId: 'crystal',
-  blur: 18,
-  refraction: 34,
+  blur: 16,
+  refraction: 24,
   ior: 1.52,
   lightRefraction: 1.45,
-  dispersion: 0.85,
-  saturation: 1.8,
-  brightness: 1.15,
+  dispersion: 0.55,
+  saturation: 1.68,
+  brightness: 1.12,
   tintColor: '#FFFFFF',
-  tintOpacity: 0.16,
-  specularIntensity: 0.82,
+  tintOpacity: 0.14,
+  specularIntensity: 0.80,
   specularAngle: -42,
-  innerGlow: 0.80,
-  frostGrain: 0.04,
-  edgeThickness: 1.5,
-  edgeRefraction: 1.6,
+  innerGlow: 0.74,
+  frostGrain: 0.03,
+  edgeThickness: 1.4,
+  edgeRefraction: 1.45,
   edgeColor: '#FFFFFF',
-  edgeOpacity: 0.62,
-  shadowOpacity: 0.28,
+  edgeOpacity: 0.58,
+  shadowOpacity: 0.26,
   shadowBlur: 20,
   shadowOffsetY: 10,
   keepObjectFill: false,
@@ -159,23 +159,24 @@ export const LIQUID_GLASS_PRESETS = [
     config: {
       enabled: true,
       presetId: 'crystal',
-      blur: 18,
-      refraction: 36,
+      blur: 16,
+      refraction: 24,
       ior: 1.52,
-      lightRefraction: 1.55,
-      dispersion: 0.90,
-      saturation: 1.85,
-      brightness: 1.16,
+      lightRefraction: 1.45,
+      dispersion: 0.52,
+      saturation: 1.72,
+      brightness: 1.12,
       tintColor: '#FFFFFF',
-      tintOpacity: 0.14,
-      specularIntensity: 0.86,
+      tintOpacity: 0.12,
+      specularIntensity: 0.82,
       specularAngle: -42,
-      innerGlow: 0.85,
-      frostGrain: 0.03,
-      edgeThickness: 1.5,
+      innerGlow: 0.78,
+      frostGrain: 0.02,
+      edgeThickness: 1.4,
+      edgeRefraction: 1.45,
       edgeColor: '#FFFFFF',
-      edgeOpacity: 0.65,
-      shadowOpacity: 0.28,
+      edgeOpacity: 0.60,
+      shadowOpacity: 0.26,
       shadowBlur: 22,
       shadowOffsetY: 10,
       keepObjectFill: false,
@@ -189,23 +190,24 @@ export const LIQUID_GLASS_PRESETS = [
     config: {
       enabled: true,
       presetId: 'frosted',
-      blur: 26,
-      refraction: 22,
+      blur: 24,
+      refraction: 16,
       ior: 1.48,
-      lightRefraction: 1.15,
-      dispersion: 0.48,
-      saturation: 1.52,
-      brightness: 1.14,
+      lightRefraction: 1.10,
+      dispersion: 0.28,
+      saturation: 1.45,
+      brightness: 1.12,
       tintColor: '#F8FAFC',
-      tintOpacity: 0.28,
-      specularIntensity: 0.54,
+      tintOpacity: 0.26,
+      specularIntensity: 0.52,
       specularAngle: -35,
-      innerGlow: 0.62,
-      frostGrain: 0.20,
+      innerGlow: 0.58,
+      frostGrain: 0.18,
       edgeThickness: 1.3,
+      edgeRefraction: 1.20,
       edgeColor: '#FFFFFF',
-      edgeOpacity: 0.52,
-      shadowOpacity: 0.24,
+      edgeOpacity: 0.50,
+      shadowOpacity: 0.22,
       shadowBlur: 18,
       shadowOffsetY: 8,
       keepObjectFill: false,
@@ -219,23 +221,24 @@ export const LIQUID_GLASS_PRESETS = [
     config: {
       enabled: true,
       presetId: 'obsidian',
-      blur: 20,
-      refraction: 30,
+      blur: 18,
+      refraction: 22,
       ior: 1.58,
-      lightRefraction: 1.35,
-      dispersion: 0.78,
-      saturation: 1.70,
+      lightRefraction: 1.30,
+      dispersion: 0.48,
+      saturation: 1.62,
       brightness: 0.88,
       tintColor: '#0B1020',
-      tintOpacity: 0.45,
-      specularIntensity: 0.74,
+      tintOpacity: 0.44,
+      specularIntensity: 0.72,
       specularAngle: -45,
-      innerGlow: 0.66,
-      frostGrain: 0.05,
-      edgeThickness: 1.4,
+      innerGlow: 0.62,
+      frostGrain: 0.04,
+      edgeThickness: 1.3,
+      edgeRefraction: 1.40,
       edgeColor: '#E2E8F0',
-      edgeOpacity: 0.40,
-      shadowOpacity: 0.42,
+      edgeOpacity: 0.38,
+      shadowOpacity: 0.40,
       shadowBlur: 24,
       shadowOffsetY: 12,
       keepObjectFill: false,
@@ -249,23 +252,24 @@ export const LIQUID_GLASS_PRESETS = [
     config: {
       enabled: true,
       presetId: 'prism',
-      blur: 14,
-      refraction: 50,
-      ior: 1.78,
+      blur: 12,
+      refraction: 46,
+      ior: 1.82,
       lightRefraction: 1.85,
-      dispersion: 1.85,
-      saturation: 2.15,
-      brightness: 1.18,
+      dispersion: 1.95,
+      saturation: 2.10,
+      brightness: 1.16,
       tintColor: '#E0F2FE',
-      tintOpacity: 0.12,
-      specularIntensity: 0.96,
+      tintOpacity: 0.11,
+      specularIntensity: 0.94,
       specularAngle: -50,
-      innerGlow: 0.95,
+      innerGlow: 0.92,
       frostGrain: 0.02,
-      edgeThickness: 1.8,
+      edgeThickness: 1.7,
+      edgeRefraction: 2.60,
       edgeColor: '#FFFFFF',
-      edgeOpacity: 0.78,
-      shadowOpacity: 0.30,
+      edgeOpacity: 0.74,
+      shadowOpacity: 0.28,
       shadowBlur: 24,
       shadowOffsetY: 10,
       keepObjectFill: false,
@@ -279,23 +283,24 @@ export const LIQUID_GLASS_PRESETS = [
     config: {
       enabled: true,
       presetId: 'polar',
-      blur: 22,
-      refraction: 36,
+      blur: 20,
+      refraction: 24,
       ior: 1.33,
-      lightRefraction: 1.48,
-      dispersion: 1.10,
-      saturation: 1.68,
-      brightness: 1.14,
+      lightRefraction: 1.42,
+      dispersion: 0.65,
+      saturation: 1.60,
+      brightness: 1.12,
       tintColor: '#E0F2FE',
-      tintOpacity: 0.18,
-      specularIntensity: 0.85,
+      tintOpacity: 0.16,
+      specularIntensity: 0.82,
       specularAngle: -40,
-      innerGlow: 0.82,
+      innerGlow: 0.78,
       frostGrain: 0.03,
-      edgeThickness: 1.5,
+      edgeThickness: 1.4,
+      edgeRefraction: 1.45,
       edgeColor: '#FFFFFF',
-      edgeOpacity: 0.65,
-      shadowOpacity: 0.26,
+      edgeOpacity: 0.62,
+      shadowOpacity: 0.25,
       shadowBlur: 20,
       shadowOffsetY: 9,
       keepObjectFill: false,
@@ -310,23 +315,24 @@ export const LIQUID_GLASS_PRESETS = [
     config: {
       enabled: true,
       presetId: 'amber',
-      blur: 16,
-      refraction: 20,
+      blur: 15,
+      refraction: 18,
       ior: 1.54,
       lightRefraction: 0.95,
-      dispersion: 0.72,
-      saturation: 1.7,
-      brightness: 1.1,
+      dispersion: 0.45,
+      saturation: 1.64,
+      brightness: 1.09,
       tintColor: '#F59E0B',
-      tintOpacity: 0.20,
-      specularIntensity: 0.80,
+      tintOpacity: 0.18,
+      specularIntensity: 0.78,
       specularAngle: -38,
-      innerGlow: 0.72,
-      frostGrain: 0.06,
-      edgeThickness: 1.5,
+      innerGlow: 0.68,
+      frostGrain: 0.05,
+      edgeThickness: 1.4,
+      edgeRefraction: 1.35,
       edgeColor: '#FDE68A',
-      edgeOpacity: 0.56,
-      shadowOpacity: 0.30,
+      edgeOpacity: 0.54,
+      shadowOpacity: 0.28,
       shadowBlur: 20,
       shadowOffsetY: 10,
       keepObjectFill: false,
@@ -957,6 +963,52 @@ function buildLensNormalMapCacheMeta(obj, localBox, options = {}) {
   return { w, h, gw, gh, polys, edgeRefractParam, refractNorm, ior, meltFactor: thermalState.meltFactor, cacheKey };
 }
 
+const SNELL_REF_THETA_RAD = (44 * Math.PI) / 180;
+const SNELL_REF_SIN = Math.sin(SNELL_REF_THETA_RAD);
+
+/**
+ * Characteristic Snell lateral deviation tan(thetaI - thetaT) for an oblique reference ray.
+ * Returns 0 when n2 <= n1 (no refraction bending).
+ */
+export function computeSnellDeviation(n2 = 1.52, n1 = 1.0, thetaRefRad = SNELL_REF_THETA_RAD) {
+  const safeN1 = Math.max(1.0, n1);
+  if (n2 <= safeN1 + 1e-4) return 0;
+  const sinI = thetaRefRad === SNELL_REF_THETA_RAD ? SNELL_REF_SIN : Math.sin(thetaRefRad);
+  const thetaT = Math.asin(clamp((sinI * safeN1) / n2, 0, 0.9999));
+  return Math.tan(Math.max(0, thetaRefRad - thetaT));
+}
+
+/**
+ * Snell deviation gain normalized relative to crown glass (n = 1.52 -> 1.0, n = 1.0 -> 0.0).
+ * Shared across normal-field generation, SVG filter export, WebGL2, and Canvas 2D renderers.
+ */
+export function computeSnellGain(ior = 1.52, n1 = 1.0) {
+  const crownRef = Math.max(1e-4, computeSnellDeviation(1.52, n1));
+  return computeSnellDeviation(ior, n1) / crownRef;
+}
+
+/**
+ * Progressive harmonic displacement scale: natural, gentle, and crystalline across typical values,
+ * escalating smoothly into dramatic lens distortion when controls are pushed toward their maximums.
+ */
+export function computeHarmonicLensScale(refraction = 24, ior = 1.52, edgeRefraction = 1.45) {
+  const r = clamp(Number(refraction) || 0, 0, 50);
+  const rNorm = r / 50;
+  const refractEase = r * (0.40 + 0.82 * Math.pow(rNorm, 1.65));
+  const e = clamp(Number(edgeRefraction) || 1.45, 0.2, 4.0);
+  const edgeFactor = 0.65 + 0.24 * e + 0.08 * Math.pow(Math.max(0, e - 1.5), 1.4);
+  return refractEase * edgeFactor * computeSnellGain(ior);
+}
+
+/**
+ * Progressive harmonic dispersion curve: delicate, jewel-like prism at low/mid values,
+ * expanding into bold rainbow separation when exaggerated.
+ */
+export function computeHarmonicDispersion(dispersion = 0.55) {
+  const d = clamp(Number(dispersion) || 0, 0, 2.5);
+  return Math.pow(d / 2.5, 1.35) * 2.5;
+}
+
 /**
  * Exact 3D Vector Snell's Law surface refraction (n1 * sin(theta1) = n2 * sin(theta2))
  * for an incident ray I = (0, 0, -1) entering a medium of refractive index n2 from n1 = 1.0,
@@ -1081,16 +1133,18 @@ export function buildGlassLensNormalField(obj, doc, localBox, options = {}) {
   const cx = localBox.minX + w * 0.5;
   const cy = localBox.minY + h * 0.5;
   const minDim = Math.min(w, h);
-  const bevelW = clamp(minDim * (0.30 + meltFactor * 0.14), 12, 82);
+  const bevelW = clamp(minDim * (0.34 + meltFactor * 0.14), 14, 96);
   const halfW = Math.max(4, w * 0.5);
   const halfH = Math.max(4, h * 0.5);
   const rr = clamp(minDim * 0.24, 4, 48);
 
-  const superExp = clamp(lerp(1.85 + 0.38 * edgeRefractParam, 1.52, meltFactor * 0.65), 1.45, 3.4);
-  const slopeScale = (0.58 + 0.68 * edgeRefractParam) * (1 - meltFactor * 0.16);
-  const domeCurvature = 0.36 + 0.42 * refractNorm + meltFactor * 0.28;
-  const edgeSnell = solveSnellSurfaceRefraction(slopeScale * 2.4, 0, ior, 1.0);
-  const edgeMaxRefract = Math.hypot(edgeSnell.rx, edgeSnell.ry) * (0.95 + 0.32 * edgeRefractParam);
+  // Smooth C2 spherical-meniscus profile: continuous from flat/domed interior to curved edge
+  const edgeNorm = clamp((edgeRefractParam - 0.2) / 3.8, 0, 1);
+  const kSoft = lerp(0.30, 0.06, edgeNorm);
+  const slopeGain = (0.76 + 0.66 * edgeRefractParam + 0.18 * Math.pow(Math.max(0, edgeRefractParam - 1.5), 1.35)) * (1 - meltFactor * 0.12);
+  const domeCurvature = 0.12 + 0.28 * Math.pow(refractNorm, 1.35) + meltFactor * 0.24;
+  const edgeSnell = solveSnellSurfaceRefraction(slopeGain * 1.9, 0, ior, 1.0);
+  const edgeMaxRefract = Math.hypot(edgeSnell.rx, edgeSnell.ry) * (0.85 + 0.26 * edgeRefractParam);
 
   const evalSdfSample = (px, py) => {
     let signedDist = 0;
@@ -1148,49 +1202,55 @@ export function buildGlassLensNormalField(obj, doc, localBox, options = {}) {
 
     let sx = 0;
     let sy = 0;
-    let thicknessNorm = 0.72;
+    let meniscusH = 1.0;
+    let thicknessNorm = 0.80;
     let outsideFade = 1;
 
     if (signedDist >= 0) {
       const u = clamp(signedDist / bevelW, 0, 1);
-      const t = clamp(1 - u, 0, 0.996);
-      const meniscusH = Math.pow(Math.max(0, 1 - Math.pow(t, superExp)), 1 / superExp);
-      thicknessNorm = 0.72 + 0.28 * meniscusH;
+      const t = 1 - u;
+      // Smooth circular-arc meniscus elevation (0 at edge -> 1 inside plateau)
+      meniscusH = Math.sqrt(Math.max(0, 1 - t * t));
+      thicknessNorm = 0.80 + 0.20 * meniscusH;
       if (t > 1e-4) {
-        const oneMinusTp = Math.max(1e-4, 1 - Math.pow(t, superExp));
-        const rawSlope = Math.pow(t, superExp - 1) / Math.pow(oneMinusTp, 1 - 1 / superExp);
-        const bevelSlope = rawSlope * slopeScale;
+        // Soft-clamped spherical meniscus derivative with C2 Hermite taper to zero at u = 1
+        const uEase = Math.pow(u, 1.18);
+        const c2Taper = u >= 1 ? 0 : (1 - uEase * uEase * (3 - 2 * uEase));
+        const arcSlope = t / Math.sqrt(Math.max(0.01, 1 + kSoft - t * t));
+        const bevelSlope = arcSlope * c2Taper * slopeGain;
         sx += gx * bevelSlope;
         sy += gy * bevelSlope;
       }
+      // Subtle continuous magnifying dome curvature across the lens interior
       const dxC = (px - cx) / halfW;
       const dyC = (py - cy) / halfH;
       sx -= dxC * domeCurvature;
       sy -= dyC * domeCurvature;
     } else {
-      outsideFade = clamp(1 + signedDist / Math.max(2, bevelW * 0.2), 0, 1);
-      const rimFalloff = Math.exp(signedDist / (bevelW * 0.16)) * 0.65 * outsideFade;
+      meniscusH = 0;
+      outsideFade = clamp(1 + signedDist / Math.max(2, bevelW * 0.16), 0, 1);
+      const rimFalloff = Math.exp(signedDist / (bevelW * 0.14)) * 0.52 * outsideFade;
       const vx = gx * edgeMaxRefract * rimFalloff;
       const vy = gy * edgeMaxRefract * rimFalloff;
       const vLen = Math.hypot(vx, vy);
       if (vLen > 1e-5) {
-        const smoothScale = (Math.tanh(vLen * 1.08) * 0.98) / vLen;
-        return { signedDist, fx: vx * smoothScale, fy: vy * smoothScale };
+        const smoothScale = (Math.tanh(vLen * 0.92) * 0.96) / vLen;
+        return { signedDist, fx: vx * smoothScale, fy: vy * smoothScale, meniscusH: 0 };
       }
-      return { signedDist, fx: 0, fy: 0 };
+      return { signedDist, fx: 0, fy: 0, meniscusH: 0 };
     }
 
     const snell = solveSnellSurfaceRefraction(sx, sy, ior, 1.0);
-    const fresnelGrazing = 1 + 0.36 * Math.pow(1 - snell.cosI, 2.0);
-    const deflectGain = thicknessNorm * fresnelGrazing * (0.85 + 0.24 * edgeRefractParam);
+    // Physical Snell transmission smoothly moderated by optical thickness (no harsh grazing jump)
+    const deflectGain = thicknessNorm * (0.86 + 0.18 * Math.min(2.5, edgeRefractParam));
     const vx = snell.rx * deflectGain;
     const vy = snell.ry * deflectGain;
     const vLen = Math.hypot(vx, vy);
     if (vLen > 1e-5) {
-      const smoothScale = (Math.tanh(vLen * 1.08) * 0.98) / vLen;
-      return { signedDist, fx: vx * smoothScale, fy: vy * smoothScale };
+      const smoothScale = (Math.tanh(vLen * 0.92) * 0.96) / vLen;
+      return { signedDist, fx: vx * smoothScale, fy: vy * smoothScale, meniscusH };
     }
-    return { signedDist, fx: 0, fy: 0 };
+    return { signedDist, fx: 0, fy: 0, meniscusH };
   };
 
   const stepX = w / gw;
@@ -1204,21 +1264,24 @@ export function buildGlassLensNormalField(obj, doc, localBox, options = {}) {
       const center = evalSdfSample(px, py);
       let fx = center.fx;
       let fy = center.fy;
+      let mh = center.meniscusH;
 
-      if (Math.abs(center.signedDist) < bevelW * 0.48) {
+      if (Math.abs(center.signedDist) < bevelW * 0.52) {
         const s1 = evalSdfSample(px - stepX * 0.25, py - stepY * 0.25);
         const s2 = evalSdfSample(px + stepX * 0.25, py - stepY * 0.25);
         const s3 = evalSdfSample(px - stepX * 0.25, py + stepY * 0.25);
         const s4 = evalSdfSample(px + stepX * 0.25, py + stepY * 0.25);
         fx = (center.fx + s1.fx + s2.fx + s3.fx + s4.fx) * 0.2;
         fy = (center.fy + s1.fy + s2.fy + s3.fy + s4.fy) * 0.2;
+        mh = (center.meniscusH + s1.meniscusH + s2.meniscusH + s3.meniscusH + s4.meniscusH) * 0.2;
       }
 
       const pIdx = iy * gw + ix;
       const idx = pIdx * 4;
       rgba[idx] = Math.round(128 + clamp(fx, -1, 1) * 124);
       rgba[idx + 1] = Math.round(128 + clamp(fy, -1, 1) * 124);
-      rgba[idx + 2] = 128;
+      // Blue channel encodes smooth meniscus elevation (0 at rim -> 255 plateau) for GPU Fresnel & Beer-Lambert depth
+      rgba[idx + 2] = Math.round(clamp(mh, 0, 1) * 255);
       rgba[idx + 3] = 255;
 
       // Normalized bevel proximity (0 in flat center, 255 on rim) for GPU shaders
@@ -1274,24 +1337,15 @@ export function buildLiquidGlassFilterSpec(cfg, localBox, lowComplexity = false,
   const thermal = computeGlassThermalState(effectiveTempC);
   const stdDev = Number(((c.blur + thermal.meltFactor * 6) * (lowComplexity ? 0.44 : 0.52)).toFixed(2));
   const refraction = c.refraction;
-  const edgeRefract = clamp(c.edgeRefraction ?? 1.6, 0.2, 4.0);
+  const edgeRefract = clamp(c.edgeRefraction ?? 1.45, 0.2, 4.0);
   const ior = clamp((c.ior ?? 1.52) + thermal.thermoOpticDeltaN, 1.0, 2.45);
-  // Characteristic Snell deviation gain normalized at crown glass n=1.52 (n=1.0 -> zero Snell bending)
-  const thetaRef = (44 * Math.PI) / 180;
-  const sinRef = Math.sin(thetaRef);
-  const snellDev = (n) => {
-    if (n <= 1.001) return 0;
-    const thetaT = Math.asin(clamp(sinRef / n, 0, 0.9999));
-    return Math.tan(Math.max(0, thetaRef - thetaT));
-  };
-  const snellCrownRef = Math.max(1e-4, snellDev(1.52));
-  const snellGain = snellDev(ior) / snellCrownRef;
-  const lensScale = Number((refraction * (1.12 + 0.32 * edgeRefract) * snellGain).toFixed(2));
+  const snellGain = computeSnellGain(ior);
+  const lensScale = Number(computeHarmonicLensScale(refraction, ior, edgeRefract).toFixed(2));
   const minDim = Math.max(40, Math.min(localBox.width, localBox.height));
   const baseFreq = Number(clamp(2.4 / minDim, 0.004, 0.026).toFixed(4));
-  const dispPad = lowComplexity ? 0 : c.dispersion * 52;
+  const dispPad = lowComplexity ? 0 : Math.min(64, computeHarmonicDispersion(c.dispersion) * 42);
   const thermalPad = lowComplexity ? 0 : thermal.convectionScale * 1.4;
-  const margin = Math.ceil(c.blur * 1.8 + Math.max(refraction * 1.6, (lensScale + dispPad) * 1.25) + thermalPad + 40);
+  const margin = Math.min(240, Math.ceil(c.blur * 1.8 + Math.max(refraction * 1.4, (lensScale + dispPad) * 1.15) + thermalPad + 36));
 
   const fx = Number((localBox.minX - margin).toFixed(2));
   const fy = Number((localBox.minY - margin).toFixed(2));
@@ -1346,7 +1400,10 @@ export function buildLiquidGlassFilterSpec(cfg, localBox, lowComplexity = false,
   // Optical Refraction: curved Snell bevel/dome normal map + organic liquid ripple + Cauchy RGB dispersion
   if (hasRefractionPass) {
     const lensMapUrl = typeof options.lensMapDataUrl === 'string' && options.lensMapDataUrl ? options.lensMapDataUrl : null;
-    const rippleScale = lowComplexity ? 0 : Number((refraction * snellGain * (lensMapUrl ? 0.36 : 1.0)).toFixed(2));
+    const rNorm = clamp(refraction / 50, 0, 1);
+    // Keep curved Snell meniscus clean & harmonic at normal values; organic liquid wave emerges when exaggerated
+    const rippleFactor = lensMapUrl ? (0.04 + 0.20 * Math.pow(rNorm, 1.8)) : 1.0;
+    const rippleScale = lowComplexity ? 0 : Number((refraction * snellGain * rippleFactor).toFixed(2));
     const doChromatic = !lowComplexity && c.dispersion > 0.02 && refraction >= 1.5;
 
     if (lensMapUrl) {
@@ -1409,15 +1466,16 @@ export function buildLiquidGlassFilterSpec(cfg, localBox, lowComplexity = false,
 
     if (dispMapId && doChromatic) {
       // Snell + Cauchy wavelength dispersion (n(lambda) = ior + B/lambda^2: blue bends strictly further than red)
-      const deltaN = clamp(c.dispersion * (ior - 1) * 0.24, 0.015, 0.42);
-      const nR = Math.max(1.002, ior - deltaN * 0.46);
-      const nB = ior + deltaN * 0.78;
-      const sfG = Math.max(1e-4, snellDev(ior));
-      const cauchyRatioR = snellDev(nR) / sfG;
-      const cauchyRatioB = snellDev(nB) / sfG;
-      const spread = clamp(primaryScale * c.dispersion * (0.44 + 0.12 * edgeRefract), 2.0, 52);
-      const rawRedShift = Math.max(spread * 0.72, primaryScale * (1 - cauchyRatioR) + spread * 0.36);
-      const rawBlueShift = Math.max(rawRedShift * 1.42, primaryScale * (cauchyRatioB - 1) + spread * 0.62);
+      const dispEase = computeHarmonicDispersion(c.dispersion);
+      const deltaN = clamp(dispEase * Math.max(0.08, ior - 1) * 0.22, 0.012, 0.44);
+      const nR = Math.max(1.002, ior - deltaN * 0.45);
+      const nB = ior + deltaN * 0.80;
+      const sfG = Math.max(1e-4, computeSnellDeviation(ior));
+      const cauchyRatioR = computeSnellDeviation(nR) / sfG;
+      const cauchyRatioB = computeSnellDeviation(nB) / sfG;
+      const spread = clamp(primaryScale * dispEase * (0.28 + 0.08 * edgeRefract), 1.2, 54);
+      const rawRedShift = Math.max(spread * 0.62, primaryScale * (1 - cauchyRatioR) + spread * 0.28);
+      const rawBlueShift = Math.max(rawRedShift * 1.42, primaryScale * (cauchyRatioB - 1) + spread * 0.56);
       const scaleG = Number(primaryScale.toFixed(2));
       const scaleR = Number(Math.max(0.05, primaryScale - rawRedShift).toFixed(2));
       const scaleB = Number((primaryScale + Math.max(rawBlueShift, (scaleG - scaleR) * 1.35)).toFixed(2));
@@ -1966,24 +2024,25 @@ export function computeRefractedBackgroundLights(glassObj, doc, options = {}) {
     const rp = rpDen > 1e-6 ? Math.pow((ior * cosIncidence - cosT) / rpDen, 2) : 0;
     const fresnelReflect = clamp(0.5 * (rs + rp), 0, 1);
     const fresnelTransmit = clamp(1 - fresnelReflect, 0.22, 1.0);
-    const edgeFocusGain = clamp(0.84 + 0.22 * (cfg.edgeRefraction ?? 1.6), 0.72, 1.75) * (0.55 + 0.58 * snellBendGain);
+    const edgeFocusGain = clamp(0.76 + 0.18 * (cfg.edgeRefraction ?? 1.45), 0.68, 1.65) * (0.58 + 0.52 * snellBendGain);
 
     const pathLength = Math.max(8, Math.min(halfW, halfH) * 1.6);
-    const absCoeff = 0.008 * cfg.blur + 0.32 * cfg.frostGrain + 0.45 * cfg.tintOpacity;
+    const absCoeff = 0.008 * cfg.blur + 0.30 * cfg.frostGrain + 0.42 * cfg.tintOpacity;
     const beerAttenuation = Math.exp(-absCoeff * (pathLength / 32));
-    const transmissionFactor = clamp(fresnelTransmit * beerAttenuation * lightGain, 0.04, 2.2);
-    const pNorm = clamp(src.power * transmissionFactor, 0.04, 1.65);
+    const transmissionFactor = clamp(fresnelTransmit * beerAttenuation * lightGain, 0.04, 2.0);
+    const pNorm = clamp(src.power * transmissionFactor, 0.04, 1.55);
 
-    const whiteBlend = mixHexColors(src.colorHex, '#FFFFFF', 0.42);
-    const tintMixed = cfg.tintOpacity > 0.22 ? mixHexColors(src.colorHex, cfg.tintColor, 0.25) : src.colorHex;
+    const whiteBlend = mixHexColors(src.colorHex, '#FFFFFF', 0.44);
+    const tintMixed = cfg.tintOpacity > 0.22 ? mixHexColors(src.colorHex, cfg.tintColor, 0.24) : src.colorHex;
+    const dispEase = computeHarmonicDispersion(dispNorm);
 
     // 1. Entry & Refracted Internal Transmission Lobe (glowing light passing through glass volume)
     const behindFactor = clamp(1 - dLocal / Math.max(24, localRadius * 1.4), 0, 1);
-    const entryDist = lerp(Math.min(halfW, halfH) * 0.42, 0, behindFactor);
+    const entryDist = lerp(Math.min(halfW, halfH) * 0.38, 0, behindFactor);
     const entryCx = localCx - dirX * entryDist;
     const entryCy = localCy - dirY * entryDist;
-    const lobeRx = clamp(localRadius * (0.48 + 0.34 * refractRatio), 24, localRadius * 1.15);
-    const lobeRy = clamp(lobeRx * (0.72 + 0.22 * behindFactor), 20, localRadius);
+    const lobeRx = clamp(localRadius * (0.50 + 0.30 * refractRatio), 24, localRadius * 1.15);
+    const lobeRy = clamp(lobeRx * (0.76 + 0.18 * behindFactor), 20, localRadius);
 
     lobes.push({
       id: src.id,
@@ -1994,16 +2053,16 @@ export function computeRefractedBackgroundLights(glassObj, doc, options = {}) {
       angleDeg: Number(((Math.atan2(dirY, dirX) * 180) / Math.PI).toFixed(1)),
       coreHex: whiteBlend,
       outerHex: tintMixed,
-      opacity: Number(clamp(pNorm * (0.32 + 0.24 * lightGain), 0.05, 0.72).toFixed(3)),
+      opacity: Number(clamp(pNorm * (0.28 + 0.22 * lightGain), 0.05, 0.68).toFixed(3)),
     });
 
     // 2. Opposite-Rim Refracted Caustic Focus Crescent (Two-interface Snell bending + edge focal compression)
     const angleDeg = (Math.atan2(dirY, dirX) * 180) / Math.PI;
-    const rimDist = Math.min(halfW, halfH) * clamp(0.56 + 0.24 * refractRatio + 0.08 * snellBendGain, 0.50, 0.92);
+    const rimDist = Math.min(halfW, halfH) * clamp(0.54 + 0.22 * refractRatio + 0.08 * snellBendGain, 0.48, 0.90);
     const causticCx = localCx + dirX * rimDist;
     const causticCy = localCy + dirY * rimDist;
-    const cRx = clamp(localRadius * (0.46 + 0.18 * refractRatio), 22, localRadius * 0.95);
-    const cRy = clamp(cRx * clamp(0.58 - 0.10 * (edgeFocusGain - 1), 0.36, 0.64), 12, localRadius * 0.68);
+    const cRx = clamp(localRadius * (0.48 + 0.16 * refractRatio), 22, localRadius * 0.95);
+    const cRy = clamp(cRx * clamp(0.60 - 0.08 * (edgeFocusGain - 1), 0.38, 0.66), 12, localRadius * 0.68);
 
     causticArcs.push({
       id: src.id,
@@ -2014,9 +2073,9 @@ export function computeRefractedBackgroundLights(glassObj, doc, options = {}) {
       angleDeg: Number(angleDeg.toFixed(1)),
       colorHex: whiteBlend,
       edgeHex: src.colorHex,
-      opacity: Number(clamp(pNorm * (0.36 + cfg.innerGlow * 0.38) * fresnelTransmit * clamp(Math.sqrt(edgeFocusGain), 0.55, 1.45), 0.06, 0.88).toFixed(3)),
-      dispersionOffset: Number((dispNorm * (3.6 + refractRatio * 5.8) * clamp(snellBendGain, 0, 1.5)).toFixed(2)),
-      dispersionOpacity: Number(clamp(dispNorm * pNorm * 0.72 * clamp(snellBendGain, 0, 1.4), 0, 0.78).toFixed(3)),
+      opacity: Number(clamp(pNorm * (0.32 + cfg.innerGlow * 0.34) * fresnelTransmit * clamp(Math.sqrt(edgeFocusGain), 0.55, 1.38), 0.05, 0.84).toFixed(3)),
+      dispersionOffset: Number((dispEase * (2.8 + refractRatio * 5.2) * clamp(snellBendGain, 0, 1.5)).toFixed(2)),
+      dispersionOpacity: Number(clamp(dispEase * pNorm * 0.58 * clamp(snellBendGain, 0, 1.35), 0, 0.74).toFixed(3)),
     });
   }
 

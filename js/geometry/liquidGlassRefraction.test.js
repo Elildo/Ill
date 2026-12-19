@@ -11,8 +11,11 @@ import {
   buildGlassLensNormalMapDataUrl,
   buildLiquidGlassFilterSpec,
   computeGlassThermalState,
+  computeHarmonicDispersion,
+  computeHarmonicLensScale,
   computeObjectLocalTightBox,
   computeRefractedBackgroundLights,
+  computeSnellGain,
   encodeRgbaToPngDataUrl,
   getCachedGlassLensNormalMapDataUrl,
   LIQUID_GLASS_PRESETS,
@@ -402,4 +405,31 @@ test('heated Liquid Glass emits thermal convection filter & unique glow/aura SVG
     if (refId && !definedIds.has(refId)) unresolved.push(refId);
   }
   assert.deepEqual(unresolved, []);
+});
+
+test('harmonic Snell helpers keep default refraction natural while allowing exaggerated extremes and encode meniscus height in B channel', () => {
+  assert.equal(computeSnellGain(1.0), 0);
+  assert.ok(Math.abs(computeSnellGain(1.52) - 1.0) < 1e-6);
+  const gWater = computeSnellGain(1.33);
+  const gDiamond = computeSnellGain(2.4);
+  assert.ok(gWater > 0.5 && gWater < 0.9);
+  assert.ok(gDiamond > 1.5 && gDiamond < 2.0, `expected physical Snell saturation at diamond, got ${gDiamond}`);
+
+  const mild = computeHarmonicLensScale(24, 1.52, 1.45);
+  const strong = computeHarmonicLensScale(46, 1.82, 2.6);
+  const extreme = computeHarmonicLensScale(50, 2.4, 4.0);
+  assert.ok(mild > 10 && mild < 22, `expected natural default crystal lensScale, got ${mild}`);
+  assert.ok(strong > mild * 4, `expected progressive prism boost: strong=${strong}, mild=${mild}`);
+  assert.ok(extreme > strong * 1.8, `expected exaggerated max distortion: extreme=${extreme}, strong=${strong}`);
+
+  assert.ok(computeHarmonicDispersion(0.55) < 0.35);
+  assert.equal(computeHarmonicDispersion(2.5), 2.5);
+
+  const { doc, glassLens } = makeTestDoc();
+  const localBox = computeObjectLocalTightBox(glassLens, doc);
+  const lensPng = decodePngPixels(buildGlassLensNormalMapDataUrl(glassLens, doc, localBox));
+  const midRow = 32;
+  const edgeB = lensPng.raw[midRow * lensPng.stride + 1 + 0 * 4 + 2];
+  const centerB = lensPng.raw[midRow * lensPng.stride + 1 + 32 * 4 + 2];
+  assert.ok(centerB >= 245 && edgeB < centerB, `expected meniscus height B channel to rise from rim (${edgeB}) to plateau (${centerB})`);
 });

@@ -19,6 +19,8 @@ import {
   hasActiveLiquidGlass,
 } from '../geometry/liquidGlassEngine.js';
 import { buildLiquidGlassExportSvg } from '../renderer/liquidGlassSvgComposer.js';
+import { hasActiveWaterDrop } from '../geometry/waterDropEngine.js';
+import { buildWaterDropExportSvg } from '../renderer/waterDropSvgComposer.js';
 import { computeLineHighlightRects, layoutTextBox, resolveStyledSegments } from '../typography/textRenderer.js';
 import { applyConvertedObjectsToDoc, vectorizeTextObject } from '../typography/textVectorizeEngine.js';
 
@@ -379,10 +381,17 @@ export function exportArtboardToSvg(doc, artboard, options = {}) {
 
     const paintAttrs = [fillOnlyAttrs, strokeParts].filter(Boolean).join(' ');
 
+    const useWaterDrop = !isMaskClone && hasActiveWaterDrop(obj) && !obj.waterDrop?.compareOriginal;
     const useLiquidGlass = !isMaskClone && hasActiveLiquidGlass(obj);
     let lgBackdropForObj = null;
-    if (useLiquidGlass) {
-      const blurMargin = Math.ceil(((obj.liquidGlass?.blur ?? 18) * 2) + (obj.liquidGlass?.refraction ?? 18) + 36);
+    if (useLiquidGlass || useWaterDrop) {
+      const wdSpread = useWaterDrop
+        ? Math.ceil(Math.max(48, (obj.waterDrop?.refractionIntensity ?? 0.65) * 40 + (obj.waterDrop?.chromaticAberration ?? 0.78) * 32 + 36))
+        : 0;
+      const lgSpread = useLiquidGlass
+        ? Math.ceil(((obj.liquidGlass?.blur ?? 18) * 2) + (obj.liquidGlass?.refraction ?? 18) + 36)
+        : 0;
+      const blurMargin = Math.max(wdSpread, lgSpread);
       const myAabb = computeObjectWorldAabb(obj, doc, artboard.x, artboard.y, blurMargin);
       const allPriors = [
         ...priorRootExportEntries,
@@ -397,6 +406,21 @@ export function exportArtboardToSvg(doc, artboard, options = {}) {
         rootOffsetY: artboard.y,
         canvasBgColor: options.transparent ? 'none' : (options.customBackground ?? artboard.background),
       };
+    }
+
+    if (useWaterDrop && !glassBorderOnly && (obj.kind === 'shape' || obj.kind === 'path' || obj.kind === 'image' || obj.kind === 'text')) {
+      const wdSvg = buildWaterDropExportSvg(obj, objOutId, doc, allocId, defs, {
+        commonAttrs,
+        strokeColor,
+        strokeWidth: hasStroke ? (obj.stroke?.width || 0) : 0,
+        strokeOpacity: obj.stroke?.opacity ?? 1,
+        dashArrayAttr: dash ? `stroke-dasharray="${escapeXml(dash)}"` : '',
+        lgBackdrop: lgBackdropForObj,
+      });
+      if (wdSvg) {
+        if (extraCtx.onRenderedObj) extraCtx.onRenderedObj(objOutId, obj);
+        return wdSvg;
+      }
     }
 
     if (useLiquidGlass && (obj.kind === 'shape' || obj.kind === 'path' || obj.kind === 'image' || obj.kind === 'text')) {
@@ -506,9 +530,10 @@ export function exportArtboardToSvg(doc, artboard, options = {}) {
             });
             if (childOutId && !isMaskClone && markup && !glassBorderOnly) {
               const childIsGlass = hasActiveLiquidGlass(child);
+              const childIsWd = !childIsGlass && hasActiveWaterDrop(child) && !child.waterDrop?.compareOriginal;
               siblingPriors.push({
                 nodeId: childOutId,
-                flatNodeId: childIsGlass ? `lgflat_${childOutId}` : undefined,
+                flatNodeId: childIsGlass ? `lgflat_${childOutId}` : (childIsWd ? `wdflat_${childOutId}` : undefined),
                 extraTransform: groupWorldTransformStr,
                 aabb: computeObjectWorldAabb(child, doc, artboard.x, artboard.y, 24),
               });
@@ -606,6 +631,20 @@ export function exportArtboardToSvg(doc, artboard, options = {}) {
       const children = renderChildrenList(obj.childIds);
       if (glassBorderOnly && !useLiquidGlass && !children) return '';
       if (onlySelected && !isSelectedHere && !children && !useLiquidGlass) return '';
+      if (useWaterDrop && !glassBorderOnly) {
+        const wdSvg = buildWaterDropExportSvg(obj, objOutId, doc, allocId, defs, {
+          commonAttrs,
+          strokeColor,
+          strokeWidth: hasStroke ? (obj.stroke?.width || 0) : 0,
+          strokeOpacity: obj.stroke?.opacity ?? 1,
+          dashArrayAttr: dash ? `stroke-dasharray="${escapeXml(dash)}"` : '',
+          lgBackdrop: lgBackdropForObj,
+        });
+        if (wdSvg) {
+          if (extraCtx.onRenderedObj) extraCtx.onRenderedObj(objOutId, obj);
+          return wdSvg;
+        }
+      }
       if (useLiquidGlass) {
         const lgSvg = buildLiquidGlassExportSvg(obj, objOutId, doc, allocId, defs, {
           precision,
@@ -665,9 +704,10 @@ export function exportArtboardToSvg(doc, artboard, options = {}) {
         });
         if (renderedId && markup && o.kind !== 'light' && !glassBorderOnly) {
           const isGlass = hasActiveLiquidGlass(o);
+          const isWd = !isGlass && hasActiveWaterDrop(o) && !o.waterDrop?.compareOriginal;
           priorRootExportEntries.push({
             nodeId: renderedId,
-            flatNodeId: isGlass ? `lgflat_${renderedId}` : undefined,
+            flatNodeId: isGlass ? `lgflat_${renderedId}` : (isWd ? `wdflat_${renderedId}` : undefined),
             layerOpacity,
             layerBlendMode,
             aabb: computeObjectWorldAabb(o, doc, artboard.x, artboard.y, 24),

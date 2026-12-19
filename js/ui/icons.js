@@ -142,6 +142,7 @@ const ICON_PATHS = {
   liquidGlass: '<rect x="3" y="4" width="18" height="16" rx="5"/><path d="M7.5 9.5L11 7"/><path d="M8 14.5L15.5 8.5"/><circle cx="16.5" cy="14.5" r="1.5"/>',
   glassHeat: '<path d="M8.5 14.5A2.5 2.5 0 0 0 11 12c0-1.38-.5-2-1-3-1.072-2.143-.224-4.054 2-6 .5 2.5 2 4.9 4 6.5 2 1.6 3 3.5 3 5.5a7 7 0 1 1-14 0c0-1.153.433-2.294 1-3a2.5 2.5 0 0 0 2.5 2.5z"/>',
   snowCool: '<line x1="12" y1="2" x2="12" y2="22"/><line x1="2" y1="12" x2="22" y2="12"/><path d="m17 7-5 5-5-5"/><path d="m17 17-5-5-5 5"/>',
+  waterDrop: '<path d="M12 2.69l5.66 5.66a8 8 0 1 1-11.31 0z"/><path d="M9.5 14.5a3 3 0 0 0 3 2.5" opacity="0.85"/>',
 };
 
 export function icon(name, size = 16, className = '') {

@@ -31,6 +31,7 @@ import {
 } from '../geometry/objectCutterEngine.js';
 import { clamp, getMultiSelectionBBox, getObjectBBox } from '../geometry/math.js';
 import {
+  applyAffineToPoint,
   canObjectUseLiquidGlass,
   computeCumulativeWorldMatrix,
   computeGlassThermalState,
@@ -41,6 +42,13 @@ import {
   invertAffineMatrix,
   normalizeLiquidGlassConfig,
 } from '../geometry/liquidGlassEngine.js';
+import {
+  applyWaterDropHandleDrag,
+  canObjectUseWaterDrop,
+  computeWaterDropHandles,
+  createWaterDropFromPreset,
+  hasActiveWaterDrop,
+} from '../geometry/waterDropEngine.js';
 import { analyzeLassoSelection, LASSO_DEFAULT_CONFIG, lassoClickSelect } from '../tools/lassoEngine.js';
 import {
   addVertexAtEndpoints,
@@ -164,6 +172,7 @@ export function createSvgCanvas(callbacks) {
     lightToolConfig: { ...DEFAULT_LIGHT_TOOL_CONFIG },
     glassHeatConfig: { ...DEFAULT_GLASS_HEAT_TOOL_CONFIG },
     liquidGlassRenderer: 'auto',
+    waterDropShowHandles: true,
   };
 
   const PASSTHROUGH_TOOLS = new Set([
@@ -1506,6 +1515,17 @@ export function createSvgCanvas(callbacks) {
     return false;
   }
 
+  function hasWaterDropInSubtree(obj, doc) {
+    if (!obj) return false;
+    if (hasActiveWaterDrop(obj) && !obj.waterDrop?.compareOriginal) return true;
+    if (obj.kind === 'group' && Array.isArray(obj.childIds) && doc?.objects) {
+      for (let i = 0; i < obj.childIds.length; i++) {
+        if (hasWaterDropInSubtree(doc.objects[obj.childIds[i]], doc)) return true;
+      }
+    }
+    return false;
+  }
+
   function buildLightingStageContextForObj(targetObj, doc, lightingMetaMap = null) {
     const metaMap = lightingMetaMap || getLightingDomMetaMap(lightingG);
     const stages = [];
@@ -1557,7 +1577,9 @@ export function createSvgCanvas(callbacks) {
 
   function buildLgBackdropForRoot(targetRootId, doc) {
     const targetObj = doc?.objects?.[targetRootId];
-    if (!targetObj || !hasLiquidGlassInSubtree(targetObj, doc)) return null;
+    const targetUsesLg = hasLiquidGlassInSubtree(targetObj, doc);
+    const targetUsesWd = hasWaterDropInSubtree(targetObj, doc);
+    if (!targetObj || (!targetUsesLg && !targetUsesWd)) return null;
     const layerMap = getLayerMap(doc);
     const priorEntries = [];
     let found = false;
@@ -1575,9 +1597,14 @@ export function createSvgCanvas(callbacks) {
         const o = doc.objects[oid];
         if (!o || o.parentId !== null || !o.visible || o.kind === 'light') continue;
         if (!targetObj.artboardId || !o.artboardId || o.artboardId === targetObj.artboardId) {
+          const priorUsesLg = hasLiquidGlassInSubtree(o, doc);
+          const priorUsesWd = !priorUsesLg && hasWaterDropInSubtree(o, doc);
+          const flatNodeId = priorUsesLg
+            ? `sc_lgflat_${o.id}`
+            : (priorUsesWd && hasActiveWaterDrop(o) && !o.waterDrop?.compareOriginal ? `sc_wdflat_${o.id}` : undefined);
           priorEntries.push({
             nodeId: `sc_obj_${o.id}`,
-            flatNodeId: hasLiquidGlassInSubtree(o, doc) ? `sc_lgflat_${o.id}` : undefined,
+            flatNodeId,
             layerOpacity,
             layerBlendMode,
           });
@@ -1693,7 +1720,8 @@ export function createSvgCanvas(callbacks) {
 
     const useGpuLg = lgRendererManager.isGpuOrCanvasActive();
     const usesLg = hasLiquidGlassInSubtree(rootObj, docProxy);
-    const lgBackdrop = usesLg && !useGpuLg ? buildLgBackdropForRoot(rootId, docProxy) : null;
+    const usesWd = hasWaterDropInSubtree(rootObj, docProxy);
+    const lgBackdrop = (usesWd || (usesLg && !useGpuLg)) ? buildLgBackdropForRoot(rootId, docProxy) : null;
     const newNode = buildSvgObjectNode(
       rootObj,
       docProxy,
@@ -2481,6 +2509,21 @@ export function createSvgCanvas(callbacks) {
       }
       callbacks.onSelectIds?.([pickedId]);
       callbacks.onOpenConvert3dForId?.(pickedId);
+      return;
+    }
+
+    if (state.activeTool === 'waterDrop') {
+      e.stopPropagation();
+      const pickedId = resolveSelectableId(rawId);
+      const targetObj = doc.objects[pickedId];
+      if (!targetObj || !isObjectCanvasSelectable(doc, pickedId)) {
+        callbacks.onNotify?.('Objeto bloqueado ou protegido.', 'warning');
+        return;
+      }
+      callbacks.onSelectIds?.([pickedId]);
+      if (canObjectUseWaterDrop(targetObj) && !targetObj.waterDrop?.enabled) {
+        callbacks.onApplyWaterDropAtObj?.(pickedId, createWaterDropFromPreset(targetObj.waterDrop?.presetId || 'crystal'));
+      }
       return;
     }
 
@@ -4251,6 +4294,23 @@ export function createSvgCanvas(callbacks) {
       return;
     }
 
+    if (drag.kind === 'waterDropHandle') {
+      const baseObj = baseDoc.objects[drag.objId];
+      if (!baseObj) return;
+      const localPt = applyAffineToPoint(drag.invWorldMat, world);
+      const nextWd = applyWaterDropHandleDrag(drag.baseCfg, drag.handleId, localPt, drag.localBox);
+      const nextObj = {
+        ...cloneDeep(baseObj),
+        waterDrop: nextWd,
+      };
+      drag.currentCfg = nextWd;
+      liveObjects.set(drag.objId, nextObj);
+      replaceLiveObjectNode(drag.objId, baseDoc, false);
+      callbacks.onWaterDropLiveChange?.(drag.objId, nextWd);
+      renderSelectionOverlay();
+      return;
+    }
+
     if (drag.kind === 'textSelect') {
       const localPt = worldToLocal(drag.textObj, world);
       const hit = hitTestTextPosition(drag.textObj.text, drag.textObj.transform.width, drag.textObj.transform.height, localPt.x, localPt.y);
@@ -4946,6 +5006,21 @@ export function createSvgCanvas(callbacks) {
       } else {
         liveObjects.clear();
       }
+    } else if (finishedDrag.kind === 'waterDropHandle') {
+      if (liveObjects.size > 0) {
+        const labelMap = {
+          height: 'Water Drop: Ajustar altura',
+          width: 'Water Drop: Ajustar largura',
+          curvature: 'Water Drop: Ajustar curvatura',
+          specular: 'Water Drop: Posicionar reflexo',
+          light: 'Water Drop: Direção da luz',
+          shadow: 'Water Drop: Expansão da sombra',
+        };
+        const next = commitLiveToDoc(doc);
+        callbacks.onCommitDoc(next, labelMap[finishedDrag.handleId] || 'Water Drop: Ajustar alça');
+      } else {
+        liveObjects.clear();
+      }
     }
 
     if (wasDeferredLightDrag) {
@@ -5104,7 +5179,7 @@ export function createSvgCanvas(callbacks) {
         : 'zoom-in'
       : state.activeTool === 'eyedropper'
       ? EYEDROPPER_CURSOR_URI
-      : state.activeTool === 'select'
+      : state.activeTool === 'select' || state.activeTool === 'waterDrop'
       ? 'default'
       : 'crosshair';
   }
@@ -5514,7 +5589,9 @@ export function createSvgCanvas(callbacks) {
         const childRefs = obj.kind === 'group' ? collectGroupDescendantRefs(obj, doc) : null;
         const sceneNodeId = obj.kind !== 'light' ? `sc_obj_${obj.id}` : null;
         const usesLg = hasLiquidGlassInSubtree(obj, doc);
-        const relevantPriors = usesLg
+        const usesWd = hasWaterDropInSubtree(obj, doc);
+        const needsBackdrop = usesLg || usesWd;
+        const relevantPriors = needsBackdrop
           ? priorRootEntries.filter((e) => !obj.artboardId || !e.artboardId || e.artboardId === obj.artboardId)
           : null;
         const lgStageCtx = usesLg ? buildLightingStageContextForObj(obj, doc, lightingMetaMap) : null;
@@ -5525,10 +5602,11 @@ export function createSvgCanvas(callbacks) {
                 : artboardsList.map((a) => lightsSigByArt.get(a.id) || '').join('||')
             ) + `|gz:${lgStageCtx.glassZ}|amb:${lgStageCtx.lightingStages.map((s) => `${s.ambientMaskId}:${s.ambientOpacity}`).join(',')}`
           : '';
-        const lgPriorCheckOk = !usesLg
-          ? (!cached?.usesLg)
+        const lgPriorCheckOk = !needsBackdrop
+          ? (!cached?.usesLg && !cached?.usesWd)
           : Boolean(
-              cached?.usesLg &&
+              Boolean(cached?.usesLg) === usesLg &&
+              Boolean(cached?.usesWd) === usesWd &&
               cached.lgArtSig === artboardsSig &&
               cached.lgLightSig === lgLightSig &&
               Array.isArray(cached.lgPriorSnapshot) &&
@@ -5567,7 +5645,7 @@ export function createSvgCanvas(callbacks) {
         if (canFastHit) {
           node = cached.node;
         } else {
-          const lgBackdrop = usesLg && !useGpuLg
+          const lgBackdrop = (usesWd || (usesLg && !useGpuLg))
             ? {
                 artboards: artboardsList,
                 priorEntries: relevantPriors.map((e) => ({
@@ -5576,16 +5654,16 @@ export function createSvgCanvas(callbacks) {
                   layerOpacity: e.layerOpacity,
                   layerBlendMode: e.layerBlendMode,
                 })),
-                lightingStages: lgStageCtx.lightingStages,
-                glassZ: lgStageCtx.glassZ,
+                lightingStages: lgStageCtx ? lgStageCtx.lightingStages : [],
+                glassZ: lgStageCtx ? lgStageCtx.glassZ : Infinity,
                 rootOffsetX: 0,
                 rootOffsetY: 0,
                 canvasBgColor: '#0C0E14',
               }
             : null;
           const sig = computeObjectSignature(obj, doc, lowComplexity, objDimmed, childRefs);
-          const sigWithLg = usesLg
-            ? `${sig}|lgr:${lgRenderMode}|lg:${artboardsSig}|lt:${lgLightSig}|${relevantPriors.map((e) => `${e.nodeId}:${e.layerOpacity}:${e.layerBlendMode}:${e.sigHash}`).join(',')}`
+          const sigWithLg = needsBackdrop
+            ? `${sig}|lgr:${usesLg ? lgRenderMode : 'svg'}|wd:${usesWd ? 1 : 0}|lg:${artboardsSig}|lt:${lgLightSig}|${relevantPriors.map((e) => `${e.nodeId}:${e.layerOpacity}:${e.layerBlendMode}:${e.sigHash}`).join(',')}`
             : sig;
 
           if (cached && cached.sig === sigWithLg) {
@@ -5598,6 +5676,7 @@ export function createSvgCanvas(callbacks) {
             cached.textPathRef = textPathRef;
             cached.childRefs = childRefs;
             cached.usesLg = usesLg;
+            cached.usesWd = usesWd;
             cached.lgArtSig = artboardsSig;
             cached.lgLightSig = lgLightSig;
             cached.lgPriorSnapshot = relevantPriors;
@@ -5622,6 +5701,7 @@ export function createSvgCanvas(callbacks) {
               cached.objRef.opacity === obj.opacity &&
               cached.objRef.blendMode === obj.blendMode &&
               cached.objRef.liquidGlass === obj.liquidGlass &&
+              cached.objRef.waterDrop === obj.waterDrop &&
               cached.objRef.fill === obj.fill &&
               cached.objRef.stroke === obj.stroke &&
               cached.objRef.effects === obj.effects &&
@@ -5683,6 +5763,7 @@ export function createSvgCanvas(callbacks) {
                   textPathRef,
                   childRefs,
                   usesLg,
+                  usesWd,
                   lgArtSig: artboardsSig,
                   lgLightSig,
                   lgPriorSnapshot: relevantPriors,
@@ -5729,6 +5810,7 @@ export function createSvgCanvas(callbacks) {
                 textPathRef,
                 childRefs,
                 usesLg,
+                usesWd,
                 lgArtSig: artboardsSig,
                 lgLightSig,
                 lgPriorSnapshot: relevantPriors,
@@ -5738,11 +5820,12 @@ export function createSvgCanvas(callbacks) {
         }
         if (node) lg.appendChild(node);
         if (sceneNodeId && obj.kind !== 'light') {
+          const directWdFlat = !usesLg && hasActiveWaterDrop(obj) && !obj.waterDrop?.compareOriginal;
           priorRootEntries.push({
             objRef: obj,
             childRefs,
             nodeId: sceneNodeId,
-            flatNodeId: usesLg ? `sc_lgflat_${obj.id}` : undefined,
+            flatNodeId: usesLg ? `sc_lgflat_${obj.id}` : (directWdFlat ? `sc_wdflat_${obj.id}` : undefined),
             artboardId: obj.artboardId || null,
             layerOpacity,
             layerBlendMode,
@@ -6578,6 +6661,142 @@ export function createSvgCanvas(callbacks) {
       });
     };
 
+    const renderWaterDropHandlesForSelected = (effectiveDoc) => {
+      if (state.activeTool !== 'waterDrop' && state.waterDropShowHandles === false) return;
+      if (state.selectedIds.length !== 1) return;
+      const obj = effectiveDoc.objects[state.selectedIds[0]];
+      if (!obj || !hasActiveWaterDrop(obj) || obj.waterDrop?.compareOriginal) return;
+
+      const worldMat = computeCumulativeWorldMatrix(obj, effectiveDoc, 0, 0);
+      const invWorldMat = invertAffineMatrix(worldMat);
+      if (!invWorldMat) return;
+      const localBox = computeObjectLocalTightBox(obj, effectiveDoc);
+      if (!localBox) return;
+
+      const handles = computeWaterDropHandles(obj, effectiveDoc, localBox);
+      if (!handles || handles.length === 0) return;
+
+      const isTouch = state.isTouchLayout;
+      const rVis = (isTouch ? 7.5 : 5.5) / zoom;
+      const rHit = (isTouch ? 20 : 12) / zoom;
+      const wdGroup = svgEl('g', { 'data-wd-overlay': obj.id });
+
+      // Guide lines first (orbit for light, projection vector for shadow)
+      handles.forEach((h) => {
+        if (typeof h.anchorX === 'number' && typeof h.anchorY === 'number') {
+          const a = applyAffineToPoint(worldMat, { x: h.anchorX, y: h.anchorY });
+          const p = applyAffineToPoint(worldMat, { x: h.x, y: h.y });
+          wdGroup.appendChild(
+            svgEl('line', {
+              x1: a.x,
+              y1: a.y,
+              x2: p.x,
+              y2: p.y,
+              stroke: h.color,
+              'stroke-width': 1.25 / zoom,
+              'stroke-dasharray': `${4 / zoom} ${3 / zoom}`,
+              opacity: h.id === 'light' ? 0.8 : 0.65,
+              'pointer-events': 'none',
+            })
+          );
+        }
+      });
+
+      // Interactive handle nodes
+      handles.forEach((h) => {
+        const p = applyAffineToPoint(worldMat, { x: h.x, y: h.y });
+        const isActiveDrag = drag.kind === 'waterDropHandle' && drag.objId === obj.id && drag.handleId === h.id;
+        const hg = svgEl('g', {
+          'data-wd-handle': h.id,
+          style: { cursor: h.id === 'width' ? 'ew-resize' : h.id === 'height' ? 'ns-resize' : 'grab' },
+        });
+        hg.appendChild(
+          svgEl('circle', {
+            cx: p.x,
+            cy: p.y,
+            r: rHit,
+            fill: 'rgba(0,0,0,0.001)',
+          })
+        );
+        hg.appendChild(
+          svgEl('circle', {
+            cx: p.x,
+            cy: p.y,
+            r: isActiveDrag ? rVis * 1.35 : rVis,
+            fill: h.id === 'specular' ? '#FFFFFF' : h.color,
+            stroke: '#0F172A',
+            'stroke-width': 1.8 / zoom,
+          })
+        );
+        if (h.id === 'light') {
+          hg.appendChild(
+            svgEl('circle', {
+              cx: p.x,
+              cy: p.y,
+              r: rVis * 1.75,
+              fill: 'none',
+              stroke: '#FDE047',
+              'stroke-width': 1.1 / zoom,
+              opacity: isActiveDrag ? 0.95 : 0.55,
+              'pointer-events': 'none',
+            })
+          );
+        }
+        if (state.activeTool === 'waterDrop' || isActiveDrag) {
+          const pillTxt = h.label;
+          const tw = (pillTxt.length * 5.8 + 10) / zoom;
+          const th = 16 / zoom;
+          const lx = p.x - tw * 0.5;
+          const ly = p.y - rVis - th - 5 / zoom;
+          hg.appendChild(
+            svgEl('rect', {
+              x: lx,
+              y: ly,
+              width: tw,
+              height: th,
+              rx: 4 / zoom,
+              fill: 'rgba(13, 16, 24, 0.88)',
+              stroke: h.color,
+              'stroke-width': 0.9 / zoom,
+              'pointer-events': 'none',
+            })
+          );
+          const lbl = svgEl('text', {
+            x: p.x,
+            y: ly + th * 0.72,
+            'text-anchor': 'middle',
+            fill: '#F8FAFC',
+            'font-family': 'Inter, system-ui, sans-serif',
+            'font-size': 9.5 / zoom,
+            'font-weight': '600',
+            'pointer-events': 'none',
+          });
+          lbl.textContent = pillTxt;
+          hg.appendChild(lbl);
+        }
+        hg.addEventListener('pointerdown', (e) => {
+          e.stopPropagation();
+          e.preventDefault();
+          capturePointer(e);
+          drag = {
+            kind: 'waterDropHandle',
+            objId: obj.id,
+            handleId: h.id,
+            baseDoc: state.doc,
+            baseCfg: cloneDeep(obj.waterDrop),
+            currentCfg: cloneDeep(obj.waterDrop),
+            localBox,
+            invWorldMat,
+            moved: false,
+          };
+          renderSelectionOverlay();
+        });
+        wdGroup.appendChild(hg);
+      });
+
+      overlayG.appendChild(wdGroup);
+    };
+
     if (state.activeTool === 'select') {
       const effectiveDoc = buildLiveDocProxy(doc);
       const selectedLights = state.selectedIds.filter((id) => effectiveDoc.objects[id]?.kind === 'light');
@@ -6588,6 +6807,16 @@ export function createSvgCanvas(callbacks) {
       if (selectedLights.length > 0) {
         renderLightGizmos(effectiveDoc, selectedLights, { showInactive: false });
       }
+      renderWaterDropHandlesForSelected(effectiveDoc);
+      return;
+    }
+
+    if (state.activeTool === 'waterDrop') {
+      const effectiveDoc = buildLiveDocProxy(doc);
+      if (state.selectedIds.length > 0) {
+        renderTransformHandlesForIds(state.selectedIds, { isCutterDrag: false, accentColor: '#38BDF8' });
+      }
+      renderWaterDropHandlesForSelected(effectiveDoc);
       return;
     }
 
@@ -8270,7 +8499,8 @@ export function createSvgCanvas(callbacks) {
       state.removalMode === prevState.removalMode &&
       state.endpointTarget === prevState.endpointTarget &&
       state.preserveTangent === prevState.preserveTangent &&
-      state.liquidGlassRenderer === prevState.liquidGlassRenderer;
+      state.liquidGlassRenderer === prevState.liquidGlassRenderer &&
+      state.waterDropShowHandles === prevState.waterDropShowHandles;
 
     if (isPanOnly) {
       drawGlassLayerNow(false);

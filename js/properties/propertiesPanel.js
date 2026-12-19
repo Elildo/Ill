@@ -67,6 +67,8 @@ import { LIQUID_GLASS_RENDERER_OPTIONS } from '../renderer/liquidGlassRendererMa
 import { icon } from '../ui/icons.js';
 import { bindPanelScrollMemory, preserveScrollDuring, restoreElementScroll } from '../ui/scrollMemory.js';
 import { createNodeEditorSectionController } from './nodeEditorPanels.js';
+import { buildWaterDropPanel } from './waterDropPanel.js';
+import { canObjectUseWaterDrop } from '../geometry/waterDropEngine.js';
 
 export function createPropertiesPanel(callbacks) {
   let state = {
@@ -100,6 +102,8 @@ export function createPropertiesPanel(callbacks) {
     hexIncludeHash: true,
     liquidGlassRenderer: 'auto',
     liquidGlassActiveBackend: 'webgl2',
+    waterDropShowHandles: true,
+    hasCopiedWaterDrop: false,
     isMobile: false,
   };
 
@@ -373,10 +377,30 @@ export function createPropertiesPanel(callbacks) {
 
   function getBodyScrollKey() {
     if (!state.doc || state.selectedIds.length === 0) {
-      const toolKey = state.activeTool === 'pen' || state.activeTool === 'light2d' || state.activeTool === 'knife' ? state.activeTool : 'base';
+      const toolKey = state.activeTool === 'pen' || state.activeTool === 'light2d' || state.activeTool === 'knife' || state.activeTool === 'waterDrop' ? state.activeTool : 'base';
       return `props:doc:${toolKey}`;
     }
     return `props:sel:${cat}`;
+  }
+
+  function renderWaterDropSection(primaryObj = null) {
+    return buildWaterDropPanel({
+      obj: primaryObj,
+      selectedIds: state.selectedIds,
+      doc: state.doc,
+      hasCopiedWaterDrop: Boolean(state.hasCopiedWaterDrop),
+      showHandles: state.waterDropShowHandles !== false,
+      onApplyWaterDrop: (cfg) => callbacks.onApplyWaterDrop?.(cfg),
+      onUpdateWaterDrop: (patch, commit = true, label = 'Water Drop') =>
+        callbacks.onUpdateWaterDrop?.(patch, commit, label),
+      onRemoveWaterDrop: () => callbacks.onRemoveWaterDrop?.(),
+      onResetWaterDrop: () => callbacks.onResetWaterDrop?.(),
+      onCopyWaterDrop: () => callbacks.onCopyWaterDrop?.(),
+      onPasteWaterDrop: () => callbacks.onPasteWaterDrop?.(),
+      onDuplicateWaterDrop: () => callbacks.onDuplicateWaterDrop?.(),
+      onToggleHandles: (next) => callbacks.onToggleWaterDropHandles?.(next),
+      onNotify: callbacks.onNotify,
+    });
   }
 
   root.append(catBar, body);
@@ -667,6 +691,9 @@ export function createPropertiesPanel(callbacks) {
 
     if (state.activeTool === 'knife') {
       body.appendChild(renderKnifeSection());
+    }
+    if (state.activeTool === 'waterDrop') {
+      body.appendChild(renderWaterDropSection(null));
     }
 
     const doc = state.doc;
@@ -1729,6 +1756,9 @@ export function createPropertiesPanel(callbacks) {
 
     if (state.activeTool === 'knife') {
       body.appendChild(renderKnifeSection());
+    }
+    if (state.activeTool === 'waterDrop') {
+      body.appendChild(renderWaterDropSection(primary));
     }
 
     // COR (Advanced Color Picker, Palettes, History & Extraction)
@@ -4185,6 +4215,10 @@ export function createPropertiesPanel(callbacks) {
         }
 
         sec.appendChild(lgCard);
+      }
+
+      if (state.activeTool !== 'waterDrop' && (canObjectUseWaterDrop(primary) || state.selectedIds.some((id) => canObjectUseWaterDrop(state.doc?.objects?.[id])))) {
+        sec.appendChild(renderWaterDropSection(primary));
       }
 
       sec.appendChild(el('div', { className: 'panel-title' }, 'Preenchimento'));
