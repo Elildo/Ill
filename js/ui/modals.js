@@ -16,6 +16,8 @@ import { loadColorStore, saveColorStore } from '../color/colorEngine.js';
 import { studioDB } from '../storage/indexedDB.js';
 import { DEFAULT_PREFERENCES } from '../storage/localStorage.js';
 import { LIQUID_GLASS_RENDERER_OPTIONS } from '../renderer/liquidGlassRendererManager.js';
+import { PERFORMANCE_LEVELS, normalizePerformanceLevel } from '../core/performanceManager.js';
+import { THEME_OPTIONS, normalizeThemeId } from './themeManager.js';
 import { icon } from './icons.js';
 import {
   bindPanelScrollMemory,
@@ -2018,16 +2020,21 @@ export function openPreferencesModal({ getPrefs, onUpdatePrefs, onClearColorHist
       'select',
       {
         className: 'studio-input',
-        onChange: (e) => { onUpdatePrefs({ ...prefs, theme: e.target.value }); render(); },
+        onChange: (e) => { onUpdatePrefs({ ...prefs, theme: normalizeThemeId(e.target.value) }); render(); },
       },
-      [
-        el('option', { value: 'dark' }, 'Escuro Grafite'),
-        el('option', { value: 'light' }, 'Claro'),
-        el('option', { value: 'liquid-glass' }, 'Liquid Glass (iPhone 16)'),
-        el('option', { value: 'liquid-glass-heavy' }, 'Liquid Glass Ultra (Pesado)'),
-      ]
+      THEME_OPTIONS.map((t) => el('option', { value: t.id }, t.label))
     );
-    themeSel.value = ['dark', 'light', 'liquid-glass', 'liquid-glass-heavy'].includes(prefs.theme) ? prefs.theme : 'dark';
+    themeSel.value = normalizeThemeId(prefs.theme);
+
+    const perfLevelSel = el(
+      'select',
+      {
+        className: 'studio-input',
+        onChange: (e) => { onUpdatePrefs({ ...prefs, performanceLevel: normalizePerformanceLevel(e.target.value) }); render(); },
+      },
+      PERFORMANCE_LEVELS.map((p) => el('option', { value: p.id, title: p.desc }, p.label))
+    );
+    perfLevelSel.value = normalizePerformanceLevel(prefs.performanceLevel);
 
     const densitySel = el(
       'select',
@@ -2088,9 +2095,23 @@ export function openPreferencesModal({ getPrefs, onUpdatePrefs, onClearColorHist
         el('label', { className: 'field-label' }, ['Painel inicial', panelSel]),
         el('label', { className: 'field-label' }, ['Posição de Camadas (Desktop)', dockPosSel]),
       ]),
-      el('label', { className: 'field-label' }, [
-        'Renderizador Liquid Glass (múltiplos objetos)',
-        lgRendererSel,
+      el('div', { className: 'grid-2' }, [
+        el('label', { className: 'field-label' }, [
+          'Nível de Desempenho',
+          perfLevelSel,
+        ]),
+        el('label', { className: 'field-label' }, [
+          'Renderizador Liquid Glass',
+          lgRendererSel,
+        ]),
+      ]),
+      el('label', { className: 'checkbox-row', style: { justifyContent: 'space-between' } }, [
+        'Qualidade adaptativa automática (FPS / interação)',
+        el('input', {
+          type: 'checkbox',
+          checked: prefs.adaptiveQuality !== false,
+          onChange: (e) => { onUpdatePrefs({ ...prefs, adaptiveQuality: e.target.checked }); render(); },
+        }),
       ]),
       el('label', { className: 'checkbox-row', style: { justifyContent: 'space-between' } }, [
         'Exibir barra de ferramentas',

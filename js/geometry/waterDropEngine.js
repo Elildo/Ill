@@ -28,7 +28,14 @@ export const DEFAULT_WATER_DROP_CONFIG = {
   edgeSoftness: 0.22,     // 0.0 .. 1.0
 
   // 2. Propriedades ópticas
-  ior: 1.333,             // 1.0 .. 2.4 (água pura ≈ 1.333)
+  ior: 1.333,             // 0.0 .. 8.0 (água pura ≈ 1.333)
+  iorIncident: 1.0,       // 0.0 .. 8.0 (meio incidente n₁, ar ≈ 1.0)
+  snellThetaDeg: 44,      // 0 .. 89° (ângulo de incidência de referência)
+  snellMode: 'snell',     // 'snell' | 'paraxial' | 'hyperbolic'
+  snellGainScale: 1.0,    // 0.0 .. 4.0× (multiplicador de desvio k)
+  cauchyB: 0.0,           // 0.0 .. 0.25 µm² (dispersão de Cauchy B/λ²)
+  fresnelPower: 5.0,      // 0.5 .. 12.0 (expoente de Fresnel-Schlick)
+  tirStrength: 1.0,       // 0.0 .. 1.0 (reflexão interna total)
   refractionIntensity: 1.15, // 0.0 .. 2.5
   internalDistortion: 0.92,  // 0.0 .. 2.5
   transparency: 0.86,     // 0.0 .. 1.0
@@ -401,7 +408,13 @@ export const WATER_DROP_CATEGORIES = [
     id: 'optics',
     title: 'Propriedades ópticas',
     controls: [
-      { key: 'ior', label: 'Índice de refração simulado', min: 100, max: 240, step: 1, scale: 100, unit: 'n', decimals: 2 },
+      { key: 'ior', label: 'Meio refrativo (n₂)', min: 0, max: 800, step: 2, scale: 100, unit: 'n', decimals: 2 },
+      { key: 'iorIncident', label: 'Meio incidente (n₁)', min: 0, max: 800, step: 2, scale: 100, unit: 'n', decimals: 2 },
+      { key: 'snellThetaDeg', label: 'Ângulo de incidência (θ₁)', min: 0, max: 89, step: 1, scale: 1, unit: '°' },
+      { key: 'snellGainScale', label: 'Multiplicador de desvio (k)', min: 0, max: 400, step: 5, scale: 100, unit: '×', decimals: 2 },
+      { key: 'cauchyB', label: 'Dispersão de Cauchy (B)', min: 0, max: 250, step: 2, scale: 1000, unit: 'µm²', decimals: 3 },
+      { key: 'fresnelPower', label: 'Expoente Fresnel (p)', min: 5, max: 120, step: 5, scale: 10, unit: '', decimals: 1 },
+      { key: 'tirStrength', label: 'Reflexão Interna Total (TIR)', min: 0, max: 100, step: 2, scale: 100, unit: '%' },
       { key: 'refractionIntensity', label: 'Intensidade da refração', min: 0, max: 250, step: 5, scale: 100, unit: '%' },
       { key: 'internalDistortion', label: 'Distorção do conteúdo interno', min: 0, max: 250, step: 5, scale: 100, unit: '%' },
       { key: 'transparency', label: 'Transparência da água', min: 0, max: 100, step: 1, scale: 100, unit: '%' },
@@ -530,7 +543,14 @@ export function normalizeWaterDropConfig(raw) {
     asymmetry: num(src.asymmetry, base.asymmetry, -1.0, 1.0),
     edgeSoftness: num(src.edgeSoftness, base.edgeSoftness, 0, 1.0),
 
-    ior: num(src.ior, base.ior, 1.0, 2.4),
+    ior: num(src.ior, base.ior, 0.0, 8.0),
+    iorIncident: num(src.iorIncident, base.iorIncident ?? 1.0, 0.0, 8.0),
+    snellThetaDeg: num(src.snellThetaDeg, base.snellThetaDeg ?? 44, 0, 89),
+    snellMode: ['snell', 'paraxial', 'hyperbolic'].includes(src.snellMode) ? src.snellMode : (base.snellMode || 'snell'),
+    snellGainScale: num(src.snellGainScale, base.snellGainScale ?? 1.0, 0.0, 4.0),
+    cauchyB: num(src.cauchyB, base.cauchyB ?? 0.0, 0.0, 0.25),
+    fresnelPower: num(src.fresnelPower, base.fresnelPower ?? 5.0, 0.5, 12.0),
+    tirStrength: num(src.tirStrength, base.tirStrength ?? 1.0, 0.0, 1.0),
     refractionIntensity: num(src.refractionIntensity, base.refractionIntensity, 0, 2.5),
     internalDistortion: num(src.internalDistortion, base.internalDistortion, 0, 2.5),
     transparency: num(src.transparency, base.transparency, 0, 1.0),
@@ -644,11 +664,18 @@ export function solveWaterDropOptics(cfgInput, localBox) {
   const sx = Math.cos(shRad);
   const sy = Math.sin(shRad);
 
-  const snellGain = computeSnellGain(c.ior);
-  const dispEase = computeHarmonicDispersion(c.dispersion);
-  const f0 = Math.pow((c.ior - 1) / (c.ior + 1), 2);
-  const fresnelBoost = clamp(0.72 + f0 * 3.8 + c.curvature * 0.14, 0.55, 1.55);
-  const effectiveRefract = c.refractionIntensity * snellGain * (0.65 + 0.35 * c.curvature) * (0.72 + 0.28 * c.depth);
+  const wdEqOpts = {
+    mode: c.snellMode || 'snell',
+    gainScale: c.snellGainScale ?? 1.0,
+    snellThetaDeg: c.snellThetaDeg ?? 44,
+    fresnelPower: c.fresnelPower ?? 5.0,
+    tirStrength: c.tirStrength ?? 1.0,
+  };
+  const snellGain = computeSnellGain(c.ior, c.iorIncident ?? 1.0, wdEqOpts);
+  const dispEase = computeHarmonicDispersion(c.dispersion) + (c.cauchyB || 0) * 4.0;
+  const f0 = Math.pow((Math.max(0.01, c.iorIncident ?? 1.0) - Math.max(0.01, c.ior)) / Math.max(0.02, (c.iorIncident ?? 1.0) + c.ior), 2);
+  const fresnelBoost = clamp(0.72 + f0 * 3.8 + c.curvature * 0.14, 0.55, 1.85);
+  const effectiveRefract = c.refractionIntensity * Math.abs(snellGain) * (0.65 + 0.35 * c.curvature) * (0.72 + 0.28 * c.depth);
 
   // Shadow ellipse & progressive gradient opacity
   const shDist = c.shadowDistance * elevFactor * (0.75 + 0.35 * c.volume);
@@ -911,10 +938,11 @@ function cacheSet(key, val) {
  */
 export function buildWaterDropLensMapDataUrl(cfgInput, localBox) {
   const c = normalizeWaterDropConfig(cfgInput);
-  if (c.refractionIntensity <= 0.02 || c.internalDistortion <= 0.02 || c.ior <= 1.005) return null;
+  const n1 = c.iorIncident ?? 1.0;
+  if (c.refractionIntensity <= 0.02 || c.internalDistortion <= 0.02 || Math.abs(c.ior - n1) <= 0.005) return null;
   const gw = 48;
   const gh = 48;
-  const key = `${gw}x${gh}:v${Math.round(c.volume * 20)}:cv${Math.round(c.curvature * 20)}:st${Math.round(c.surfaceTension * 20)}:ior${Math.round(c.ior * 100)}:as${Math.round(c.asymmetry * 20)}:bf${Math.round(c.baseFlattening * 20)}`;
+  const key = `${gw}x${gh}:v${Math.round(c.volume * 20)}:cv${Math.round(c.curvature * 20)}:st${Math.round(c.surfaceTension * 20)}:ior${Math.round(c.ior * 100)}:n1_${Math.round(n1 * 100)}:${c.snellMode || 'snell'}:k${Math.round((c.snellGainScale ?? 1) * 100)}:as${Math.round(c.asymmetry * 20)}:bf${Math.round(c.baseFlattening * 20)}`;
   const hit = cacheGet(key);
   if (hit) return hit;
 
@@ -941,7 +969,11 @@ export function buildWaterDropLensMapDataUrl(cfgInput, localBox) {
         const edgeBoost = 1 + tension * Math.pow(r, 2.2) * 0.9;
         const slopeX = (-nx / h) * curv * 0.42 * edgeBoost;
         const slopeY = (-ny / h) * curv * 0.42 * edgeBoost;
-        const snell = solveSnellSurfaceRefraction(slopeX, slopeY, c.ior, 1.0);
+        const snell = solveSnellSurfaceRefraction(slopeX, slopeY, c.ior, n1, {
+          mode: c.snellMode || 'snell',
+          gainScale: c.snellGainScale ?? 1.0,
+          tirStrength: c.tirStrength ?? 1.0,
+        });
         const mag = Math.hypot(snell.rx, snell.ry) * vol;
         if (mag > 1e-5) {
           const sat = (Math.tanh(mag * 0.95) * 0.96) / mag;

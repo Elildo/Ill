@@ -17,6 +17,7 @@ import {
   computeRefractedBackgroundLights,
   computeSnellGain,
   encodeRgbaToPngDataUrl,
+  evaluateOpticalEquation,
   getCachedGlassLensNormalMapDataUrl,
   LIQUID_GLASS_PRESETS,
   normalizeLiquidGlassConfig,
@@ -146,17 +147,23 @@ test('normalizeLiquidGlassConfig clamps lightRefraction/ior and includes preset 
   assert.equal(def.lightRefraction, 1.45);
   assert.equal(def.ior, 1.52);
 
-  const clampedHigh = normalizeLiquidGlassConfig({ enabled: true, lightRefraction: 4.5, ior: 4.0 });
+  const clampedHigh = normalizeLiquidGlassConfig({ enabled: true, lightRefraction: 4.5, ior: 12.0 });
   assert.equal(clampedHigh.lightRefraction, 2.5);
-  assert.equal(clampedHigh.ior, 2.4);
+  assert.equal(clampedHigh.ior, 8.0);
 
-  const clampedLow = normalizeLiquidGlassConfig({ enabled: true, lightRefraction: -1, ior: 0.5 });
+  const midHigh = normalizeLiquidGlassConfig({ enabled: true, ior: 4.0 });
+  assert.equal(midHigh.ior, 4.0);
+
+  const subUnity = normalizeLiquidGlassConfig({ enabled: true, ior: 0.5 });
+  assert.equal(subUnity.ior, 0.5);
+
+  const clampedLow = normalizeLiquidGlassConfig({ enabled: true, lightRefraction: -1, ior: -1.0 });
   assert.equal(clampedLow.lightRefraction, 0);
-  assert.equal(clampedLow.ior, 1.0);
+  assert.equal(clampedLow.ior, 0.0);
 
   for (const preset of LIQUID_GLASS_PRESETS) {
     assert.ok(preset.config.lightRefraction > 0 && preset.config.lightRefraction <= 2.5);
-    assert.ok(preset.config.ior >= 1.0 && preset.config.ior <= 2.4);
+    assert.ok(preset.config.ior >= 0.0 && preset.config.ior <= 8.0);
   }
 });
 
@@ -175,6 +182,14 @@ test('solveSnellSurfaceRefraction satisfies n1*sin(thetaI) = n2*sin(thetaT), zer
   const diamond = solveSnellSurfaceRefraction(1.2, 0.0, 2.40, 1.0);
   assert.ok(Math.abs(Math.sin(diamond.thetaI) - 2.40 * Math.sin(diamond.thetaT)) < 1e-6);
   assert.ok(diamond.rx > crown.rx, 'higher Snell IOR should refract ray more strongly');
+
+  const ultra = solveSnellSurfaceRefraction(1.2, 0.0, 8.0, 1.0);
+  assert.ok(Math.abs(Math.sin(ultra.thetaI) - 8.0 * Math.sin(ultra.thetaT)) < 1e-6);
+  assert.ok(ultra.rx > diamond.rx, 'IOR 8.0 should bend stronger than diamond');
+  assert.ok(Number.isFinite(ultra.fresnelReflectance) && ultra.fresnelReflectance > 0.5);
+
+  const exoticZero = solveSnellSurfaceRefraction(1.2, 0.0, 0.0, 1.0);
+  assert.ok(Number.isFinite(exoticZero.rx) && Number.isFinite(exoticZero.fresnelReflectance));
 });
 
 test('encodeRgbaToPngDataUrl and buildGlassLensNormalMapDataUrl generate valid curved normal maps', () => {
@@ -412,8 +427,12 @@ test('harmonic Snell helpers keep default refraction natural while allowing exag
   assert.ok(Math.abs(computeSnellGain(1.52) - 1.0) < 1e-6);
   const gWater = computeSnellGain(1.33);
   const gDiamond = computeSnellGain(2.4);
+  const gUltra = computeSnellGain(8.0);
+  const gSub = computeSnellGain(0.5);
   assert.ok(gWater > 0.5 && gWater < 0.9);
   assert.ok(gDiamond > 1.5 && gDiamond < 2.0, `expected physical Snell saturation at diamond, got ${gDiamond}`);
+  assert.ok(gUltra > gDiamond && Number.isFinite(gUltra), `expected IOR 8.0 gain > diamond, got ${gUltra}`);
+  assert.ok(gSub < 0 && Number.isFinite(gSub), `expected sub-unity diverging gain < 0, got ${gSub}`);
 
   const mild = computeHarmonicLensScale(24, 1.52, 1.45);
   const strong = computeHarmonicLensScale(46, 1.82, 2.6);
@@ -432,4 +451,43 @@ test('harmonic Snell helpers keep default refraction natural while allowing exag
   const edgeB = lensPng.raw[midRow * lensPng.stride + 1 + 0 * 4 + 2];
   const centerB = lensPng.raw[midRow * lensPng.stride + 1 + 32 * 4 + 2];
   assert.ok(centerB >= 245 && edgeB < centerB, `expected meniscus height B channel to rise from rim (${edgeB}) to plateau (${centerB})`);
+});
+
+test('evaluateOpticalEquation computes exact Snell, paraxial, hyperbolic, TIR, Fresnel, and Cauchy values', () => {
+  const crown = evaluateOpticalEquation({ iorIncident: 1.0, ior: 1.52, snellThetaDeg: 44, snellMode: 'snell', snellGainScale: 1.0, cauchyB: 0.012, fresnelPower: 5.0 });
+  assert.equal(crown.isTir, false);
+  assert.equal(crown.criticalDeg, null);
+  assert.ok(Math.abs(crown.thetaTDeg - 27.2) <= 0.2, `expected ~27.2 deg, got ${crown.thetaTDeg}`);
+  assert.ok(crown.cauchyDeltaR < 0 && crown.cauchyDeltaB > 0, 'Cauchy B should split blue higher than red');
+  assert.ok(crown.fresnelAtTheta >= crown.fresnelR0);
+
+  const tirCase = evaluateOpticalEquation({ iorIncident: 1.52, ior: 1.0, snellThetaDeg: 60, snellMode: 'snell', tirStrength: 1.0 });
+  assert.equal(tirCase.isTir, true);
+  assert.ok(tirCase.criticalDeg > 40 && tirCase.criticalDeg < 42, `expected critical angle ~41.1 deg, got ${tirCase.criticalDeg}`);
+  assert.equal(tirCase.fresnelAtTheta, 1);
+
+  const parax = evaluateOpticalEquation({ iorIncident: 1.0, ior: 2.0, snellThetaDeg: 40, snellMode: 'paraxial' });
+  assert.equal(parax.thetaTDeg, 20);
+
+  const hyp = evaluateOpticalEquation({ iorIncident: 1.0, ior: 2.4, snellThetaDeg: 44, snellMode: 'hyperbolic', snellGainScale: 1.5 });
+  assert.ok(hyp.snellGain > crown.snellGain * 2.5);
+  assert.ok(hyp.formulaText.includes('sin'));
+
+  const clampedEq = normalizeLiquidGlassConfig({
+    enabled: true,
+    iorIncident: 12,
+    snellThetaDeg: 120,
+    snellGainScale: 9,
+    cauchyB: 1.5,
+    fresnelPower: 25,
+    tirStrength: -2,
+    snellMode: 'invalid',
+  });
+  assert.equal(clampedEq.iorIncident, 8.0);
+  assert.equal(clampedEq.snellThetaDeg, 89);
+  assert.equal(clampedEq.snellGainScale, 4.0);
+  assert.equal(clampedEq.cauchyB, 0.25);
+  assert.equal(clampedEq.fresnelPower, 12.0);
+  assert.equal(clampedEq.tirStrength, 0.0);
+  assert.equal(clampedEq.snellMode, 'snell');
 });

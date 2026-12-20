@@ -7,6 +7,11 @@ import {
   createWaterDropFromPreset,
   normalizeWaterDropConfig,
 } from '../geometry/waterDropEngine.js';
+import {
+  INCIDENT_MEDIUM_PRESETS,
+  SNELL_MODES,
+  evaluateOpticalEquation,
+} from '../geometry/liquidGlassEngine.js';
 import { icon } from '../ui/icons.js';
 
 const CUSTOM_PRESETS_KEY = 'illustra_water_drop_presets_v1';
@@ -461,6 +466,57 @@ export function buildWaterDropPanel(ctx) {
             },
           }),
           el('span', {}, 'Sombra acompanhar direção da luz'),
+        ])
+      );
+    }
+
+    if (cat.id === 'optics') {
+      const wdEq = evaluateOpticalEquation(wdCfg);
+      const wdModeSel = el(
+        'select',
+        {
+          className: 'studio-input',
+          style: { width: '100%', height: '26px', fontSize: '11px' },
+          onChange: (e) => onUpdateWaterDrop?.({ snellMode: e.target.value }, true, 'Water Drop: Modelo da equação'),
+        },
+        SNELL_MODES.map((m) => el('option', { value: m.id }, m.label))
+      );
+      wdModeSel.value = wdEq.mode;
+
+      bodyEl.appendChild(
+        el('div', { className: 'optical-eq-card', 'data-wd-optical-eq': 'true' }, [
+          el('div', { className: 'optical-eq-formula', 'data-tir': String(wdEq.isTir) }, wdEq.formulaText),
+          el('div', { className: 'optical-eq-metrics' }, [
+            el('div', { className: 'optical-eq-metric' }, [
+              el('span', { className: 'optical-eq-metric-label' }, wdEq.criticalDeg !== null ? 'θc crítico' : 'Ganho'),
+              el('span', { className: 'optical-eq-metric-val' }, wdEq.criticalDeg !== null ? `${wdEq.criticalDeg}°` : `${wdEq.snellGain.toFixed(2)}×`),
+            ]),
+            el('div', { className: 'optical-eq-metric' }, [
+              el('span', { className: 'optical-eq-metric-label' }, 'R₀'),
+              el('span', { className: 'optical-eq-metric-val' }, `${(wdEq.fresnelR0 * 100).toFixed(1)}%`),
+            ]),
+            el('div', { className: 'optical-eq-metric' }, [
+              el('span', { className: 'optical-eq-metric-label' }, 'R(θ₁)'),
+              el('span', { className: 'optical-eq-metric-val' }, `${(wdEq.fresnelAtTheta * 100).toFixed(1)}%`),
+            ]),
+          ]),
+          wdModeSel,
+          el(
+            'div',
+            { className: 'optical-eq-chips' },
+            INCIDENT_MEDIUM_PRESETS.map((p) =>
+              el(
+                'button',
+                {
+                  type: 'button',
+                  className: 'optical-eq-chip',
+                  'data-active': String(Math.abs((wdCfg.iorIncident ?? 1.0) - p.value) < 0.015),
+                  onClick: () => onUpdateWaterDrop?.({ iorIncident: p.value }, true, `Water Drop: Meio incidente ${p.label}`),
+                },
+                `${p.label} ${p.value.toFixed(2)}`
+              )
+            )
+          ),
         ])
       );
     }

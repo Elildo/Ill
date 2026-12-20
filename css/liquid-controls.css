@@ -1,0 +1,243 @@
+/* ==========================================================================
+   IllustraApp — Liquid Controls (Controles 3D de Vidro Líquido)
+   Preserva 100% dos inputs nativos, eventos, teclado, foco e validações.
+   Ativo em: Liquid Glass Light/Dark e Liquid Controls Light/Dark.
+   ========================================================================== */
+
+/* Escopo de temas que habilitam controles táteis 3D */
+:is(html.liquid-controls, html.theme-liquid-glass-light, html.theme-liquid-glass-dark) {
+  --lc-track-off-light: linear-gradient(180deg, rgba(148, 163, 184, 0.36) 0%, rgba(226, 232, 240, 0.72) 100%);
+  --lc-track-off-dark: linear-gradient(180deg, rgba(10, 12, 18, 0.85) 0%, rgba(36, 40, 52, 0.72) 100%);
+  --lc-knob-bg: radial-gradient(circle at 34% 28%, #ffffff 0%, #f1f5ff 58%, #cbd5e1 100%);
+  --lc-knob-shadow: 0 3px 8px rgba(0, 0, 0, 0.34), inset 0 1px 1px #ffffff, inset 0 -2px 3px rgba(15, 23, 42, 0.16);
+}
+
+/* 1. INTERRUPTORES (Capsule Glass Toggle Switch sobre checkbox nativo) */
+:is(html.liquid-controls, html.theme-liquid-glass-light, html.theme-liquid-glass-dark)
+  :is(.checkbox-row, .oc-toggle-item, .lc-switch) input[type="checkbox"]:not(.sel-check-input) {
+  appearance: none;
+  -webkit-appearance: none;
+  position: relative;
+  width: 38px;
+  height: 22px;
+  border-radius: 999px;
+  flex-shrink: 0;
+  cursor: pointer;
+  margin: 0;
+  border: 1px solid var(--border-strong);
+  background: var(--lc-track-off-dark);
+  box-shadow: inset 0 2px 5px rgba(0, 0, 0, 0.44), inset 0 -1px 0 rgba(255, 255, 255, 0.14);
+  transition: background 0.18s ease, border-color 0.18s ease, box-shadow 0.18s ease;
+}
+
+:is(html.theme-liquid-controls-light, html.theme-liquid-glass-light)
+  :is(.checkbox-row, .oc-toggle-item, .lc-switch) input[type="checkbox"]:not(.sel-check-input) {
+  background: var(--lc-track-off-light);
+  box-shadow: inset 0 2px 4px rgba(15, 23, 42, 0.14), inset 0 -1px 0 rgba(255, 255, 255, 0.85);
+}
+
+/* Esfera 3D deslizante */
+:is(html.liquid-controls, html.theme-liquid-glass-light, html.theme-liquid-glass-dark)
+  :is(.checkbox-row, .oc-toggle-item, .lc-switch) input[type="checkbox"]:not(.sel-check-input)::before {
+  content: '';
+  position: absolute;
+  top: 2px;
+  left: 2px;
+  width: 16px;
+  height: 16px;
+  border-radius: 50%;
+  background: var(--lc-knob-bg);
+  box-shadow: var(--lc-knob-shadow);
+  transition: transform 0.18s cubic-bezier(0.22, 1, 0.36, 1), box-shadow 0.18s ease;
+}
+
+:is(html.liquid-controls, html.theme-liquid-glass-light, html.theme-liquid-glass-dark)
+  :is(.checkbox-row, .oc-toggle-item, .lc-switch) input[type="checkbox"]:not(.sel-check-input):checked {
+  background: linear-gradient(135deg, var(--accent-primary) 0%, #5b8cff 100%);
+  border-color: rgba(255, 255, 255, 0.45);
+  box-shadow:
+    inset 0 1px 2px rgba(255, 255, 255, 0.38),
+    0 0 10px var(--accent-glow);
+}
+
+:is(html.liquid-controls, html.theme-liquid-glass-light, html.theme-liquid-glass-dark)
+  :is(.checkbox-row, .oc-toggle-item, .lc-switch) input[type="checkbox"]:not(.sel-check-input):checked::before {
+  transform: translateX(16px);
+  box-shadow: 0 3px 9px rgba(0, 0, 0, 0.38), inset 0 1px 1px #ffffff;
+}
+
+:is(html.liquid-controls, html.theme-liquid-glass-light, html.theme-liquid-glass-dark)
+  :is(.checkbox-row, .oc-toggle-item, .lc-switch) input[type="checkbox"]:not(.sel-check-input):focus-visible {
+  outline: 2px solid var(--accent-secondary);
+  outline-offset: 2px;
+}
+
+:is(html.liquid-controls, html.theme-liquid-glass-light, html.theme-liquid-glass-dark)
+  :is(.checkbox-row, .oc-toggle-item, .lc-switch) input[type="checkbox"]:not(.sel-check-input):disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+
+/* 2. CHECKBOXES 3D (usados em seletores compactos como barra de seleção) */
+:is(html.liquid-controls, html.theme-liquid-glass-light, html.theme-liquid-glass-dark)
+  input[type="checkbox"].sel-check-input {
+  appearance: none;
+  -webkit-appearance: none;
+  position: relative;
+  width: 17px;
+  height: 17px;
+  border-radius: 6px;
+  border: 1px solid var(--border-strong);
+  background: var(--bg-input);
+  box-shadow: inset 0 1.5px 3px rgba(0, 0, 0, 0.28), inset 0 -1px 0 rgba(255, 255, 255, 0.14);
+  cursor: pointer;
+  flex-shrink: 0;
+  transition: background 0.14s ease, border-color 0.14s ease, box-shadow 0.14s ease;
+}
+
+:is(html.liquid-controls, html.theme-liquid-glass-light, html.theme-liquid-glass-dark)
+  input[type="checkbox"].sel-check-input:checked {
+  background: linear-gradient(135deg, var(--accent-primary) 0%, #6366f1 100%);
+  border-color: rgba(255, 255, 255, 0.55);
+  box-shadow: 0 2px 8px var(--accent-glow), inset 0 1px 0 rgba(255, 255, 255, 0.52);
+}
+
+:is(html.liquid-controls, html.theme-liquid-glass-light, html.theme-liquid-glass-dark)
+  input[type="checkbox"].sel-check-input:checked::after {
+  content: '';
+  position: absolute;
+  left: 5px;
+  top: 2px;
+  width: 5px;
+  height: 9px;
+  border: solid #ffffff;
+  border-width: 0 2px 2px 0;
+  transform: rotate(42deg);
+}
+
+/* 3. SEEKBARS & SLIDERS (Trilho translúcido + cursor esférico de vidro) */
+:is(html.liquid-controls, html.theme-liquid-glass-light, html.theme-liquid-glass-dark) input[type="range"] {
+  -webkit-appearance: none;
+  appearance: none;
+  background: transparent;
+  height: 22px;
+  cursor: pointer;
+}
+
+:is(html.liquid-controls, html.theme-liquid-glass-light, html.theme-liquid-glass-dark)
+  input[type="range"]::-webkit-slider-runnable-track {
+  height: 7px;
+  border-radius: 999px;
+  background: linear-gradient(90deg, rgba(135, 82, 252, 0.42), rgba(199, 252, 82, 0.30));
+  border: 1px solid var(--border-subtle);
+  box-shadow: inset 0 1.5px 3px rgba(0, 0, 0, 0.30);
+}
+
+:is(html.theme-liquid-controls-light, html.theme-liquid-glass-light)
+  input[type="range"]::-webkit-slider-runnable-track {
+  background: linear-gradient(90deg, rgba(116, 63, 247, 0.28), rgba(132, 201, 0, 0.26));
+  box-shadow: inset 0 1px 2px rgba(15, 23, 42, 0.16);
+}
+
+:is(html.liquid-controls, html.theme-liquid-glass-light, html.theme-liquid-glass-dark)
+  input[type="range"]::-webkit-slider-thumb {
+  -webkit-appearance: none;
+  appearance: none;
+  width: 18px;
+  height: 18px;
+  margin-top: -6.5px;
+  border-radius: 50%;
+  background: var(--lc-knob-bg);
+  border: 1px solid rgba(255, 255, 255, 0.85);
+  box-shadow: 0 3px 9px rgba(0, 0, 0, 0.36), 0 0 0 1px rgba(135, 82, 252, 0.28), inset 0 1px 1px #ffffff;
+  transition: transform 0.12s ease, box-shadow 0.12s ease;
+}
+
+:is(html.liquid-controls, html.theme-liquid-glass-light, html.theme-liquid-glass-dark)
+  input[type="range"]:active::-webkit-slider-thumb {
+  transform: scale(1.12);
+  box-shadow: 0 0 0 4px var(--accent-soft), 0 4px 12px rgba(0, 0, 0, 0.42);
+}
+
+:is(html.liquid-controls, html.theme-liquid-glass-light, html.theme-liquid-glass-dark)
+  input[type="range"]::-moz-range-track {
+  height: 7px;
+  border-radius: 999px;
+  background: linear-gradient(90deg, rgba(135, 82, 252, 0.42), rgba(199, 252, 82, 0.30));
+  border: 1px solid var(--border-subtle);
+}
+
+:is(html.liquid-controls, html.theme-liquid-glass-light, html.theme-liquid-glass-dark)
+  input[type="range"]::-moz-range-thumb {
+  width: 18px;
+  height: 18px;
+  border-radius: 50%;
+  background: var(--lc-knob-bg);
+  border: 1px solid rgba(255, 255, 255, 0.85);
+  box-shadow: 0 3px 9px rgba(0, 0, 0, 0.36), inset 0 1px 1px #ffffff;
+}
+
+/* 4. INPUTS & SELECTS DE VIDRO FOSCO */
+:is(html.liquid-controls, html.theme-liquid-glass-light, html.theme-liquid-glass-dark) .studio-input {
+  border-radius: 9px;
+  border: 1px solid var(--border-strong);
+  box-shadow: inset 0 1.5px 3px rgba(0, 0, 0, 0.18), inset 0 -1px 0 rgba(255, 255, 255, 0.10);
+  transition: border-color 0.14s ease, box-shadow 0.14s ease, background-color 0.14s ease;
+}
+
+:is(html.liquid-controls, html.theme-liquid-glass-light, html.theme-liquid-glass-dark) .studio-input:focus {
+  outline: none;
+  border-color: var(--accent-primary);
+  box-shadow: 0 0 0 3px var(--accent-soft), inset 0 1px 2px rgba(0, 0, 0, 0.14);
+}
+
+:is(html.liquid-controls, html.theme-liquid-glass-light, html.theme-liquid-glass-dark) .studio-input:invalid {
+  border-color: var(--danger);
+  box-shadow: 0 0 0 2px rgba(239, 68, 68, 0.22);
+}
+
+/* 5. BOTÕES COM RELEVO & REFLEXO ESPECULAR */
+:is(html.liquid-controls, html.theme-liquid-glass-light, html.theme-liquid-glass-dark) .studio-btn {
+  border-radius: 9px;
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.20), 0 2px 6px rgba(0, 0, 0, 0.14);
+  transition: transform 0.1s ease, box-shadow 0.14s ease, border-color 0.14s ease, background-color 0.14s ease;
+}
+
+:is(html.liquid-controls, html.theme-liquid-glass-light, html.theme-liquid-glass-dark) .studio-btn:active:not(:disabled) {
+  transform: translateY(1px) scale(0.985);
+  box-shadow: inset 0 2px 4px rgba(0, 0, 0, 0.26);
+}
+
+:is(html.liquid-controls, html.theme-liquid-glass-light, html.theme-liquid-glass-dark) .studio-btn.primary {
+  background: linear-gradient(180deg, #9869ff 0%, #7640f5 100%);
+  border-color: rgba(255, 255, 255, 0.34);
+  color: #ffffff;
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.42), 0 4px 14px var(--accent-glow);
+}
+
+/* Área de toque confortável para sliders e switches em smartphones */
+@media (pointer: coarse), (max-width: 767px) {
+  :is(html.liquid-controls, html.theme-liquid-glass-light, html.theme-liquid-glass-dark) input[type="range"] {
+    height: 30px;
+  }
+  :is(html.liquid-controls, html.theme-liquid-glass-light, html.theme-liquid-glass-dark)
+    input[type="range"]::-webkit-slider-thumb {
+    width: 24px;
+    height: 24px;
+    margin-top: -9px;
+  }
+  :is(html.liquid-controls, html.theme-liquid-glass-light, html.theme-liquid-glass-dark)
+    :is(.checkbox-row, .oc-toggle-item, .lc-switch) input[type="checkbox"]:not(.sel-check-input) {
+    width: 44px;
+    height: 26px;
+  }
+  :is(html.liquid-controls, html.theme-liquid-glass-light, html.theme-liquid-glass-dark)
+    :is(.checkbox-row, .oc-toggle-item, .lc-switch) input[type="checkbox"]:not(.sel-check-input)::before {
+    width: 20px;
+    height: 20px;
+  }
+  :is(html.liquid-controls, html.theme-liquid-glass-light, html.theme-liquid-glass-dark)
+    :is(.checkbox-row, .oc-toggle-item, .lc-switch) input[type="checkbox"]:not(.sel-check-input):checked::before {
+    transform: translateX(18px);
+  }
+}

@@ -184,9 +184,15 @@ export class LiquidGlassCanvas2DRenderer {
       if ('filter' in wctx && filterParts.length > 0) {
         wctx.filter = filterParts.join(' ');
       }
-      // Harmonic dome magnification governed by true Snell's Law deviation
-      const snellScale = computeHarmonicLensScale(cfg.refraction, cfg.ior ?? 1.52, cfg.edgeRefraction ?? 1.45);
-      const refractMag = 1 + clamp((snellScale / Math.max(40, Math.min(lb.width, lb.height))) * 0.52, 0, 0.34);
+      // Harmonic dome magnification governed by full Snell's Law equation
+      const eqOpts = {
+        n1: cfg.iorIncident ?? 1.0,
+        snellThetaDeg: cfg.snellThetaDeg ?? 44,
+        mode: cfg.snellMode || 'snell',
+        gainScale: cfg.snellGainScale ?? 1.0,
+      };
+      const snellScale = computeHarmonicLensScale(cfg.refraction, cfg.ior ?? 1.52, cfg.edgeRefraction ?? 1.45, eqOpts);
+      const refractMag = 1 + clamp((snellScale / Math.max(40, Math.min(lb.width, lb.height))) * 0.52, -0.30, 0.42);
       const lcx = lb.minX + lb.width * 0.5;
       const lcy = lb.minY + lb.height * 0.5;
       wctx.translate(lw * 0.5, lh * 0.5);

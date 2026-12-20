@@ -165,6 +165,18 @@ import {
   renderSnapSettingsPanel,
 } from './ui/modals.js';
 import { bindPanelScrollMemory, setScrollMemoryEnabled } from './ui/scrollMemory.js';
+import {
+  THEME_OPTIONS,
+  applyThemeToDocument,
+  cycleThemeId,
+  getThemeDefinition,
+  getThemeLabel,
+  normalizeThemeId,
+} from './ui/themeManager.js';
+import {
+  createPerformanceController,
+  normalizePerformanceLevel,
+} from './core/performanceManager.js';
 
 function detectDeviceProfile(width) {
   if (width < 768) return 'mobile';
@@ -177,6 +189,13 @@ function bootstrapStudio() {
   if (!mount) return;
 
   let prefs = loadPreferences();
+  prefs.theme = normalizeThemeId(prefs.theme);
+  prefs.performanceLevel = normalizePerformanceLevel(prefs.performanceLevel);
+  const perfController = createPerformanceController({
+    initialLevel: prefs.performanceLevel,
+    adaptiveEnabled: prefs.adaptiveQuality !== false,
+    isPerformanceTheme: getThemeDefinition(prefs.theme).isPerformance,
+  });
   let device = detectDeviceProfile(window.innerWidth);
 
   const starter = normalizeLayerTree(cloneDeep(getBuiltInTemplates()[0].documentData));
@@ -269,32 +288,52 @@ function bootstrapStudio() {
 
   function applyThemeAndDensity() {
     setScrollMemoryEnabled(prefs.rememberPanelScroll !== false);
-    const root = document.documentElement;
-    root.classList.remove('dark', 'liquid-glass', 'liquid-glass-heavy');
-    if (prefs.theme === 'dark') root.classList.add('dark');
-    else if (prefs.theme === 'liquid-glass') root.classList.add('liquid-glass');
-    else if (prefs.theme === 'liquid-glass-heavy') root.classList.add('liquid-glass-heavy');
-    const metaTheme = document.querySelector('meta[name="theme-color"]');
-    if (metaTheme) {
-      metaTheme.setAttribute(
-        'content',
-        prefs.theme === 'dark'
-          ? '#141518'
-          : prefs.theme === 'liquid-glass-heavy'
-          ? '#070b15'
-          : prefs.theme === 'liquid-glass'
-          ? '#dde6f4'
-          : '#f7f8fa'
-      );
+    const themeDef = applyThemeToDocument(prefs.theme);
+    perfController.setConfig({
+      performanceLevel: prefs.performanceLevel,
+      adaptiveEnabled: prefs.adaptiveQuality !== false,
+      isPerformanceTheme: themeDef.isPerformance,
+    });
+    const nextShellCls = `studio-shell ${prefs.density === 'compact' ? 'density-compact' : 'density-comfortable'}`;
+    if (shell.className !== nextShellCls) {
+      shell.className = nextShellCls;
     }
-    shell.className = `studio-shell ${prefs.density === 'compact' ? 'density-compact' : 'density-comfortable'}`;
     savePreferences(prefs);
   }
 
   function setTheme(nextTheme) {
-    prefs = { ...prefs, theme: nextTheme };
+    const normalized = normalizeThemeId(nextTheme);
+    if (prefs.theme === normalized) return;
+    prefs = { ...prefs, theme: normalized };
     applyThemeAndDensity();
-    syncLayoutShell();
+    // Only refresh menu active state — zero canvas redraw or full layout rebuild
+    renderTopbar();
+  }
+
+  function handleUpdatePrefs(next) {
+    const prev = prefs;
+    const prevRenderer = prev.liquidGlassRenderer;
+    const normalized = {
+      ...next,
+      theme: normalizeThemeId(next.theme),
+      performanceLevel: normalizePerformanceLevel(next.performanceLevel),
+    };
+    const needsLayoutSync =
+      prev.density !== normalized.density ||
+      prev.showToolbar !== normalized.showToolbar ||
+      prev.showBottomDock !== normalized.showBottomDock ||
+      prev.layersDockPosition !== normalized.layersDockPosition ||
+      prev.showLayerThumbnails !== normalized.showLayerThumbnails ||
+      prev.leftCollapsed !== normalized.leftCollapsed ||
+      prev.rightCollapsed !== normalized.rightCollapsed ||
+      prev.bottomCollapsed !== normalized.bottomCollapsed;
+    prefs = normalized;
+    applyThemeAndDensity();
+    if (needsLayoutSync) syncLayoutShell();
+    else renderTopbar();
+    if (prevRenderer !== prefs.liquidGlassRenderer || prev.waterDropShowHandles !== prefs.waterDropShowHandles) {
+      syncCanvasAndPanels();
+    }
   }
 
   // Hidden file inputs
@@ -1711,6 +1750,9 @@ function bootstrapStudio() {
     onViewportChange: (vp, recordHistory = false) => {
       applyViewportWithHistory(vp, { recordHistory });
     },
+    onInteractionStart: (tag) => perfController.beginInteraction(tag),
+    onInteractionEnd: (tag) => perfController.endInteraction(tag),
+    onInteractionPulse: (tag) => perfController.pulseInteraction(tag),
     onZoomToolMarquee: (worldBox, zoomOut = false) => {
       if (zoomOut) {
         stepZoom(1 / 1.5, true);
@@ -2813,32 +2855,16 @@ function bootstrapStudio() {
               syncLayoutShell();
             }),
             buildMenuItem(
-              `Tema: ${
-                prefs.theme === 'liquid-glass-heavy'
-                  ? 'Liquid Glass Ultra (Pesado)'
-                  : prefs.theme === 'liquid-glass'
-                  ? 'Liquid Glass (iPhone 16)'
-                  : prefs.theme === 'light'
-                  ? 'Claro'
-                  : 'Escuro Grafite'
-              }`,
+              `Tema: ${getThemeLabel(prefs.theme)}`,
               () => {
-                const order = ['dark', 'light', 'liquid-glass', 'liquid-glass-heavy'];
-                const next = order[(order.indexOf(prefs.theme) + 1) % order.length];
-                setTheme(next);
+                setTheme(cycleThemeId(prefs.theme));
               },
-              prefs.theme === 'liquid-glass' || prefs.theme === 'liquid-glass-heavy' ? 'accent' : ''
+              getThemeDefinition(prefs.theme).isGlass ? 'accent' : ''
             ),
             buildMenuItem('Preferências e Ajuda', () =>
               openPreferencesModal({
                 getPrefs: () => prefs,
-                onUpdatePrefs: (next) => {
-                  const prevRenderer = prefs.liquidGlassRenderer;
-                  prefs = next;
-                  applyThemeAndDensity();
-                  syncLayoutShell();
-                  if (prevRenderer !== prefs.liquidGlassRenderer) syncCanvasAndPanels();
-                },
+                onUpdatePrefs: handleUpdatePrefs,
                 onClearColorHistory: () => {
                   propertiesPanel.reloadColorStore();
                   mobileColorPicker.reloadColorStore();
@@ -2943,13 +2969,7 @@ function bootstrapStudio() {
             buildMenuItem('Preferências da Interface...', () =>
               openPreferencesModal({
                 getPrefs: () => prefs,
-                onUpdatePrefs: (next) => {
-                  const prevRenderer = prefs.liquidGlassRenderer;
-                  prefs = next;
-                  applyThemeAndDensity();
-                  syncLayoutShell();
-                  if (prevRenderer !== prefs.liquidGlassRenderer) syncCanvasAndPanels();
-                },
+                onUpdatePrefs: handleUpdatePrefs,
                 onClearColorHistory: () => {
                   propertiesPanel.reloadColorStore();
                   mobileColorPicker.reloadColorStore();
@@ -3010,10 +3030,13 @@ function bootstrapStudio() {
               syncLayoutShell();
             }),
             el('div', { className: 'menu-sep' }),
-            buildMenuItem('Tema: Escuro Grafite', () => setTheme('dark'), prefs.theme === 'dark' ? 'accent' : ''),
-            buildMenuItem('Tema: Claro', () => setTheme('light'), prefs.theme === 'light' ? 'accent' : ''),
-            buildMenuItem('Tema: Liquid Glass (iPhone 16)', () => setTheme('liquid-glass'), prefs.theme === 'liquid-glass' ? 'accent' : ''),
-            buildMenuItem('Tema: Liquid Glass Ultra (Pesado)', () => setTheme('liquid-glass-heavy'), prefs.theme === 'liquid-glass-heavy' ? 'accent' : '')
+            ...THEME_OPTIONS.map((t) =>
+              buildMenuItem(
+                `Tema: ${t.label}`,
+                () => setTheme(t.id),
+                normalizeThemeId(prefs.theme) === t.id ? 'accent' : ''
+              )
+            )
           );
         } else if (id === 'objeto') {
           dd.append(
@@ -3301,13 +3324,7 @@ function bootstrapStudio() {
           onClick: () =>
             openPreferencesModal({
               getPrefs: () => prefs,
-              onUpdatePrefs: (next) => {
-                const prevRenderer = prefs.liquidGlassRenderer;
-                prefs = next;
-                applyThemeAndDensity();
-                syncLayoutShell();
-                if (prevRenderer !== prefs.liquidGlassRenderer) syncCanvasAndPanels();
-              },
+              onUpdatePrefs: handleUpdatePrefs,
               onClearColorHistory: () => {
                 propertiesPanel.reloadColorStore();
                 mobileColorPicker.reloadColorStore();
@@ -4225,6 +4242,8 @@ function bootstrapStudio() {
     const doc = getActiveDoc();
     const histState = getHistory(doc).getState();
     const dockPos = prefs.layersDockPosition || 'bottom';
+    const vp = getViewportDimensions();
+    perfController.updateDocumentComplexity(doc, vp.width, vp.height);
 
     svgCanvas.update({
       doc,

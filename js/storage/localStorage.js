@@ -1,7 +1,9 @@
 const PREFS_KEY = 'illustra_studio_prefs_v1';
 
 export const DEFAULT_PREFERENCES = {
-  theme: 'dark',
+  theme: 'original',
+  performanceLevel: 'balanced',
+  adaptiveQuality: true,
   density: 'comfortable',
   initialPanel: 'properties',
   showToolbar: true,

@@ -10,6 +10,13 @@ export const DEFAULT_LIQUID_GLASS_CONFIG = {
   blur: 16,
   refraction: 24,
   ior: 1.52,
+  iorIncident: 1.0,
+  snellThetaDeg: 44,
+  snellMode: 'snell', // 'snell' | 'paraxial' | 'hyperbolic'
+  snellGainScale: 1.0,
+  cauchyB: 0.0, // 0 = driven by dispersion slider; > 0 adds physical B/lambda^2 dispersion
+  fresnelPower: 5.0,
+  tirStrength: 1.0,
   lightRefraction: 1.45,
   dispersion: 0.55,
   saturation: 1.68,
@@ -30,10 +37,39 @@ export const DEFAULT_LIQUID_GLASS_CONFIG = {
   keepObjectFill: false,
   temperature: 20,
   heatZones: [],
+  // Extended non-destructive optical geometry & lighting properties (never mutate vector vertices)
+  thickness: 1.0, // optical thickness multiplier (0.1..4.0)
+  bevel: 0.35, // optical bevel intensity (0..1)
+  cornerRadius: 0, // optical curvature radius override (0..120)
+  volume: 0.65, // apparent optical volume (0..2)
+  convexity: 0.55, // convex lens profile (0..1)
+  concavity: 0.0, // concave profile (0..1)
+  asymmetry: 0.0, // directional meniscus asymmetry (-1..1)
+  curvature: 0.60, // independent surface curvature (0..2)
+  absorption: 0.08, // optical absorption (0..1)
+  distortion: 0.35, // optical lens distortion (0..2.5)
+  secondaryLightIntensity: 0.32, // secondary rim light intensity (0..1)
+  secondaryLightAngle: 138, // secondary light direction (-180..180)
+  fresnel: 0.62, // Fresnel edge reflection strength (0..2)
+  innerShadowOpacity: 0.16, // inner ambient shadow (0..0.9)
+  transparencyGradient: 0.42, // reflected-light transparency gradient (0..1)
 };
 
 export const GLASS_MIN_TEMP_C = 0;
 export const GLASS_MAX_TEMP_C = 3000;
+
+export const SNELL_MODES = [
+  { id: 'snell', label: 'Snell-Descartes (Exata)', formula: 'n₁·sin(θ₁) = n₂·sin(θ₂)' },
+  { id: 'paraxial', label: 'Paraxial (Linear)', formula: 'θ₂ = θ₁·(n₁/n₂)' },
+  { id: 'hyperbolic', label: 'Hiperbólica (Estilizada)', formula: 'k·tan(θ₁ − θ₂)·(1 + 0.35·Δn)' },
+];
+
+export const INCIDENT_MEDIUM_PRESETS = [
+  { id: 'air', label: 'Ar', value: 1.0 },
+  { id: 'water', label: 'Água', value: 1.33 },
+  { id: 'oil', label: 'Óleo', value: 1.47 },
+  { id: 'glass', label: 'Vidro', value: 1.52 },
+];
 
 export const GLASS_THERMAL_PRESETS = [
   { id: 'ambient', label: 'Ambiente', shortLabel: '20°C', tempC: 20, swatch: '#94A3B8' },
@@ -338,7 +374,271 @@ export const LIQUID_GLASS_PRESETS = [
       keepObjectFill: false,
     },
   },
+  {
+    id: 'transparent',
+    name: 'Vidro Transparente',
+    shortName: 'Transp.',
+    swatch: 'linear-gradient(135deg, rgba(255,255,255,0.62), rgba(226,232,240,0.18) 55%, rgba(255,255,255,0.44))',
+    config: {
+      enabled: true,
+      presetId: 'transparent',
+      blur: 4,
+      refraction: 14,
+      ior: 1.50,
+      lightRefraction: 1.25,
+      dispersion: 0.18,
+      saturation: 1.15,
+      brightness: 1.05,
+      tintColor: '#FFFFFF',
+      tintOpacity: 0.05,
+      specularIntensity: 0.66,
+      specularAngle: -38,
+      innerGlow: 0.42,
+      frostGrain: 0,
+      edgeThickness: 1.0,
+      edgeRefraction: 1.15,
+      edgeColor: '#FFFFFF',
+      edgeOpacity: 0.48,
+      shadowOpacity: 0.18,
+      shadowBlur: 14,
+      shadowOffsetY: 6,
+      keepObjectFill: false,
+      absorption: 0.02,
+      distortion: 0.18,
+      fresnel: 0.55,
+    },
+  },
+  {
+    id: 'lens',
+    name: 'Lente Óptica',
+    shortName: 'Lente',
+    swatch: 'radial-gradient(circle at 35% 30%, rgba(255,255,255,0.92), rgba(147,197,253,0.42) 60%, rgba(30,64,175,0.34))',
+    config: {
+      enabled: true,
+      presetId: 'lens',
+      blur: 2,
+      refraction: 42,
+      ior: 1.72,
+      lightRefraction: 2.1,
+      dispersion: 0.72,
+      saturation: 1.4,
+      brightness: 1.12,
+      tintColor: '#EFF6FF',
+      tintOpacity: 0.08,
+      specularIntensity: 0.94,
+      specularAngle: -45,
+      innerGlow: 0.85,
+      frostGrain: 0,
+      edgeThickness: 2.2,
+      edgeRefraction: 2.45,
+      edgeColor: '#FFFFFF',
+      edgeOpacity: 0.78,
+      shadowOpacity: 0.30,
+      shadowBlur: 24,
+      shadowOffsetY: 12,
+      keepObjectFill: false,
+      thickness: 2.2,
+      bevel: 0.72,
+      volume: 1.35,
+      convexity: 0.92,
+      curvature: 1.45,
+      distortion: 1.25,
+      fresnel: 1.15,
+    },
+  },
+  {
+    id: 'liquidDrop',
+    name: 'Gota Líquida',
+    shortName: 'Gota',
+    swatch: 'radial-gradient(circle at 32% 28%, rgba(255,255,255,0.95), rgba(56,189,248,0.46) 58%, rgba(14,116,144,0.38))',
+    config: {
+      enabled: true,
+      presetId: 'liquidDrop',
+      blur: 1,
+      refraction: 38,
+      ior: 1.33,
+      lightRefraction: 1.95,
+      dispersion: 0.64,
+      saturation: 1.55,
+      brightness: 1.16,
+      tintColor: '#E0F2FE',
+      tintOpacity: 0.10,
+      specularIntensity: 0.98,
+      specularAngle: -48,
+      innerGlow: 0.92,
+      frostGrain: 0,
+      edgeThickness: 1.8,
+      edgeRefraction: 2.2,
+      edgeColor: '#FFFFFF',
+      edgeOpacity: 0.74,
+      shadowOpacity: 0.34,
+      shadowBlur: 18,
+      shadowOffsetY: 10,
+      keepObjectFill: false,
+      volume: 1.5,
+      convexity: 0.96,
+      curvature: 1.6,
+      distortion: 1.1,
+      fresnel: 1.05,
+      transparencyGradient: 0.68,
+    },
+  },
+  {
+    id: 'bubble',
+    name: 'Bolha Transparente',
+    shortName: 'Bolha',
+    swatch: 'radial-gradient(circle at 30% 25%, rgba(255,255,255,0.9), rgba(244,114,182,0.28) 45%, rgba(56,189,248,0.34) 75%, rgba(167,139,250,0.44))',
+    config: {
+      enabled: true,
+      presetId: 'bubble',
+      blur: 0,
+      refraction: 18,
+      ior: 1.12,
+      lightRefraction: 1.3,
+      dispersion: 1.85,
+      saturation: 1.85,
+      brightness: 1.18,
+      tintColor: '#FFFFFF',
+      tintOpacity: 0.04,
+      specularIntensity: 1.0,
+      specularAngle: -40,
+      innerGlow: 0.64,
+      frostGrain: 0,
+      edgeThickness: 1.6,
+      edgeRefraction: 1.8,
+      edgeColor: '#E0F2FE',
+      edgeOpacity: 0.82,
+      shadowOpacity: 0.12,
+      shadowBlur: 12,
+      shadowOffsetY: 6,
+      keepObjectFill: false,
+      thickness: 0.25,
+      volume: 1.2,
+      convexity: 1.0,
+      fresnel: 1.65,
+      transparencyGradient: 0.85,
+    },
+  },
+  {
+    id: 'tinted',
+    name: 'Vidro Colorido',
+    shortName: 'Colorido',
+    swatch: 'linear-gradient(135deg, rgba(135,82,252,0.78), rgba(199,252,82,0.42))',
+    config: {
+      enabled: true,
+      presetId: 'tinted',
+      blur: 14,
+      refraction: 24,
+      ior: 1.54,
+      lightRefraction: 1.48,
+      dispersion: 0.44,
+      saturation: 1.9,
+      brightness: 1.08,
+      tintColor: '#8752FC',
+      tintOpacity: 0.28,
+      specularIntensity: 0.82,
+      specularAngle: -42,
+      innerGlow: 0.72,
+      frostGrain: 0.02,
+      edgeThickness: 1.5,
+      edgeRefraction: 1.5,
+      edgeColor: '#E9D5FF',
+      edgeOpacity: 0.64,
+      shadowOpacity: 0.28,
+      shadowBlur: 22,
+      shadowOffsetY: 10,
+      keepObjectFill: false,
+      absorption: 0.38,
+    },
+  },
+  {
+    id: 'thick',
+    name: 'Vidro Espesso',
+    shortName: 'Espesso',
+    swatch: 'linear-gradient(135deg, rgba(203,213,225,0.78), rgba(71,85,105,0.68) 60%, rgba(148,163,184,0.82))',
+    config: {
+      enabled: true,
+      presetId: 'thick',
+      blur: 22,
+      refraction: 34,
+      ior: 1.66,
+      lightRefraction: 1.75,
+      dispersion: 0.82,
+      saturation: 1.35,
+      brightness: 1.04,
+      tintColor: '#CBD5E1',
+      tintOpacity: 0.20,
+      specularIntensity: 0.78,
+      specularAngle: -44,
+      innerGlow: 0.62,
+      frostGrain: 0.06,
+      edgeThickness: 3.4,
+      edgeRefraction: 2.1,
+      edgeColor: '#F1F5F9',
+      edgeOpacity: 0.76,
+      shadowOpacity: 0.38,
+      shadowBlur: 28,
+      shadowOffsetY: 14,
+      keepObjectFill: false,
+      thickness: 3.2,
+      bevel: 0.86,
+      volume: 1.65,
+      absorption: 0.28,
+      innerShadowOpacity: 0.34,
+    },
+  },
 ];
+
+const CUSTOM_LG_PRESETS_KEY = 'illustra_custom_liquid_glass_presets_v1';
+
+export function loadCustomLiquidGlassPresets() {
+  try {
+    if (typeof localStorage === 'undefined') return [];
+    const raw = localStorage.getItem(CUSTOM_LG_PRESETS_KEY);
+    if (!raw) return [];
+    const parsed = JSON.parse(raw);
+    return Array.isArray(parsed)
+      ? parsed.filter((p) => p && typeof p.id === 'string' && typeof p.name === 'string' && p.config)
+      : [];
+  } catch {
+    return [];
+  }
+}
+
+export function saveCustomLiquidGlassPreset(name, config) {
+  const cleanName = String(name || '').trim();
+  if (!cleanName) return null;
+  const current = loadCustomLiquidGlassPresets();
+  const id = `custom_${Date.now().toString(36)}`;
+  const entry = {
+    id,
+    name: cleanName,
+    shortName: cleanName.slice(0, 12),
+    swatch: `linear-gradient(135deg, ${config?.tintColor || '#8752FC'}, rgba(255,255,255,0.65))`,
+    config: normalizeLiquidGlassConfig({ ...(config || {}), enabled: true, presetId: id }),
+  };
+  const next = [...current.slice(-23), entry];
+  try {
+    if (typeof localStorage !== 'undefined') {
+      localStorage.setItem(CUSTOM_LG_PRESETS_KEY, JSON.stringify(next));
+    }
+  } catch {
+    // Ignore storage errors
+  }
+  return entry;
+}
+
+export function deleteCustomLiquidGlassPreset(id) {
+  const next = loadCustomLiquidGlassPresets().filter((p) => p.id !== id);
+  try {
+    if (typeof localStorage !== 'undefined') {
+      localStorage.setItem(CUSTOM_LG_PRESETS_KEY, JSON.stringify(next));
+    }
+  } catch {
+    // Ignore storage errors
+  }
+  return next;
+}
 
 export function canObjectUseLiquidGlass(obj) {
   return Boolean(obj && LIQUID_GLASS_SUPPORTED_KINDS.has(obj.kind));
@@ -361,7 +661,14 @@ export function normalizeLiquidGlassConfig(raw) {
     presetId: typeof src.presetId === 'string' && src.presetId ? src.presetId : base.presetId,
     blur: num(src.blur, base.blur, 0, 60),
     refraction: num(src.refraction, base.refraction, 0, 50),
-    ior: num(src.ior, base.ior, 1.0, 2.4),
+    ior: num(src.ior, base.ior, 0.0, 8.0),
+    iorIncident: num(src.iorIncident, base.iorIncident ?? 1.0, 0.0, 8.0),
+    snellThetaDeg: num(src.snellThetaDeg, base.snellThetaDeg ?? 44, 0, 89),
+    snellMode: SNELL_MODES.some((m) => m.id === src.snellMode) ? src.snellMode : (base.snellMode || 'snell'),
+    snellGainScale: num(src.snellGainScale, base.snellGainScale ?? 1.0, 0.0, 4.0),
+    cauchyB: num(src.cauchyB, base.cauchyB ?? 0.0, 0.0, 0.25),
+    fresnelPower: num(src.fresnelPower, base.fresnelPower ?? 5.0, 0.5, 12.0),
+    tirStrength: num(src.tirStrength, base.tirStrength ?? 1.0, 0.0, 1.0),
     lightRefraction: num(src.lightRefraction, base.lightRefraction, 0, 2.5),
     dispersion: num(src.dispersion, base.dispersion, 0, 2.5),
     saturation: num(src.saturation, base.saturation, 0.4, 3),
@@ -392,11 +699,27 @@ export function normalizeLiquidGlassConfig(raw) {
             temp: clamp(Number(z.temp) || 20, GLASS_MIN_TEMP_C, GLASS_MAX_TEMP_C),
           }))
       : [],
+    thickness: num(src.thickness, base.thickness, 0.1, 4.0),
+    bevel: num(src.bevel, base.bevel, 0, 1),
+    cornerRadius: num(src.cornerRadius, base.cornerRadius, 0, 120),
+    volume: num(src.volume, base.volume, 0, 2),
+    convexity: num(src.convexity, base.convexity, 0, 1),
+    concavity: num(src.concavity, base.concavity, 0, 1),
+    asymmetry: num(src.asymmetry, base.asymmetry, -1, 1),
+    curvature: num(src.curvature, base.curvature, 0, 2),
+    absorption: num(src.absorption, base.absorption, 0, 1),
+    distortion: num(src.distortion, base.distortion, 0, 2.5),
+    secondaryLightIntensity: num(src.secondaryLightIntensity, base.secondaryLightIntensity, 0, 1),
+    secondaryLightAngle: num(src.secondaryLightAngle, base.secondaryLightAngle, -180, 180),
+    fresnel: num(src.fresnel, base.fresnel, 0, 2),
+    innerShadowOpacity: num(src.innerShadowOpacity, base.innerShadowOpacity, 0, 0.9),
+    transparencyGradient: num(src.transparencyGradient, base.transparencyGradient, 0, 1),
   };
 }
 
 export function createLiquidGlassFromPreset(presetId = 'crystal', overrides = {}) {
-  const preset = LIQUID_GLASS_PRESETS.find((p) => p.id === presetId) || LIQUID_GLASS_PRESETS[0];
+  const custom = loadCustomLiquidGlassPresets().find((p) => p.id === presetId);
+  const preset = custom || LIQUID_GLASS_PRESETS.find((p) => p.id === presetId) || LIQUID_GLASS_PRESETS[0];
   return normalizeLiquidGlassConfig({
     ...preset.config,
     ...overrides,
@@ -953,14 +1276,41 @@ function buildLensNormalMapCacheMeta(obj, localBox, options = {}) {
   const lgCfg = normalizeLiquidGlassConfig(obj.liquidGlass);
   const edgeRefractParam = clamp(lgCfg.edgeRefraction ?? 1.6, 0.2, 4.0);
   const refractNorm = clamp((lgCfg.refraction ?? 34) / 50, 0, 1);
-  const ior = clamp(lgCfg.ior ?? 1.52, 1.0, 2.4);
+  const ior = clamp(lgCfg.ior ?? 1.52, 0.0, 8.0);
+  const iorIncident = clamp(lgCfg.iorIncident ?? 1.0, 0.0, 8.0);
+  const snellThetaDeg = clamp(lgCfg.snellThetaDeg ?? 44, 0, 89);
+  const snellMode = lgCfg.snellMode || 'snell';
+  const snellGainScale = clamp(lgCfg.snellGainScale ?? 1.0, 0.0, 4.0);
+  const fresnelPower = clamp(lgCfg.fresnelPower ?? 5.0, 0.5, 12.0);
+  const tirStrength = clamp(lgCfg.tirStrength ?? 1.0, 0.0, 1.0);
   const thermalMaxTemp = (lgCfg.heatZones || []).reduce((mx, z) => Math.max(mx, z.temp || 0), lgCfg.temperature ?? 20);
   const thermalState = computeGlassThermalState(thermalMaxTemp);
   const meltQ = Math.round(thermalState.meltFactor * 40);
   const thermalTag = meltQ > 0 ? `:mlt${meltQ}` : '';
-  const cacheKey = `${gw}x${gh}:${geomSig}:er${Math.round(edgeRefractParam * 100)}:rf${Math.round(refractNorm * 100)}:ior${Math.round(ior * 100)}${thermalTag}`;
+  const eqTag =
+    iorIncident !== 1.0 || snellMode !== 'snell' || snellGainScale !== 1.0 || tirStrength !== 1.0
+      ? `:n1_${Math.round(iorIncident * 100)}_${snellMode[0]}_k${Math.round(snellGainScale * 100)}_t${Math.round(tirStrength * 100)}`
+      : '';
+  const cacheKey = `${gw}x${gh}:${geomSig}:er${Math.round(edgeRefractParam * 100)}:rf${Math.round(refractNorm * 100)}:ior${Math.round(ior * 100)}${eqTag}${thermalTag}`;
 
-  return { w, h, gw, gh, polys, edgeRefractParam, refractNorm, ior, meltFactor: thermalState.meltFactor, cacheKey };
+  return {
+    w,
+    h,
+    gw,
+    gh,
+    polys,
+    edgeRefractParam,
+    refractNorm,
+    ior,
+    iorIncident,
+    snellThetaDeg,
+    snellMode,
+    snellGainScale,
+    fresnelPower,
+    tirStrength,
+    meltFactor: thermalState.meltFactor,
+    cacheKey,
+  };
 }
 
 const SNELL_REF_THETA_RAD = (44 * Math.PI) / 180;
@@ -968,36 +1318,134 @@ const SNELL_REF_SIN = Math.sin(SNELL_REF_THETA_RAD);
 
 /**
  * Characteristic Snell lateral deviation tan(thetaI - thetaT) for an oblique reference ray.
- * Returns 0 when n2 <= n1 (no refraction bending).
+ * Supports full equation modes: 'snell' (exact), 'paraxial' (linear), and 'hyperbolic' (stylized),
+ * plus custom deviation multiplier `gainScale` (k).
  */
-export function computeSnellDeviation(n2 = 1.52, n1 = 1.0, thetaRefRad = SNELL_REF_THETA_RAD) {
-  const safeN1 = Math.max(1.0, n1);
-  if (n2 <= safeN1 + 1e-4) return 0;
-  const sinI = thetaRefRad === SNELL_REF_THETA_RAD ? SNELL_REF_SIN : Math.sin(thetaRefRad);
-  const thetaT = Math.asin(clamp((sinI * safeN1) / n2, 0, 0.9999));
-  return Math.tan(Math.max(0, thetaRefRad - thetaT));
+export function computeSnellDeviation(n2 = 1.52, n1 = 1.0, thetaRefRad = SNELL_REF_THETA_RAD, options = null) {
+  const safeN1 = Math.max(0.01, Number(n1));
+  const safeN2 = clamp(Number(n2), 0.0, 8.0);
+  const mode = options?.mode || 'snell';
+  const gainScale = clamp(Number.isFinite(Number(options?.gainScale)) ? Number(options.gainScale) : 1.0, 0.0, 4.0);
+  if (gainScale === 0 || Math.abs(safeN2 - safeN1) <= 1e-4) return 0;
+
+  const theta = clamp(Number.isFinite(Number(thetaRefRad)) ? Number(thetaRefRad) : SNELL_REF_THETA_RAD, 0.001, (89 * Math.PI) / 180);
+  const sinI = theta === SNELL_REF_THETA_RAD ? SNELL_REF_SIN : Math.sin(theta);
+
+  if (mode === 'paraxial') {
+    const thetaT = clamp(theta * (safeN1 / Math.max(0.05, safeN2)), 0, Math.PI * 0.495);
+    return Math.max(-1.85, Math.min(2.4, (theta - thetaT) * 1.15)) * gainScale;
+  }
+
+  let dev = 0;
+  if (safeN2 < safeN1) {
+    // Sub-unity / rarer medium regime: ray bends away from normal (bounded before TIR asymptote)
+    const thetaT = Math.asin(clamp((sinI * safeN1) / Math.max(0.05, safeN2), 0, 0.995));
+    dev = -Math.min(1.85, Math.tan(Math.max(0, thetaT - theta)) * 0.45);
+  } else {
+    const thetaT = Math.asin(clamp((sinI * safeN1) / safeN2, 0, 0.9999));
+    dev = Math.tan(Math.max(0, theta - thetaT));
+  }
+  if (mode === 'hyperbolic') {
+    const boost = 1 + Math.min(1.6, Math.abs(safeN2 - safeN1) * 0.35);
+    dev *= boost;
+  }
+  return dev * gainScale;
 }
 
 /**
- * Snell deviation gain normalized relative to crown glass (n = 1.52 -> 1.0, n = 1.0 -> 0.0).
+ * Snell deviation gain normalized relative to crown glass (n2 = 1.52, n1 = 1.0, theta = 44 deg -> 1.0).
  * Shared across normal-field generation, SVG filter export, WebGL2, and Canvas 2D renderers.
  */
-export function computeSnellGain(ior = 1.52, n1 = 1.0) {
-  const crownRef = Math.max(1e-4, computeSnellDeviation(1.52, n1));
-  return computeSnellDeviation(ior, n1) / crownRef;
+export function computeSnellGain(ior = 1.52, n1 = 1.0, options = null) {
+  const crownRef = Math.max(1e-4, computeSnellDeviation(1.52, 1.0, SNELL_REF_THETA_RAD));
+  const thetaRad = options?.thetaRefRad ?? (Number.isFinite(Number(options?.snellThetaDeg)) ? (clamp(Number(options.snellThetaDeg), 0, 89) * Math.PI) / 180 : SNELL_REF_THETA_RAD);
+  return computeSnellDeviation(ior, n1, thetaRad, options) / crownRef;
 }
 
 /**
  * Progressive harmonic displacement scale: natural, gentle, and crystalline across typical values,
  * escalating smoothly into dramatic lens distortion when controls are pushed toward their maximums.
  */
-export function computeHarmonicLensScale(refraction = 24, ior = 1.52, edgeRefraction = 1.45) {
+export function computeHarmonicLensScale(refraction = 24, ior = 1.52, edgeRefraction = 1.45, equationOpts = null) {
   const r = clamp(Number(refraction) || 0, 0, 50);
   const rNorm = r / 50;
   const refractEase = r * (0.40 + 0.82 * Math.pow(rNorm, 1.65));
   const e = clamp(Number(edgeRefraction) || 1.45, 0.2, 4.0);
   const edgeFactor = 0.65 + 0.24 * e + 0.08 * Math.pow(Math.max(0, e - 1.5), 1.4);
-  return refractEase * edgeFactor * computeSnellGain(ior);
+  const n1 = Number.isFinite(Number(equationOpts?.n1 ?? equationOpts?.iorIncident)) ? Number(equationOpts.n1 ?? equationOpts.iorIncident) : 1.0;
+  return refractEase * edgeFactor * computeSnellGain(ior, n1, equationOpts);
+}
+
+/**
+ * Real-time readout of the full Snell-Descartes / Cauchy / Fresnel optical equation.
+ */
+export function evaluateOpticalEquation(cfg = {}) {
+  const n1 = clamp(Number.isFinite(Number(cfg.iorIncident)) ? Number(cfg.iorIncident) : 1.0, 0.0, 8.0);
+  const n2 = clamp(Number.isFinite(Number(cfg.ior)) ? Number(cfg.ior) : 1.52, 0.0, 8.0);
+  const thetaIDeg = clamp(Number.isFinite(Number(cfg.snellThetaDeg)) ? Number(cfg.snellThetaDeg) : 44, 0, 89);
+  const thetaIRad = (thetaIDeg * Math.PI) / 180;
+  const mode = SNELL_MODES.some((m) => m.id === cfg.snellMode) ? cfg.snellMode : 'snell';
+  const gainScale = clamp(Number.isFinite(Number(cfg.snellGainScale)) ? Number(cfg.snellGainScale) : 1.0, 0.0, 4.0);
+  const cauchyB = clamp(Number.isFinite(Number(cfg.cauchyB)) ? Number(cfg.cauchyB) : 0.0, 0.0, 0.25);
+  const fresnelPower = clamp(Number.isFinite(Number(cfg.fresnelPower)) ? Number(cfg.fresnelPower) : 5.0, 0.5, 12.0);
+  const tirStrength = clamp(Number.isFinite(Number(cfg.tirStrength)) ? Number(cfg.tirStrength) : 1.0, 0.0, 1.0);
+
+  const safeN1 = Math.max(0.01, n1);
+  const safeN2 = Math.max(0.01, n2);
+  const eta = safeN1 / safeN2;
+  const sinT = eta * Math.sin(thetaIRad);
+  const isTir = n2 < n1 && sinT >= 1.0;
+  const criticalDeg = n2 < n1 ? Number(((Math.asin(clamp(safeN2 / safeN1, 0, 1)) * 180) / Math.PI).toFixed(1)) : null;
+
+  let thetaTRad = thetaIRad;
+  if (mode === 'paraxial') {
+    thetaTRad = clamp(thetaIRad * eta, 0, Math.PI * 0.5);
+  } else if (isTir) {
+    thetaTRad = Math.PI * 0.5;
+  } else {
+    thetaTRad = Math.asin(clamp(sinT, 0, 1));
+  }
+  const thetaTDeg = Number(((thetaTRad * 180) / Math.PI).toFixed(1));
+
+  const dev = computeSnellDeviation(n2, n1, thetaIRad, { mode, gainScale });
+  const gain = computeSnellGain(n2, n1, { mode, gainScale, thetaRefRad: thetaIRad });
+  const fresnelR0 = Math.pow((safeN1 - safeN2) / Math.max(0.02, safeN1 + safeN2), 2);
+  const cosI = Math.cos(thetaIRad);
+  const fresnelAtTheta = isTir
+    ? clamp(fresnelR0 + (1 - fresnelR0) * tirStrength, 0, 1)
+    : clamp(fresnelR0 + (1 - fresnelR0) * Math.pow(1 - cosI, fresnelPower), 0, 1);
+
+  // Real Cauchy dispersion deltas at R=650nm, G=550nm, B=450nm
+  const cauchyDeltaR = Number((cauchyB * (1 / (0.65 * 0.65) - 1 / (0.55 * 0.55))).toFixed(4));
+  const cauchyDeltaB = Number((cauchyB * (1 / (0.45 * 0.45) - 1 / (0.55 * 0.55))).toFixed(4));
+
+  const formulaText = isTir
+    ? `${n1.toFixed(2)}·sin(${thetaIDeg.toFixed(0)}°) ≥ ${n2.toFixed(2)} → TIR`
+    : mode === 'paraxial'
+      ? `θ₂ = ${thetaIDeg.toFixed(0)}°·(${n1.toFixed(2)}/${n2.toFixed(2)}) = ${thetaTDeg.toFixed(1)}°`
+      : `${n1.toFixed(2)}·sin(${thetaIDeg.toFixed(0)}°) = ${n2.toFixed(2)}·sin(${thetaTDeg.toFixed(1)}°)`;
+
+  return {
+    n1,
+    n2,
+    eta: Number(eta.toFixed(3)),
+    thetaIDeg,
+    thetaTDeg,
+    criticalDeg,
+    isTir,
+    snellDeviation: Number(dev.toFixed(3)),
+    snellGain: Number(gain.toFixed(3)),
+    fresnelR0: Number(fresnelR0.toFixed(3)),
+    fresnelAtTheta: Number(fresnelAtTheta.toFixed(3)),
+    cauchyB,
+    cauchyDeltaR,
+    cauchyDeltaB,
+    fresnelPower,
+    tirStrength,
+    mode,
+    gainScale,
+    formulaText,
+  };
 }
 
 /**
@@ -1014,14 +1462,18 @@ export function computeHarmonicDispersion(dispersion = 0.55) {
  * for an incident ray I = (0, 0, -1) entering a medium of refractive index n2 from n1 = 1.0,
  * plus exact unpolarized Fresnel reflectance/transmittance (Rs, Rp).
  */
-export function solveSnellSurfaceRefraction(slopeX, slopeY, n2 = 1.52, n1 = 1.0) {
-  const safeN2 = Math.max(1.0, n2);
+export function solveSnellSurfaceRefraction(slopeX, slopeY, n2 = 1.52, n1 = 1.0, options = null) {
+  const safeN1 = Math.max(0.01, Number(n1));
+  const safeN2 = clamp(Number(n2), 0.0, 8.0);
+  const mode = options?.mode || 'snell';
+  const gainScale = clamp(Number.isFinite(Number(options?.gainScale)) ? Number(options.gainScale) : 1.0, 0.0, 4.0);
+  const tirStrength = clamp(Number.isFinite(Number(options?.tirStrength)) ? Number(options.tirStrength) : 1.0, 0.0, 1.0);
   const slopeSq = slopeX * slopeX + slopeY * slopeY;
   const cosI = 1 / Math.sqrt(1 + slopeSq);
   const sinISq = Math.max(0, 1 - cosI * cosI);
   const sinI = Math.sqrt(sinISq);
   const thetaI = Math.asin(clamp(sinI, 0, 1));
-  if (Math.abs(safeN2 - n1) <= 1e-6) {
+  if (Math.abs(safeN2 - safeN1) <= 1e-6) {
     return {
       rx: 0,
       ry: 0,
@@ -1031,11 +1483,28 @@ export function solveSnellSurfaceRefraction(slopeX, slopeY, n2 = 1.52, n1 = 1.0)
       thetaT: thetaI,
       fresnelReflectance: 0,
       fresnelTransmittance: 1,
+      isTir: false,
     };
   }
-  const eta = n1 / safeN2;
+  const denomN2 = Math.max(0.05, safeN2);
+  const eta = safeN1 / denomN2;
   const sinTSq = eta * eta * sinISq;
-  const cosT = Math.sqrt(Math.max(0, 1 - sinTSq));
+  if (mode !== 'paraxial' && sinTSq >= 1.0) {
+    // Total internal reflection when entering a rarer medium beyond critical angle
+    const tirMag = 0.65 * tirStrength * gainScale;
+    return {
+      rx: -slopeX * tirMag,
+      ry: -slopeY * tirMag,
+      cosI,
+      cosT: 0,
+      thetaI,
+      thetaT: Math.PI * 0.5,
+      fresnelReflectance: clamp(tirStrength, 0, 1),
+      fresnelTransmittance: clamp(1 - tirStrength, 0, 1),
+      isTir: true,
+    };
+  }
+  const cosT = Math.sqrt(Math.max(0, 1 - Math.min(0.9999, sinTSq)));
 
   // T = eta * I + (eta * cosI - cosT) * N, with N = (-slopeX, -slopeY, 1) * cosI
   const k = eta * cosI - cosT;
@@ -1045,22 +1514,25 @@ export function solveSnellSurfaceRefraction(slopeX, slopeY, n2 = 1.52, n1 = 1.0)
   const absTz = Math.max(0.08, -tz);
 
   // Unpolarized Fresnel reflectance R = 0.5 * (Rs + Rp)
-  const nRatio = safeN2 / Math.max(1.0, n1);
+  const nRatio = denomN2 / safeN1;
   const rsDen = cosI + nRatio * cosT;
   const rpDen = nRatio * cosI + cosT;
   const rs = rsDen > 1e-6 ? Math.pow((cosI - nRatio * cosT) / rsDen, 2) : 0;
   const rp = rpDen > 1e-6 ? Math.pow((nRatio * cosI - cosT) / rpDen, 2) : 0;
   const fresnelReflectance = clamp(0.5 * (rs + rp), 0, 1);
 
+  const modeBoost = mode === 'hyperbolic' ? 1 + Math.min(1.6, Math.abs(safeN2 - safeN1) * 0.35) : mode === 'paraxial' ? 0.92 : 1.0;
+
   return {
-    rx: tx / absTz,
-    ry: ty / absTz,
+    rx: (tx / absTz) * gainScale * modeBoost,
+    ry: (ty / absTz) * gainScale * modeBoost,
     cosI,
     cosT,
     thetaI,
-    thetaT: Math.asin(clamp(Math.sqrt(sinTSq), 0, 1)),
+    thetaT: mode === 'paraxial' ? clamp(thetaI * eta, 0, Math.PI * 0.5) : Math.asin(clamp(Math.sqrt(sinTSq), 0, 1)),
     fresnelReflectance,
     fresnelTransmittance: 1 - fresnelReflectance,
+    isTir: false,
   };
 }
 
@@ -1088,7 +1560,12 @@ export function getCachedGlassLensNormalMapDataUrl(obj, doc, localBox, allowFall
 export function buildGlassLensNormalField(obj, doc, localBox, options = {}) {
   if (!obj || !localBox) return null;
   void doc;
-  const { w, h, gw, gh, polys, edgeRefractParam, refractNorm, ior, meltFactor = 0, cacheKey } = buildLensNormalMapCacheMeta(obj, localBox, options);
+  const {
+    w, h, gw, gh, polys, edgeRefractParam, refractNorm, ior,
+    iorIncident = 1.0, snellMode = 'snell', snellGainScale = 1.0, tirStrength = 1.0,
+    meltFactor = 0, cacheKey,
+  } = buildLensNormalMapCacheMeta(obj, localBox, options);
+  const eqOpts = { mode: snellMode, gainScale: snellGainScale, tirStrength };
   const existing = lruGet(lensNormalFieldCache, cacheKey);
   if (existing) return existing;
 
@@ -1143,7 +1620,7 @@ export function buildGlassLensNormalField(obj, doc, localBox, options = {}) {
   const kSoft = lerp(0.30, 0.06, edgeNorm);
   const slopeGain = (0.76 + 0.66 * edgeRefractParam + 0.18 * Math.pow(Math.max(0, edgeRefractParam - 1.5), 1.35)) * (1 - meltFactor * 0.12);
   const domeCurvature = 0.12 + 0.28 * Math.pow(refractNorm, 1.35) + meltFactor * 0.24;
-  const edgeSnell = solveSnellSurfaceRefraction(slopeGain * 1.9, 0, ior, 1.0);
+  const edgeSnell = solveSnellSurfaceRefraction(slopeGain * 1.9, 0, ior, iorIncident, eqOpts);
   const edgeMaxRefract = Math.hypot(edgeSnell.rx, edgeSnell.ry) * (0.85 + 0.26 * edgeRefractParam);
 
   const evalSdfSample = (px, py) => {
@@ -1240,7 +1717,7 @@ export function buildGlassLensNormalField(obj, doc, localBox, options = {}) {
       return { signedDist, fx: 0, fy: 0, meniscusH: 0 };
     }
 
-    const snell = solveSnellSurfaceRefraction(sx, sy, ior, 1.0);
+    const snell = solveSnellSurfaceRefraction(sx, sy, ior, iorIncident, eqOpts);
     // Physical Snell transmission smoothly moderated by optical thickness (no harsh grazing jump)
     const deflectGain = thicknessNorm * (0.86 + 0.18 * Math.min(2.5, edgeRefractParam));
     const vx = snell.rx * deflectGain;
@@ -1338,14 +1815,24 @@ export function buildLiquidGlassFilterSpec(cfg, localBox, lowComplexity = false,
   const stdDev = Number(((c.blur + thermal.meltFactor * 6) * (lowComplexity ? 0.44 : 0.52)).toFixed(2));
   const refraction = c.refraction;
   const edgeRefract = clamp(c.edgeRefraction ?? 1.45, 0.2, 4.0);
-  const ior = clamp((c.ior ?? 1.52) + thermal.thermoOpticDeltaN, 1.0, 2.45);
-  const snellGain = computeSnellGain(ior);
-  const lensScale = Number(computeHarmonicLensScale(refraction, ior, edgeRefract).toFixed(2));
+  const ior = clamp((c.ior ?? 1.52) + thermal.thermoOpticDeltaN, 0.0, 8.0);
+  const iorIncident = clamp(c.iorIncident ?? 1.0, 0.0, 8.0);
+  const eqOpts = {
+    n1: iorIncident,
+    snellThetaDeg: c.snellThetaDeg ?? 44,
+    mode: c.snellMode || 'snell',
+    gainScale: c.snellGainScale ?? 1.0,
+    fresnelPower: c.fresnelPower ?? 5.0,
+    tirStrength: c.tirStrength ?? 1.0,
+  };
+  const snellGain = computeSnellGain(ior, iorIncident, eqOpts);
+  const lensScale = Number(computeHarmonicLensScale(refraction, ior, edgeRefract, eqOpts).toFixed(2));
+  const absLensScale = Math.abs(lensScale);
   const minDim = Math.max(40, Math.min(localBox.width, localBox.height));
   const baseFreq = Number(clamp(2.4 / minDim, 0.004, 0.026).toFixed(4));
-  const dispPad = lowComplexity ? 0 : Math.min(64, computeHarmonicDispersion(c.dispersion) * 42);
+  const dispPad = lowComplexity ? 0 : Math.min(64, (computeHarmonicDispersion(c.dispersion) + (c.cauchyB || 0) * 6) * 42);
   const thermalPad = lowComplexity ? 0 : thermal.convectionScale * 1.4;
-  const margin = Math.min(240, Math.ceil(c.blur * 1.8 + Math.max(refraction * 1.4, (lensScale + dispPad) * 1.15) + thermalPad + 36));
+  const margin = Math.min(280, Math.ceil(c.blur * 1.8 + Math.max(refraction * 1.4, (absLensScale + dispPad) * 1.15) + thermalPad + 36));
 
   const fx = Number((localBox.minX - margin).toFixed(2));
   const fy = Number((localBox.minY - margin).toFixed(2));
@@ -1354,7 +1841,7 @@ export function buildLiquidGlassFilterSpec(cfg, localBox, lowComplexity = false,
 
   const primitives = [];
   let lastResult = 'SourceGraphic';
-  const hasRefractionPass = refraction > 0.2 && ior > 1.005;
+  const hasRefractionPass = refraction > 0.2 && Math.abs(ior - iorIncident) > 0.005;
   const preBlur = hasRefractionPass ? Number((stdDev * 0.85).toFixed(2)) : stdDev;
 
   if (preBlur > 0.05) {
@@ -1467,18 +1954,24 @@ export function buildLiquidGlassFilterSpec(cfg, localBox, lowComplexity = false,
     if (dispMapId && doChromatic) {
       // Snell + Cauchy wavelength dispersion (n(lambda) = ior + B/lambda^2: blue bends strictly further than red)
       const dispEase = computeHarmonicDispersion(c.dispersion);
-      const deltaN = clamp(dispEase * Math.max(0.08, ior - 1) * 0.22, 0.012, 0.44);
-      const nR = Math.max(1.002, ior - deltaN * 0.45);
-      const nB = ior + deltaN * 0.80;
-      const sfG = Math.max(1e-4, computeSnellDeviation(ior));
-      const cauchyRatioR = computeSnellDeviation(nR) / sfG;
-      const cauchyRatioB = computeSnellDeviation(nB) / sfG;
-      const spread = clamp(primaryScale * dispEase * (0.28 + 0.08 * edgeRefract), 1.2, 54);
-      const rawRedShift = Math.max(spread * 0.62, primaryScale * (1 - cauchyRatioR) + spread * 0.28);
-      const rawBlueShift = Math.max(rawRedShift * 1.42, primaryScale * (cauchyRatioB - 1) + spread * 0.56);
-      const scaleG = Number(primaryScale.toFixed(2));
-      const scaleR = Number(Math.max(0.05, primaryScale - rawRedShift).toFixed(2));
-      const scaleB = Number((primaryScale + Math.max(rawBlueShift, (scaleG - scaleR) * 1.35)).toFixed(2));
+      const cauchyB = clamp(c.cauchyB ?? 0, 0, 0.25);
+      const absPrimary = Math.abs(primaryScale);
+      const signPrimary = primaryScale < 0 ? -1 : 1;
+      const baseDeltaN = clamp(dispEase * Math.max(0.08, Math.abs(ior - iorIncident)) * 0.22, 0.012, 0.72);
+      const cDeltaR = cauchyB > 0 ? cauchyB * (1 / (0.65 * 0.65) - 1 / (0.55 * 0.55)) : 0; // negative
+      const cDeltaB = cauchyB > 0 ? cauchyB * (1 / (0.45 * 0.45) - 1 / (0.55 * 0.55)) : 0; // positive
+      const nR = Math.max(0.05, ior - baseDeltaN * 0.45 + cDeltaR * 1.4);
+      const nB = Math.min(8.0, ior + baseDeltaN * 0.80 + cDeltaB * 1.4);
+      const sfG = Math.max(1e-4, Math.abs(computeSnellDeviation(ior, iorIncident, (eqOpts.snellThetaDeg * Math.PI) / 180, eqOpts)));
+      const cauchyRatioR = Math.abs(computeSnellDeviation(nR, iorIncident, (eqOpts.snellThetaDeg * Math.PI) / 180, eqOpts)) / sfG;
+      const cauchyRatioB = Math.abs(computeSnellDeviation(nB, iorIncident, (eqOpts.snellThetaDeg * Math.PI) / 180, eqOpts)) / sfG;
+      const effDisp = dispEase + cauchyB * 4.0;
+      const spread = clamp(absPrimary * effDisp * (0.28 + 0.08 * edgeRefract), 1.2, 68);
+      const rawRedShift = Math.max(spread * 0.62, absPrimary * Math.max(0, 1 - cauchyRatioR) + spread * 0.28);
+      const rawBlueShift = Math.max(rawRedShift * 1.42, absPrimary * Math.max(0, cauchyRatioB - 1) + spread * 0.56);
+      const scaleG = Number((absPrimary * signPrimary).toFixed(2));
+      const scaleR = Number((Math.max(0.05, absPrimary - rawRedShift) * signPrimary).toFixed(2));
+      const scaleB = Number(((absPrimary + Math.max(rawBlueShift, (absPrimary - Math.abs(scaleR)) * 1.35)) * signPrimary).toFixed(2));
 
       // Green channel (optical center reference)
       primitives.push({
@@ -2011,19 +2504,20 @@ export function computeRefractedBackgroundLights(glassObj, doc, options = {}) {
     const zSep = Math.max(24, localRadius * 0.68);
     const cosIncidence = clamp(zSep / Math.hypot(dLocal, zSep), 0.18, 1);
     const sinIncidence = Math.sqrt(Math.max(0, 1 - cosIncidence * cosIncidence));
-    const ior = clamp(cfg.ior ?? 1.52, 1.0, 2.4);
+    const ior = clamp(cfg.ior ?? 1.52, 0.0, 8.0);
+    const safeIor = Math.max(0.05, ior);
     const thetaI = Math.acos(cosIncidence);
-    const thetaT = Math.asin(clamp(sinIncidence / ior, 0, 0.999));
+    const thetaT = Math.asin(clamp(sinIncidence / safeIor, 0, 0.999));
     const cosT = Math.cos(thetaT);
-    const snellDeflect = 2 * Math.max(0, thetaI - thetaT);
-    const snellBendGain = clamp(snellDeflect / 0.44, 0, 2.1);
+    const snellDeflect = 2 * Math.abs(thetaI - thetaT);
+    const snellBendGain = clamp(snellDeflect / 0.44, 0, 2.8);
 
-    const rsDen = cosIncidence + ior * cosT;
-    const rpDen = ior * cosIncidence + cosT;
-    const rs = rsDen > 1e-6 ? Math.pow((cosIncidence - ior * cosT) / rsDen, 2) : 0;
-    const rp = rpDen > 1e-6 ? Math.pow((ior * cosIncidence - cosT) / rpDen, 2) : 0;
+    const rsDen = cosIncidence + safeIor * cosT;
+    const rpDen = safeIor * cosIncidence + cosT;
+    const rs = rsDen > 1e-6 ? Math.pow((cosIncidence - safeIor * cosT) / rsDen, 2) : 0;
+    const rp = rpDen > 1e-6 ? Math.pow((safeIor * cosIncidence - cosT) / rpDen, 2) : 0;
     const fresnelReflect = clamp(0.5 * (rs + rp), 0, 1);
-    const fresnelTransmit = clamp(1 - fresnelReflect, 0.22, 1.0);
+    const fresnelTransmit = clamp(1 - fresnelReflect, 0.18, 1.0);
     const edgeFocusGain = clamp(0.76 + 0.18 * (cfg.edgeRefraction ?? 1.45), 0.68, 1.65) * (0.58 + 0.52 * snellBendGain);
 
     const pathLength = Math.max(8, Math.min(halfW, halfH) * 1.6);

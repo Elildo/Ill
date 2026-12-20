@@ -1,0 +1,436 @@
+/* ==========================================================================
+   IllustraApp — Sistema Centralizado de Temas & Identidade Visual
+   Identidade oficial: #1E2028 (fundo) | #8752FC (primária) | #C7FC52 (secundária)
+   ========================================================================== */
+
+:root {
+  --brand-bg: #1e2028;
+  --brand-primary: #8752fc;
+  --brand-primary-hover: #996bff;
+  --brand-secondary: #c7fc52;
+  --brand-secondary-soft: rgba(199, 252, 82, 0.16);
+}
+
+/* 1. ORIGINAL (Grafite Oficial IllustraApp) */
+html.theme-original {
+  color-scheme: dark;
+  --bg-canvas: #1e2028;
+  --bg-canvas-dot: rgba(255, 255, 255, 0.055);
+  --bg-surface: #171920;
+  --bg-elevated: #232630;
+  --bg-input: #2a2d39;
+  --bg-hover: #323644;
+  --border-subtle: rgba(255, 255, 255, 0.075);
+  --border-strong: rgba(255, 255, 255, 0.14);
+  --border-accent: rgba(135, 82, 252, 0.55);
+  --hairline-inner: rgba(255, 255, 255, 0.06);
+  --glass-surface: rgba(23, 25, 32, 0.90);
+  --glass-elevated: rgba(35, 38, 48, 0.94);
+  --backdrop-scrim: rgba(10, 11, 16, 0.70);
+  --text-primary: #f4f5f9;
+  --text-secondary: #b0b6c7;
+  --text-muted: #798196;
+  --accent-primary: #8752fc;
+  --accent-bright: #a67dff;
+  --accent-secondary: #c7fc52;
+  --accent-soft: rgba(135, 82, 252, 0.18);
+  --accent-glow: rgba(135, 82, 252, 0.36);
+  --ruler-bg: #15171e;
+  --ruler-tick: #656c80;
+  --shadow-sm: 0 2px 8px rgba(0, 0, 0, 0.32);
+  --shadow-md: 0 12px 28px rgba(0, 0, 0, 0.44);
+  --shadow-lg: 0 22px 54px rgba(0, 0, 0, 0.62);
+}
+
+/* 2. LIQUID GLASS LIGHT (extensão coesa sobre html.liquid-glass) */
+html.theme-liquid-glass-light {
+  color-scheme: light;
+  --accent-primary: #6c3ef4;
+  --accent-bright: #5327d9;
+  --accent-secondary: #84c900;
+  --brand-secondary-soft: rgba(132, 201, 0, 0.18);
+  --accent-soft: rgba(108, 62, 244, 0.14);
+  --accent-glow: rgba(108, 62, 244, 0.28);
+  --border-accent: rgba(108, 62, 244, 0.38);
+}
+
+/* 3. LIQUID GLASS DARK (extensão coesa sobre html.liquid-glass-heavy) */
+html.theme-liquid-glass-dark {
+  color-scheme: dark;
+  --accent-primary: #8752fc;
+  --accent-bright: #b18dff;
+  --accent-secondary: #c7fc52;
+  --brand-secondary-soft: rgba(199, 252, 82, 0.18);
+  --accent-soft: rgba(135, 82, 252, 0.22);
+  --accent-glow: rgba(135, 82, 252, 0.42);
+  --border-accent: rgba(135, 82, 252, 0.56);
+}
+
+/* 4. LIQUID CONTROLS LIGHT — Interface limpa com controles de vidro 3D */
+html.theme-liquid-controls-light {
+  color-scheme: light;
+  --bg-canvas: #e5e9f2;
+  --bg-canvas-dot: rgba(30, 32, 40, 0.08);
+  --bg-surface: #f4f6fb;
+  --bg-elevated: #ffffff;
+  --bg-input: #eef1f7;
+  --bg-hover: #e2e7f2;
+  --border-subtle: rgba(15, 23, 42, 0.10);
+  --border-strong: rgba(15, 23, 42, 0.18);
+  --border-accent: rgba(135, 82, 252, 0.48);
+  --hairline-inner: rgba(255, 255, 255, 0.90);
+  --glass-surface: rgba(244, 246, 251, 0.94);
+  --glass-elevated: rgba(255, 255, 255, 0.97);
+  --backdrop-scrim: rgba(15, 23, 42, 0.36);
+  --text-primary: #141720;
+  --text-secondary: #434b5f;
+  --text-muted: #6e778d;
+  --accent-primary: #743ff7;
+  --accent-bright: #5e2be0;
+  --accent-secondary: #76b800;
+  --accent-soft: rgba(116, 63, 247, 0.12);
+  --accent-glow: rgba(116, 63, 247, 0.25);
+  --ruler-bg: #eceff6;
+  --ruler-tick: #7f889e;
+  --shadow-sm: 0 2px 6px rgba(15, 23, 42, 0.07);
+  --shadow-md: 0 10px 26px rgba(15, 23, 42, 0.10);
+  --shadow-lg: 0 20px 48px rgba(15, 23, 42, 0.16);
+}
+
+/* 5. LIQUID CONTROLS DARK — Grafite #1E2028 com controles de vidro 3D */
+html.theme-liquid-controls-dark {
+  color-scheme: dark;
+  --bg-canvas: #1e2028;
+  --bg-canvas-dot: rgba(255, 255, 255, 0.055);
+  --bg-surface: #171921;
+  --bg-elevated: #222530;
+  --bg-input: #14161d;
+  --bg-hover: #2d3140;
+  --border-subtle: rgba(255, 255, 255, 0.09);
+  --border-strong: rgba(255, 255, 255, 0.16);
+  --border-accent: rgba(135, 82, 252, 0.58);
+  --hairline-inner: rgba(255, 255, 255, 0.10);
+  --glass-surface: rgba(23, 25, 33, 0.94);
+  --glass-elevated: rgba(34, 37, 48, 0.96);
+  --backdrop-scrim: rgba(8, 10, 14, 0.68);
+  --text-primary: #f4f6fb;
+  --text-secondary: #b4bacb;
+  --text-muted: #7c8499;
+  --accent-primary: #8752fc;
+  --accent-bright: #aa82ff;
+  --accent-secondary: #c7fc52;
+  --accent-soft: rgba(135, 82, 252, 0.20);
+  --accent-glow: rgba(135, 82, 252, 0.40);
+  --ruler-bg: #15171e;
+  --ruler-tick: #697188;
+  --shadow-sm: 0 3px 10px rgba(0, 0, 0, 0.36);
+  --shadow-md: 0 12px 30px rgba(0, 0, 0, 0.48);
+  --shadow-lg: 0 24px 56px rgba(0, 0, 0, 0.66);
+}
+
+/* 6. PERFORMANCE MODE — Máxima fluidez, zero blur caro, contraste limpo */
+html.theme-performance {
+  color-scheme: dark;
+  --bg-canvas: #1c1e24;
+  --bg-canvas-dot: rgba(255, 255, 255, 0.04);
+  --bg-surface: #16181e;
+  --bg-elevated: #20232b;
+  --bg-input: #272b35;
+  --bg-hover: #2f3440;
+  --border-subtle: rgba(255, 255, 255, 0.08);
+  --border-strong: rgba(255, 255, 255, 0.14);
+  --border-accent: #8752fc;
+  --hairline-inner: transparent;
+  --glass-surface: #16181e;
+  --glass-elevated: #20232b;
+  --backdrop-scrim: rgba(10, 11, 15, 0.78);
+  --text-primary: #f2f4f8;
+  --text-secondary: #aab1c2;
+  --text-muted: #767e92;
+  --accent-primary: #8752fc;
+  --accent-bright: #a47bff;
+  --accent-secondary: #c7fc52;
+  --accent-soft: rgba(135, 82, 252, 0.18);
+  --accent-glow: rgba(135, 82, 252, 0.20);
+  --ruler-bg: #14161b;
+  --ruler-tick: #5d6475;
+  --shadow-sm: none;
+  --shadow-md: 0 4px 12px rgba(0, 0, 0, 0.30);
+  --shadow-lg: 0 8px 20px rgba(0, 0, 0, 0.38);
+}
+
+/* Destaque secundário oficial (#C7FC52) aplicado sutilmente para hierarquia */
+:is(html.theme-original, html.theme-liquid-glass-dark, html.theme-liquid-controls-dark, html.theme-performance)
+  .studio-tool-btn[data-active="true"]::after {
+  content: '';
+  position: absolute;
+  left: 3px;
+  top: 24%;
+  bottom: 24%;
+  width: 2.5px;
+  border-radius: 99px;
+  background: var(--accent-secondary);
+}
+
+.studio-tool-btn {
+  position: relative;
+}
+
+/* Destaque secundário para status ativos/badges importantes */
+.pf-info-val[data-ok="true"],
+.lg-obj-switch[data-on="true"] {
+  border-color: rgba(199, 252, 82, 0.42);
+}
+
+/* Camadas de composição controladas: blur apenas em superfícies principais */
+:is(html.theme-liquid-glass-light, html.theme-liquid-glass-dark)
+  :is(.studio-topbar, .studio-tool-rail, .studio-inspector, .studio-dock, .modal-dialog, .oc-floating-panel, .pf-floating-panel, .props-floating-panel, .layer-ctx-menu, .layer-ctx-sheet) {
+  will-change: auto;
+  contain: layout style;
+}
+
+/* Garante ausência de blur custoso dentro de centenas de botões/itens de lista */
+:is(html.theme-liquid-glass-light, html.theme-liquid-glass-dark)
+  :is(.layer-row, .layer-item, .studio-tool-btn, .studio-btn, .menu-item) {
+  backdrop-filter: none !important;
+  -webkit-backdrop-filter: none !important;
+}
+
+/* Desativação limpa de efeitos caros em Performance Mode, Low-GPU e Android WebView */
+:is(html.theme-performance, html.low-gpu, html[data-perf-level="max"], html[data-adaptive-quality="low"])
+  :is(.studio-topbar, .studio-tool-rail, .studio-inspector, .studio-dock, .modal-dialog, .oc-floating-panel, .pf-floating-panel, .props-floating-panel, .layer-ctx-menu, .layer-ctx-sheet, .node-ctx-bar, .floating-pill, .sel-dial-switcher) {
+  backdrop-filter: none !important;
+  -webkit-backdrop-filter: none !important;
+}
+
+html.theme-performance * {
+  transition-duration: 0.04s !important;
+  animation-duration: 0.05s !important;
+}
+
+html[data-perf-level="high"] :is(.oc-floating-panel, .pf-floating-panel, .props-floating-panel, .node-ctx-bar) {
+  backdrop-filter: blur(8px);
+  -webkit-backdrop-filter: blur(8px);
+}
+
+/* Reduz custo de sombra/repintura durante arraste, zoom ou pan ativo */
+html[data-interacting="true"] :is(.studio-inspector, .studio-dock, .studio-topbar, .oc-floating-panel, .pf-floating-panel) {
+  box-shadow: var(--shadow-sm) !important;
+}
+
+/* Fallback seguro para navegadores / Android WebView sem suporte a backdrop-filter */
+@supports not ((backdrop-filter: blur(4px)) or (-webkit-backdrop-filter: blur(4px))) {
+  :is(html.theme-liquid-glass-light, html.liquid-glass) {
+    --bg-surface: rgba(246, 249, 255, 0.96);
+    --bg-elevated: #ffffff;
+    --glass-surface: rgba(246, 249, 255, 0.96);
+    --glass-elevated: #ffffff;
+  }
+  :is(html.theme-liquid-glass-dark, html.liquid-glass-heavy) {
+    --bg-surface: rgba(16, 22, 36, 0.96);
+    --bg-elevated: rgba(22, 30, 48, 0.98);
+    --glass-surface: rgba(16, 22, 36, 0.96);
+    --glass-elevated: rgba(22, 30, 48, 0.98);
+  }
+}
+
+/* Tabs & preview card para o novo editor Liquid Glass de 5 abas */
+.lg-tabs-row {
+  display: grid;
+  grid-template-columns: repeat(5, minmax(0, 1fr));
+  gap: 3px;
+  padding: 3px;
+  border-radius: 9px;
+  background: var(--bg-input);
+  border: 1px solid var(--border-subtle);
+  margin: 4px 0 6px;
+}
+
+.lg-tab-btn {
+  border: none;
+  background: transparent;
+  color: var(--text-muted);
+  font-size: 9.5px;
+  font-weight: 700;
+  padding: 5px 2px;
+  border-radius: 6px;
+  cursor: pointer;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  transition: background-color 0.14s ease, color 0.14s ease;
+}
+
+.lg-tab-btn:hover {
+  color: var(--text-primary);
+  background: var(--bg-hover);
+}
+
+.lg-tab-btn[data-active="true"] {
+  background: var(--accent-primary);
+  color: #ffffff;
+  box-shadow: 0 2px 8px var(--accent-glow);
+}
+
+.lg-material-preview {
+  position: relative;
+  height: 54px;
+  border-radius: 11px;
+  overflow: hidden;
+  border: 1px solid var(--border-strong);
+  background:
+    radial-gradient(circle at 22% 30%, #8752fc 0%, transparent 45%),
+    radial-gradient(circle at 78% 72%, #c7fc52 0%, transparent 44%),
+    linear-gradient(135deg, #0f172a 0%, #1e293b 50%, #334155 100%);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  margin-bottom: 6px;
+}
+
+.lg-material-preview-lens {
+  width: 68%;
+  height: 36px;
+  border-radius: 999px;
+  border: 1.5px solid rgba(255, 255, 255, 0.72);
+  box-shadow:
+    inset 0 2px 4px rgba(255, 255, 255, 0.55),
+    inset 0 -3px 8px rgba(0, 0, 0, 0.25),
+    0 6px 14px rgba(0, 0, 0, 0.35);
+}
+
+.lg-action-strip {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 4px;
+  margin-top: 6px;
+}
+
+.lg-action-strip .studio-btn {
+  padding: 4px 5px;
+  font-size: 10px;
+  height: 26px;
+}
+
+.lg-custom-preset-row {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  margin-top: 6px;
+}
+
+.lg-custom-preset-row .studio-input {
+  flex: 1;
+  min-width: 0;
+  height: 26px;
+  font-size: 11px;
+  padding: 0 7px;
+}
+
+/* Melhorias responsivas para telas ~6.7" mobile */
+@media (max-width: 767px) {
+  .lg-tab-btn {
+    font-size: 10px;
+    padding: 7px 2px;
+    min-height: 32px;
+  }
+  .lg-action-strip .studio-btn {
+    min-height: 34px;
+    font-size: 10.5px;
+  }
+  .pf-floating-panel.mobile,
+  .oc-floating-panel.mobile {
+    bottom: calc(64px + var(--safe-bottom));
+  }
+}
+
+/* ── Live Optical Equation Card (Snell-Descartes / Cauchy / Fresnel) ── */
+.optical-eq-card {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 8px;
+  margin-top: 6px;
+  border-radius: 10px;
+  border: 1px solid var(--border);
+  background: color-mix(in srgb, var(--surface-2) 86%, var(--primary) 14%);
+}
+
+.optical-eq-formula {
+  font-family: 'JetBrains Mono', ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--text);
+  padding: 5px 8px;
+  border-radius: 7px;
+  background: color-mix(in srgb, var(--bg-app) 75%, transparent);
+  border: 1px solid var(--border);
+  text-align: center;
+  letter-spacing: 0.01em;
+}
+
+.optical-eq-formula[data-tir='true'] {
+  color: #f59e0b;
+  border-color: rgba(245, 158, 11, 0.45);
+  background: rgba(245, 158, 11, 0.10);
+}
+
+.optical-eq-metrics {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 4px;
+}
+
+.optical-eq-metric {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  padding: 4px 3px;
+  border-radius: 6px;
+  border: 1px solid var(--border);
+  background: color-mix(in srgb, var(--surface) 75%, transparent);
+}
+
+.optical-eq-metric-label {
+  font-size: 9px;
+  color: var(--text-muted);
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+}
+
+.optical-eq-metric-val {
+  font-family: 'JetBrains Mono', ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-size: 10.5px;
+  font-weight: 600;
+  color: var(--text);
+}
+
+.optical-eq-chips {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 4px;
+}
+
+.optical-eq-chip {
+  height: 24px;
+  border-radius: 6px;
+  border: 1px solid var(--border);
+  background: var(--surface-2);
+  color: var(--text-muted);
+  font-size: 10px;
+  font-weight: 500;
+  cursor: pointer;
+  transition: background 120ms ease, color 120ms ease, border-color 120ms ease;
+}
+
+.optical-eq-chip:hover {
+  color: var(--text);
+  border-color: var(--border-strong);
+}
+
+.optical-eq-chip[data-active='true'] {
+  color: #fff;
+  background: var(--primary);
+  border-color: var(--primary);
+}
+

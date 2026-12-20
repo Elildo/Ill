@@ -37,11 +37,17 @@ import {
   GLASS_MAX_TEMP_C,
   GLASS_MIN_TEMP_C,
   GLASS_THERMAL_PRESETS,
+  INCIDENT_MEDIUM_PRESETS,
   LIQUID_GLASS_PRESETS,
+  SNELL_MODES,
   canObjectUseLiquidGlass,
   computeGlassThermalState,
   createLiquidGlassFromPreset,
+  deleteCustomLiquidGlassPreset,
+  evaluateOpticalEquation,
+  loadCustomLiquidGlassPresets,
   normalizeLiquidGlassConfig,
+  saveCustomLiquidGlassPreset,
 } from '../geometry/liquidGlassEngine.js';
 import { connectObjectsWithVertexSegments } from '../geometry/objectConnectNN.js';
 import { performStrokeAwareBooleanOperation, shouldCutWithStroke } from '../geometry/objectCutterEngine.js';
@@ -123,6 +129,8 @@ export function createPropertiesPanel(callbacks) {
 
   let cat = 'tudo';
   let proportionalScale = true;
+  let lgActiveTab = 'material'; // 'geometry' | 'material' | 'lighting' | 'advanced' | 'presets'
+  let lgClipboard = null;
   let scaleObjectsOnArtResize = true;
 
   function clonePreviewObjectTree(sourceObj, doc, draftStroke) {
@@ -3833,434 +3841,447 @@ export function createPropertiesPanel(callbacks) {
           ])
         );
 
-        // 6 Predefinições visuais 1-clique
-        const presetGrid = el('div', { className: 'lg-obj-preset-grid' });
-        LIQUID_GLASS_PRESETS.forEach((p) => {
-          const isCurrent = lgCfg.enabled && lgCfg.presetId === p.id;
-          presetGrid.appendChild(
-            el(
-              'button',
-              {
-                type: 'button',
-                className: 'lg-obj-preset-btn',
-                'data-active': String(isCurrent),
-                'data-lg-obj-preset': p.id,
-                title: `Aplicar estilo ${p.name}`,
-                onClick: () => {
-                  updateSelected((o) => {
-                    if (!canObjectUseLiquidGlass(o)) return;
-                    const keepPrev = Boolean(o.liquidGlass?.keepObjectFill);
-                    o.liquidGlass = createLiquidGlassFromPreset(p.id, { keepObjectFill: keepPrev });
-                  }, `Liquid Glass: ${p.name}`);
-                },
-              },
-              [
-                el('span', { className: 'lg-obj-swatch', style: { background: p.swatch } }),
-                el('span', { style: { overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' } }, p.shortName),
-              ]
-            )
-          );
-        });
-        lgCard.appendChild(presetGrid);
-
+        // Pré-visualização ao vivo do material óptico
         if (lgCfg.enabled) {
-          const makeLgSlider = ({ propKey, label, min, max, step = 1, value, displayFn, parseFn, commitLabel }) => {
-            const fmtVal = displayFn ? displayFn(value) : String(value);
-            const valSpan = el('span', { className: 'font-mono-num', style: { color: 'var(--text-primary)', fontWeight: '600' } }, fmtVal);
-            return el('div', { style: { display: 'flex', flexDirection: 'column', gap: '3px' } }, [
-              el('div', { style: { display: 'flex', alignItems: 'center', justifyContent: 'space-between', fontSize: '11px' } }, [
-                el('span', { style: { color: 'var(--text-secondary)' } }, label),
-                valSpan,
-              ]),
+          const previewTint = lgCfg.tintColor || '#FFFFFF';
+          const previewLens = el('div', {
+            className: 'lg-material-preview-lens',
+            style: {
+              background: `linear-gradient(${lgCfg.specularAngle}deg, rgba(255,255,255,${Math.min(0.85, lgCfg.specularIntensity * 0.72)}) 0%, ${previewTint}${Math.round(Math.min(1, lgCfg.tintOpacity) * 255).toString(16).padStart(2, '0')} 52%, rgba(0,0,0,${Math.min(0.55, (lgCfg.innerShadowOpacity ?? 0.16) + (lgCfg.absorption ?? 0) * 0.35)}) 100%)`,
+              backdropFilter: `blur(${Math.min(18, Math.round(lgCfg.blur * 0.55))}px) saturate(${Math.round(lgCfg.saturation * 100)}%) brightness(${Math.round(lgCfg.brightness * 100)}%)`,
+              borderColor: lgCfg.edgeColor || '#FFFFFF',
+              borderWidth: `${Math.max(1, Math.min(4, lgCfg.edgeThickness))}px`,
+              borderRadius: lgCfg.cornerRadius > 0 ? `${Math.min(40, lgCfg.cornerRadius)}px` : '999px',
+            },
+          });
+          lgCard.appendChild(el('div', { className: 'lg-material-preview', title: 'Pré-visualização do material óptico' }, [previewLens]));
+        }
+
+        // Navegação em 5 abas: Geometria | Material | Iluminação | Avançado | Presets
+        const lgTabsDef = [
+          { id: 'geometry', label: 'Geom.' },
+          { id: 'material', label: 'Material' },
+          { id: 'lighting', label: 'Luz' },
+          { id: 'advanced', label: 'Avanç.' },
+          { id: 'presets', label: 'Presets' },
+        ];
+        lgCard.appendChild(
+          el(
+            'div',
+            { className: 'lg-tabs-row', 'data-lg-tabs': 'true' },
+            lgTabsDef.map((tab) =>
+              el(
+                'button',
+                {
+                  type: 'button',
+                  className: 'lg-tab-btn',
+                  'data-active': String(lgActiveTab === tab.id),
+                  'data-lg-tab': tab.id,
+                  onClick: () => {
+                    lgActiveTab = tab.id;
+                    render();
+                  },
+                },
+                tab.label
+              )
+            )
+          )
+        );
+
+        const makeLgSlider = ({ propKey, label, min, max, step = 1, value, displayFn, parseFn, commitLabel }) => {
+          const fmtVal = displayFn ? displayFn(value) : String(value);
+          const valSpan = el('span', { className: 'font-mono-num', style: { color: 'var(--text-primary)', fontWeight: '600' } }, fmtVal);
+          return el('div', { style: { display: 'flex', flexDirection: 'column', gap: '3px' } }, [
+            el('div', { style: { display: 'flex', alignItems: 'center', justifyContent: 'space-between', fontSize: '11px' } }, [
+              el('span', { style: { color: 'var(--text-secondary)' } }, label),
+              valSpan,
+            ]),
+            el('input', {
+              type: 'range',
+              min: String(min),
+              max: String(max),
+              step: String(step),
+              value: String(value),
+              'data-lg-obj-prop': propKey,
+              style: { width: '100%', accentColor: 'var(--accent-primary)', cursor: 'pointer' },
+              onInput: (e) => {
+                const raw = Number(e.target.value);
+                const parsed = parseFn ? parseFn(raw) : raw;
+                valSpan.textContent = displayFn ? displayFn(raw) : String(raw);
+                previewSelected((o) => {
+                  if (!canObjectUseLiquidGlass(o)) return;
+                  o.liquidGlass = normalizeLiquidGlassConfig({ ...(o.liquidGlass || lgCfg), enabled: true, [propKey]: parsed });
+                });
+              },
+              onChange: (e) => {
+                const raw = Number(e.target.value);
+                const parsed = parseFn ? parseFn(raw) : raw;
+                updateSelected((o) => {
+                  if (!canObjectUseLiquidGlass(o)) return;
+                  o.liquidGlass = normalizeLiquidGlassConfig({ ...(o.liquidGlass || lgCfg), enabled: true, [propKey]: parsed });
+                }, commitLabel);
+              },
+            }),
+          ]);
+        };
+
+        const makeLgColorRow = (propKey, label, currentHex, commitLabel) => {
+          const hexLbl = el('span', { className: 'font-mono-num', style: { fontSize: '10.5px', color: 'var(--text-secondary)' } }, String(currentHex || '#FFFFFF').toUpperCase());
+          return el('div', { className: 'lg-obj-color-row' }, [
+            el('span', {}, label),
+            el('div', { className: 'lg-obj-color-pick' }, [
+              hexLbl,
               el('input', {
-                type: 'range',
-                min: String(min),
-                max: String(max),
-                step: String(step),
-                value: String(value),
+                type: 'color',
+                value: currentHex || '#FFFFFF',
                 'data-lg-obj-prop': propKey,
-                style: { width: '100%', accentColor: 'var(--accent-primary)', cursor: 'pointer' },
                 onInput: (e) => {
-                  const raw = Number(e.target.value);
-                  const parsed = parseFn ? parseFn(raw) : raw;
-                  valSpan.textContent = displayFn ? displayFn(raw) : String(raw);
+                  hexLbl.textContent = e.target.value.toUpperCase();
                   previewSelected((o) => {
                     if (!canObjectUseLiquidGlass(o)) return;
-                    o.liquidGlass = normalizeLiquidGlassConfig({ ...(o.liquidGlass || lgCfg), enabled: true, [propKey]: parsed });
+                    o.liquidGlass = normalizeLiquidGlassConfig({ ...(o.liquidGlass || lgCfg), enabled: true, [propKey]: e.target.value });
                   });
                 },
                 onChange: (e) => {
-                  const raw = Number(e.target.value);
-                  const parsed = parseFn ? parseFn(raw) : raw;
                   updateSelected((o) => {
                     if (!canObjectUseLiquidGlass(o)) return;
-                    o.liquidGlass = normalizeLiquidGlassConfig({ ...(o.liquidGlass || lgCfg), enabled: true, [propKey]: parsed });
+                    o.liquidGlass = normalizeLiquidGlassConfig({ ...(o.liquidGlass || lgCfg), enabled: true, [propKey]: e.target.value });
                   }, commitLabel);
                 },
               }),
-            ]);
-          };
+            ]),
+          ]);
+        };
 
-          const makeLgColorRow = (propKey, label, currentHex, commitLabel) => {
-            const hexLbl = el('span', { className: 'font-mono-num', style: { fontSize: '10.5px', color: 'var(--text-secondary)' } }, String(currentHex || '#FFFFFF').toUpperCase());
-            return el('div', { className: 'lg-obj-color-row' }, [
-              el('span', {}, label),
-              el('div', { className: 'lg-obj-color-pick' }, [
-                hexLbl,
-                el('input', {
-                  type: 'color',
-                  value: currentHex || '#FFFFFF',
-                  'data-lg-obj-prop': propKey,
-                  onInput: (e) => {
-                    hexLbl.textContent = e.target.value.toUpperCase();
-                    previewSelected((o) => {
-                      if (!canObjectUseLiquidGlass(o)) return;
-                      o.liquidGlass = normalizeLiquidGlassConfig({ ...(o.liquidGlass || lgCfg), enabled: true, [propKey]: e.target.value });
-                    });
-                  },
-                  onChange: (e) => {
+        // Conteúdo por aba (mantendo controles acessíveis e organizados)
+        if (lgActiveTab === 'presets') {
+          const allPresets = [...LIQUID_GLASS_PRESETS, ...loadCustomLiquidGlassPresets()];
+          const presetGrid = el('div', { className: 'lg-obj-preset-grid' });
+          allPresets.forEach((p) => {
+            const isCurrent = lgCfg.enabled && lgCfg.presetId === p.id;
+            const isCustom = String(p.id).startsWith('custom_');
+            presetGrid.appendChild(
+              el(
+                'button',
+                {
+                  type: 'button',
+                  className: 'lg-obj-preset-btn',
+                  'data-active': String(isCurrent),
+                  'data-lg-obj-preset': p.id,
+                  title: isCustom ? `Preset personalizado: ${p.name} (Alt+clique para remover)` : `Aplicar estilo ${p.name}`,
+                  onClick: (e) => {
+                    if (isCustom && e.altKey) {
+                      deleteCustomLiquidGlassPreset(p.id);
+                      callbacks.onNotify?.(`Preset "${p.name}" removido.`, 'info');
+                      render();
+                      return;
+                    }
                     updateSelected((o) => {
                       if (!canObjectUseLiquidGlass(o)) return;
-                      o.liquidGlass = normalizeLiquidGlassConfig({ ...(o.liquidGlass || lgCfg), enabled: true, [propKey]: e.target.value });
-                    }, commitLabel);
+                      const keepPrev = Boolean(o.liquidGlass?.keepObjectFill);
+                      o.liquidGlass = createLiquidGlassFromPreset(p.id, { keepObjectFill: keepPrev });
+                    }, `Liquid Glass: ${p.name}`);
                   },
-                }),
-              ]),
-            ]);
-          };
+                },
+                [
+                  el('span', { className: 'lg-obj-swatch', style: { background: p.swatch } }),
+                  el('span', { style: { overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' } }, p.shortName),
+                ]
+              )
+            );
+          });
+          lgCard.appendChild(presetGrid);
 
-          // Grupo 1: Óptica & Refração
+          // Salvar preset personalizado
+          const nameInput = el('input', {
+            type: 'text',
+            className: 'studio-input',
+            placeholder: 'Nome do novo preset...',
+          });
           lgCard.appendChild(
-            el('div', { className: 'lg-obj-group' }, [
-              el('div', { className: 'lg-obj-group-title' }, 'Óptica & Refração'),
-              makeLgSlider({
-                propKey: 'blur',
-                label: 'Desfoque (Blur)',
-                min: 0,
-                max: 60,
-                step: 1,
-                value: Math.round(lgCfg.blur),
-                displayFn: (v) => `${Math.round(v)} px`,
-                commitLabel: 'Liquid Glass: Desfoque',
-              }),
-              makeLgSlider({
-                propKey: 'refraction',
-                label: 'Refração Líquida',
-                min: 0,
-                max: 50,
-                step: 1,
-                value: Math.round(lgCfg.refraction),
-                displayFn: (v) => `${Math.round(v)}`,
-                commitLabel: 'Liquid Glass: Refração',
-              }),
-              makeLgSlider({
-                propKey: 'ior',
-                label: 'Índice de Refração (Snell)',
-                min: 100,
-                max: 240,
-                step: 2,
-                value: Math.round((lgCfg.ior ?? 1.52) * 100),
-                displayFn: (v) => `${(v / 100).toFixed(2)} n`,
-                parseFn: (v) => v / 100,
-                commitLabel: 'Liquid Glass: Índice de Refração (Snell)',
-              }),
-              makeLgSlider({
-                propKey: 'edgeRefraction',
-                label: 'Refração na Borda',
-                min: 20,
-                max: 400,
-                step: 10,
-                value: Math.round((lgCfg.edgeRefraction ?? 1.6) * 100),
-                displayFn: (v) => `${Math.round(v)}%`,
-                parseFn: (v) => v / 100,
-                commitLabel: 'Liquid Glass: Refração na Borda',
-              }),
-              makeLgSlider({
-                propKey: 'lightRefraction',
-                label: 'Refração de Luz do Fundo',
-                min: 0,
-                max: 250,
-                step: 5,
-                value: Math.round((lgCfg.lightRefraction ?? 1.45) * 100),
-                displayFn: (v) => `${Math.round(v)}%`,
-                parseFn: (v) => v / 100,
-                commitLabel: 'Liquid Glass: Refração de Luz',
-              }),
-              makeLgSlider({
-                propKey: 'dispersion',
-                label: 'Dispersão Cromática',
-                min: 0,
-                max: 250,
-                step: 5,
-                value: Math.round(lgCfg.dispersion * 100),
-                displayFn: (v) => `${Math.round(v)}%`,
-                parseFn: (v) => v / 100,
-                commitLabel: 'Liquid Glass: Dispersão',
-              }),
-              makeLgSlider({
-                propKey: 'saturation',
-                label: 'Saturação do Fundo',
-                min: 40,
-                max: 280,
-                step: 5,
-                value: Math.round(lgCfg.saturation * 100),
-                displayFn: (v) => `${Math.round(v)}%`,
-                parseFn: (v) => v / 100,
-                commitLabel: 'Liquid Glass: Saturação',
-              }),
-              makeLgSlider({
-                propKey: 'brightness',
-                label: 'Luminosidade',
-                min: 50,
-                max: 160,
-                step: 2,
-                value: Math.round(lgCfg.brightness * 100),
-                displayFn: (v) => `${Math.round(v)}%`,
-                parseFn: (v) => v / 100,
-                commitLabel: 'Liquid Glass: Luminosidade',
-              }),
+            el('div', { className: 'lg-custom-preset-row' }, [
+              nameInput,
+              el(
+                'button',
+                {
+                  type: 'button',
+                  className: 'studio-btn primary',
+                  style: { height: '26px', padding: '0 9px', fontSize: '10.5px' },
+                  onClick: () => {
+                    const nm = nameInput.value.trim();
+                    if (!nm) {
+                      callbacks.onNotify?.('Digite um nome para salvar o preset.', 'warning');
+                      return;
+                    }
+                    saveCustomLiquidGlassPreset(nm, lgCfg);
+                    nameInput.value = '';
+                    callbacks.onNotify?.(`Preset "${nm}" salvo!`, 'success');
+                    render();
+                  },
+                },
+                'Salvar'
+              ),
             ])
           );
+        } else if (!lgCfg.enabled) {
+          lgCard.appendChild(
+            el('div', { style: { fontSize: '11px', color: 'var(--text-muted)', padding: '6px 2px', textAlign: 'center' } }, 'Ative o Liquid Glass ou escolha um preset na aba Presets.')
+          );
+        } else if (lgActiveTab === 'geometry') {
+          lgCard.appendChild(
+            el('div', { className: 'lg-obj-group' }, [
+              el('div', { className: 'lg-obj-group-title' }, 'Geometria & Volume Óptico'),
+              makeLgSlider({ propKey: 'thickness', label: 'Espessura', min: 10, max: 400, step: 5, value: Math.round((lgCfg.thickness ?? 1) * 100), displayFn: (v) => `${(v / 100).toFixed(2)}×`, parseFn: (v) => v / 100, commitLabel: 'Liquid Glass: Espessura' }),
+              makeLgSlider({ propKey: 'bevel', label: 'Bisel', min: 0, max: 100, step: 1, value: Math.round((lgCfg.bevel ?? 0.35) * 100), displayFn: (v) => `${Math.round(v)}%`, parseFn: (v) => v / 100, commitLabel: 'Liquid Glass: Bisel' }),
+              makeLgSlider({ propKey: 'cornerRadius', label: 'Raio de Curvatura', min: 0, max: 120, step: 1, value: Math.round(lgCfg.cornerRadius ?? 0), displayFn: (v) => `${Math.round(v)} px`, commitLabel: 'Liquid Glass: Raio de Curvatura' }),
+              makeLgSlider({ propKey: 'volume', label: 'Volume Aparente', min: 0, max: 200, step: 5, value: Math.round((lgCfg.volume ?? 0.65) * 100), displayFn: (v) => `${Math.round(v)}%`, parseFn: (v) => v / 100, commitLabel: 'Liquid Glass: Volume' }),
+              makeLgSlider({ propKey: 'convexity', label: 'Convexidade', min: 0, max: 100, step: 1, value: Math.round((lgCfg.convexity ?? 0.55) * 100), displayFn: (v) => `${Math.round(v)}%`, parseFn: (v) => v / 100, commitLabel: 'Liquid Glass: Convexidade' }),
+              makeLgSlider({ propKey: 'concavity', label: 'Concavidade', min: 0, max: 100, step: 1, value: Math.round((lgCfg.concavity ?? 0) * 100), displayFn: (v) => `${Math.round(v)}%`, parseFn: (v) => v / 100, commitLabel: 'Liquid Glass: Concavidade' }),
+              makeLgSlider({ propKey: 'asymmetry', label: 'Assimetria', min: -100, max: 100, step: 2, value: Math.round((lgCfg.asymmetry ?? 0) * 100), displayFn: (v) => `${Math.round(v)}%`, parseFn: (v) => v / 100, commitLabel: 'Liquid Glass: Assimetria' }),
+              makeLgSlider({ propKey: 'curvature', label: 'Curvatura Independente', min: 0, max: 200, step: 5, value: Math.round((lgCfg.curvature ?? 0.6) * 100), displayFn: (v) => `${Math.round(v)}%`, parseFn: (v) => v / 100, commitLabel: 'Liquid Glass: Curvatura' }),
+            ])
+          );
+        } else if (lgActiveTab === 'material') {
+          const eqState = evaluateOpticalEquation(lgCfg);
+          const eqModeSel = el(
+            'select',
+            {
+              className: 'studio-input',
+              style: { width: '100%', height: '26px', fontSize: '11px' },
+              onChange: (e) => {
+                updateSelected((o) => {
+                  if (!canObjectUseLiquidGlass(o)) return;
+                  o.liquidGlass = { ...normalizeLiquidGlassConfig(o.liquidGlass), snellMode: e.target.value };
+                }, 'Liquid Glass: Modelo da equação');
+              },
+            },
+            SNELL_MODES.map((m) => el('option', { value: m.id }, m.label))
+          );
+          eqModeSel.value = eqState.mode;
 
-          // Grupo 1b: Aquecimento Térmico do Vidro (0 a 3000 °C)
+          lgCard.appendChild(
+            el('div', { className: 'lg-obj-group' }, [
+              el('div', { className: 'lg-obj-group-title' }, 'Material & Refração'),
+              makeLgSlider({ propKey: 'ior', label: 'Meio Refrativo (n₂ / IOR)', min: 0, max: 800, step: 2, value: Math.round((lgCfg.ior ?? 1.52) * 100), displayFn: (v) => `${(v / 100).toFixed(2)} n`, parseFn: (v) => v / 100, commitLabel: 'Liquid Glass: Índice de Refração (n₂)' }),
+              makeLgSlider({ propKey: 'refraction', label: 'Intensidade da Refração', min: 0, max: 50, step: 1, value: Math.round(lgCfg.refraction), displayFn: (v) => `${Math.round(v)}`, commitLabel: 'Liquid Glass: Refração' }),
+              makeLgSlider({ propKey: 'distortion', label: 'Distorção Óptica', min: 0, max: 250, step: 5, value: Math.round((lgCfg.distortion ?? 0.35) * 100), displayFn: (v) => `${Math.round(v)}%`, parseFn: (v) => v / 100, commitLabel: 'Liquid Glass: Distorção' }),
+              makeLgSlider({ propKey: 'dispersion', label: 'Dispersão Cromática', min: 0, max: 250, step: 5, value: Math.round(lgCfg.dispersion * 100), displayFn: (v) => `${Math.round(v)}%`, parseFn: (v) => v / 100, commitLabel: 'Liquid Glass: Dispersão' }),
+              el('div', { className: 'optical-eq-card', 'data-optical-eq': 'true' }, [
+                el('div', { className: 'optical-eq-formula', 'data-tir': String(eqState.isTir) }, eqState.formulaText),
+                el('div', { className: 'optical-eq-metrics' }, [
+                  el('div', { className: 'optical-eq-metric' }, [
+                    el('span', { className: 'optical-eq-metric-label' }, eqState.criticalDeg !== null ? 'θc crítico' : 'Ganho'),
+                    el('span', { className: 'optical-eq-metric-val' }, eqState.criticalDeg !== null ? `${eqState.criticalDeg}°` : `${eqState.snellGain.toFixed(2)}×`),
+                  ]),
+                  el('div', { className: 'optical-eq-metric' }, [
+                    el('span', { className: 'optical-eq-metric-label' }, 'R₀'),
+                    el('span', { className: 'optical-eq-metric-val' }, `${(eqState.fresnelR0 * 100).toFixed(1)}%`),
+                  ]),
+                  el('div', { className: 'optical-eq-metric' }, [
+                    el('span', { className: 'optical-eq-metric-label' }, 'R(θ₁)'),
+                    el('span', { className: 'optical-eq-metric-val' }, `${(eqState.fresnelAtTheta * 100).toFixed(1)}%`),
+                  ]),
+                ]),
+                eqModeSel,
+                el(
+                  'div',
+                  { className: 'optical-eq-chips' },
+                  INCIDENT_MEDIUM_PRESETS.map((p) =>
+                    el(
+                      'button',
+                      {
+                        type: 'button',
+                        className: 'optical-eq-chip',
+                        'data-active': String(Math.abs((lgCfg.iorIncident ?? 1.0) - p.value) < 0.015),
+                        onClick: () => {
+                          updateSelected((o) => {
+                            if (!canObjectUseLiquidGlass(o)) return;
+                            o.liquidGlass = { ...normalizeLiquidGlassConfig(o.liquidGlass), iorIncident: p.value };
+                          }, `Liquid Glass: Meio incidente ${p.label}`);
+                        },
+                      },
+                      `${p.label} ${p.value.toFixed(2)}`
+                    )
+                  )
+                ),
+                makeLgSlider({ propKey: 'iorIncident', label: 'Meio Incidente (n₁)', min: 0, max: 800, step: 2, value: Math.round((lgCfg.iorIncident ?? 1.0) * 100), displayFn: (v) => `${(v / 100).toFixed(2)} n`, parseFn: (v) => v / 100, commitLabel: 'Liquid Glass: Meio Incidente (n₁)' }),
+                makeLgSlider({ propKey: 'snellThetaDeg', label: 'Ângulo de Incidência (θ₁)', min: 0, max: 89, step: 1, value: Math.round(lgCfg.snellThetaDeg ?? 44), displayFn: (v) => `${Math.round(v)}°`, commitLabel: 'Liquid Glass: Ângulo θ₁' }),
+                makeLgSlider({ propKey: 'snellGainScale', label: 'Multiplicador de Desvio (k)', min: 0, max: 400, step: 5, value: Math.round((lgCfg.snellGainScale ?? 1.0) * 100), displayFn: (v) => `${(v / 100).toFixed(2)}×`, parseFn: (v) => v / 100, commitLabel: 'Liquid Glass: Multiplicador k' }),
+                makeLgSlider({ propKey: 'cauchyB', label: 'Cauchy B (B/λ²)', min: 0, max: 250, step: 2, value: Math.round((lgCfg.cauchyB ?? 0.0) * 1000), displayFn: (v) => `${(v / 1000).toFixed(3)} µm²`, parseFn: (v) => v / 1000, commitLabel: 'Liquid Glass: Dispersão de Cauchy (B)' }),
+                makeLgSlider({ propKey: 'fresnelPower', label: 'Expoente Fresnel-Schlick (p)', min: 5, max: 120, step: 5, value: Math.round((lgCfg.fresnelPower ?? 5.0) * 10), displayFn: (v) => `${(v / 10).toFixed(1)}`, parseFn: (v) => v / 10, commitLabel: 'Liquid Glass: Expoente Fresnel' }),
+                makeLgSlider({ propKey: 'tirStrength', label: 'Reflexão Interna Total (TIR)', min: 0, max: 100, step: 2, value: Math.round((lgCfg.tirStrength ?? 1.0) * 100), displayFn: (v) => `${Math.round(v)}%`, parseFn: (v) => v / 100, commitLabel: 'Liquid Glass: TIR' }),
+              ]),
+              makeLgSlider({ propKey: 'blur', label: 'Desfoque (Blur)', min: 0, max: 60, step: 1, value: Math.round(lgCfg.blur), displayFn: (v) => `${Math.round(v)} px`, commitLabel: 'Liquid Glass: Desfoque' }),
+              makeLgSlider({ propKey: 'absorption', label: 'Absorção', min: 0, max: 100, step: 1, value: Math.round((lgCfg.absorption ?? 0.08) * 100), displayFn: (v) => `${Math.round(v)}%`, parseFn: (v) => v / 100, commitLabel: 'Liquid Glass: Absorção' }),
+              makeLgColorRow('tintColor', 'Tonalidade', lgCfg.tintColor, 'Liquid Glass: Tonalidade'),
+              makeLgSlider({ propKey: 'tintOpacity', label: 'Opacidade da Cor', min: 0, max: 85, step: 1, value: Math.round(lgCfg.tintOpacity * 100), displayFn: (v) => `${Math.round(v)}%`, parseFn: (v) => v / 100, commitLabel: 'Liquid Glass: Opacidade da Cor' }),
+              makeLgSlider({ propKey: 'saturation', label: 'Saturação', min: 40, max: 280, step: 5, value: Math.round(lgCfg.saturation * 100), displayFn: (v) => `${Math.round(v)}%`, parseFn: (v) => v / 100, commitLabel: 'Liquid Glass: Saturação' }),
+              makeLgSlider({ propKey: 'brightness', label: 'Luminosidade', min: 50, max: 160, step: 2, value: Math.round(lgCfg.brightness * 100), displayFn: (v) => `${Math.round(v)}%`, parseFn: (v) => v / 100, commitLabel: 'Liquid Glass: Luminosidade' }),
+              makeLgSlider({ propKey: 'frostGrain', label: 'Textura Fosca', min: 0, max: 50, step: 1, value: Math.round(lgCfg.frostGrain * 100), displayFn: (v) => `${Math.round(v)}%`, parseFn: (v) => v / 100, commitLabel: 'Liquid Glass: Textura Fosca' }),
+            ])
+          );
+        } else if (lgActiveTab === 'lighting') {
+          lgCard.appendChild(
+            el('div', { className: 'lg-obj-group' }, [
+              el('div', { className: 'lg-obj-group-title' }, 'Iluminação, Fresnel & Sombras'),
+              makeLgSlider({ propKey: 'specularIntensity', label: 'Luz Principal (Especular)', min: 0, max: 100, step: 1, value: Math.round(lgCfg.specularIntensity * 100), displayFn: (v) => `${Math.round(v)}%`, parseFn: (v) => v / 100, commitLabel: 'Liquid Glass: Brilho Especular' }),
+              makeLgSlider({ propKey: 'specularAngle', label: 'Ângulo Luz Principal', min: -180, max: 180, step: 2, value: Math.round(lgCfg.specularAngle), displayFn: (v) => `${Math.round(v)}°`, commitLabel: 'Liquid Glass: Ângulo da Luz' }),
+              makeLgSlider({ propKey: 'secondaryLightIntensity', label: 'Luz Secundária', min: 0, max: 100, step: 1, value: Math.round((lgCfg.secondaryLightIntensity ?? 0.32) * 100), displayFn: (v) => `${Math.round(v)}%`, parseFn: (v) => v / 100, commitLabel: 'Liquid Glass: Luz Secundária' }),
+              makeLgSlider({ propKey: 'secondaryLightAngle', label: 'Ângulo Luz Secundária', min: -180, max: 180, step: 2, value: Math.round(lgCfg.secondaryLightAngle ?? 138), displayFn: (v) => `${Math.round(v)}°`, commitLabel: 'Liquid Glass: Ângulo Secundário' }),
+              makeLgSlider({ propKey: 'fresnel', label: 'Fresnel', min: 0, max: 200, step: 5, value: Math.round((lgCfg.fresnel ?? 0.62) * 100), displayFn: (v) => `${Math.round(v)}%`, parseFn: (v) => v / 100, commitLabel: 'Liquid Glass: Fresnel' }),
+              makeLgSlider({ propKey: 'innerGlow', label: 'Brilho Interno (Cáustica)', min: 0, max: 100, step: 1, value: Math.round(lgCfg.innerGlow * 100), displayFn: (v) => `${Math.round(v)}%`, parseFn: (v) => v / 100, commitLabel: 'Liquid Glass: Luz Interna' }),
+              makeLgSlider({ propKey: 'transparencyGradient', label: 'Degradê Transparência', min: 0, max: 100, step: 1, value: Math.round((lgCfg.transparencyGradient ?? 0.42) * 100), displayFn: (v) => `${Math.round(v)}%`, parseFn: (v) => v / 100, commitLabel: 'Liquid Glass: Degradê Transparência' }),
+              makeLgColorRow('edgeColor', 'Cor da Borda', lgCfg.edgeColor, 'Liquid Glass: Cor da Borda'),
+              makeLgSlider({ propKey: 'edgeThickness', label: 'Espessura da Borda', min: 0, max: 10, step: 0.2, value: Number(lgCfg.edgeThickness.toFixed(1)), displayFn: (v) => `${Number(v).toFixed(1)} px`, commitLabel: 'Liquid Glass: Espessura da Borda' }),
+              makeLgSlider({ propKey: 'edgeOpacity', label: 'Reflexo na Borda', min: 0, max: 100, step: 1, value: Math.round(lgCfg.edgeOpacity * 100), displayFn: (v) => `${Math.round(v)}%`, parseFn: (v) => v / 100, commitLabel: 'Liquid Glass: Opacidade da Borda' }),
+              makeLgSlider({ propKey: 'innerShadowOpacity', label: 'Sombra Interna', min: 0, max: 90, step: 1, value: Math.round((lgCfg.innerShadowOpacity ?? 0.16) * 100), displayFn: (v) => `${Math.round(v)}%`, parseFn: (v) => v / 100, commitLabel: 'Liquid Glass: Sombra Interna' }),
+              makeLgSlider({ propKey: 'shadowOpacity', label: 'Sombra Projetada', min: 0, max: 85, step: 1, value: Math.round(lgCfg.shadowOpacity * 100), displayFn: (v) => `${Math.round(v)}%`, parseFn: (v) => v / 100, commitLabel: 'Liquid Glass: Sombra Elevada' }),
+              makeLgSlider({ propKey: 'shadowBlur', label: 'Desfoque da Sombra', min: 0, max: 60, step: 1, value: Math.round(lgCfg.shadowBlur), displayFn: (v) => `${Math.round(v)} px`, commitLabel: 'Liquid Glass: Desfoque da Sombra' }),
+              makeLgSlider({ propKey: 'shadowOffsetY', label: 'Elevação Y da Sombra', min: -20, max: 40, step: 1, value: Math.round(lgCfg.shadowOffsetY), displayFn: (v) => `${Math.round(v)} px`, commitLabel: 'Liquid Glass: Elevação da Sombra' }),
+            ])
+          );
+        } else if (lgActiveTab === 'advanced') {
           const curTempC = Math.round(lgCfg.temperature ?? 20);
           const thermalNow = computeGlassThermalState(curTempC);
           const zonesCount = (lgCfg.heatZones || []).length;
-          const thermalGroupChildren = [
-            el('div', { style: { display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '6px' } }, [
-              el('div', { className: 'lg-obj-group-title' }, 'Aquecimento do Vidro (0–3000 °C)'),
-              el('span', {
-                className: 'font-mono-num',
-                style: {
-                  fontSize: '10px',
-                  fontWeight: '700',
-                  color: curTempC >= 525 ? thermalNow.coreHex : thermalNow.badgeColor,
-                  padding: '1px 6px',
-                  borderRadius: '5px',
-                  background: 'rgba(15, 23, 42, 0.45)',
-                  border: `1px solid ${thermalNow.badgeColor}`,
-                },
-              }, `${thermalNow.phaseLabel}`),
+          const advChildren = [
+            el('div', { className: 'lg-obj-group-title' }, 'Avançado & Térmico (0–3000 °C)'),
+            makeLgSlider({ propKey: 'edgeRefraction', label: 'Refração na Borda', min: 20, max: 400, step: 10, value: Math.round((lgCfg.edgeRefraction ?? 1.6) * 100), displayFn: (v) => `${Math.round(v)}%`, parseFn: (v) => v / 100, commitLabel: 'Liquid Glass: Refração na Borda' }),
+            makeLgSlider({ propKey: 'lightRefraction', label: 'Refração de Luz do Fundo', min: 0, max: 250, step: 5, value: Math.round((lgCfg.lightRefraction ?? 1.45) * 100), displayFn: (v) => `${Math.round(v)}%`, parseFn: (v) => v / 100, commitLabel: 'Liquid Glass: Refração de Luz' }),
+            el('div', { style: { display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginTop: '4px' } }, [
+              el('span', { style: { fontSize: '11px', color: 'var(--text-secondary)' } }, 'Fase térmica'),
+              el('span', { className: 'font-mono-num', style: { fontSize: '10px', fontWeight: '700', color: curTempC >= 525 ? thermalNow.coreHex : thermalNow.badgeColor } }, thermalNow.phaseLabel),
             ]),
-            makeLgSlider({
-              propKey: 'temperature',
-              label: 'Temperatura (°C)',
-              min: GLASS_MIN_TEMP_C,
-              max: GLASS_MAX_TEMP_C,
-              step: 10,
-              value: curTempC,
-              displayFn: (v) => `${Math.round(v)} °C`,
-              commitLabel: 'Liquid Glass: Temperatura (°C)',
-            }),
+            makeLgSlider({ propKey: 'temperature', label: 'Temperatura (°C)', min: GLASS_MIN_TEMP_C, max: GLASS_MAX_TEMP_C, step: 10, value: curTempC, displayFn: (v) => `${Math.round(v)} °C`, commitLabel: 'Liquid Glass: Temperatura (°C)' }),
             el(
               'div',
-              {
-                style: {
-                  display: 'grid',
-                  gridTemplateColumns: 'repeat(3, minmax(0, 1fr))',
-                  gap: '4px',
-                  marginTop: '2px',
-                },
-              },
-              GLASS_THERMAL_PRESETS.map((tp) => {
-                const isTpActive = Math.abs(curTempC - tp.tempC) <= 15;
-                return el(
+              { style: { display: 'grid', gridTemplateColumns: 'repeat(3, minmax(0, 1fr))', gap: '4px', marginTop: '2px' } },
+              GLASS_THERMAL_PRESETS.map((tp) =>
+                el(
                   'button',
                   {
                     type: 'button',
                     className: 'lg-obj-preset-btn',
-                    'data-active': String(isTpActive),
+                    'data-active': String(Math.abs(curTempC - tp.tempC) <= 15),
                     'data-lg-heat-preset': tp.id,
                     title: `${tp.label}: ${tp.tempC} °C`,
                     style: { padding: '4px 5px', justifyContent: 'space-between' },
                     onClick: () => {
                       updateSelected((o) => {
                         if (!canObjectUseLiquidGlass(o)) return;
-                        o.liquidGlass = normalizeLiquidGlassConfig({
-                          ...(o.liquidGlass || lgCfg),
-                          enabled: true,
-                          temperature: tp.tempC,
-                          ...(tp.tempC <= 20 ? { heatZones: [] } : {}),
-                        });
+                        o.liquidGlass = normalizeLiquidGlassConfig({ ...(o.liquidGlass || lgCfg), enabled: true, temperature: tp.tempC, ...(tp.tempC <= 20 ? { heatZones: [] } : {}) });
                       }, `Vidro: ${tp.label} (${tp.tempC} °C)`);
                     },
                   },
                   [
-                    el('span', {
-                      style: {
-                        width: '9px',
-                        height: '9px',
-                        borderRadius: '50%',
-                        background: tp.swatch,
-                        flexShrink: '0',
-                        boxShadow: tp.tempC >= 600 ? `0 0 6px ${tp.swatch}` : 'none',
-                      },
-                    }),
-                    el('span', { style: { fontSize: '10px', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' } }, tp.shortLabel),
+                    el('span', { style: { width: '9px', height: '9px', borderRadius: '50%', background: tp.swatch, flexShrink: '0' } }),
+                    el('span', { style: { fontSize: '10px' } }, tp.shortLabel),
                   ]
-                );
-              })
+                )
+              )
             ),
+            el('label', { className: 'checkbox-row', style: { marginTop: '4px', fontSize: '11px' } }, [
+              el('input', {
+                type: 'checkbox',
+                checked: Boolean(lgCfg.keepObjectFill),
+                'data-lg-obj-prop': 'keepObjectFill',
+                onChange: (e) => {
+                  const checked = Boolean(e.target.checked);
+                  updateSelected((o) => {
+                    if (!canObjectUseLiquidGlass(o)) return;
+                    o.liquidGlass = normalizeLiquidGlassConfig({ ...(o.liquidGlass || lgCfg), enabled: true, keepObjectFill: checked });
+                  }, 'Liquid Glass: Manter preenchimento original');
+                },
+              }),
+              'Manter preenchimento original por baixo',
+            ]),
           ];
           if (zonesCount > 0) {
-            thermalGroupChildren.push(
-              el(
-                'button',
-                {
-                  type: 'button',
-                  className: 'lg-obj-preset-btn',
-                  style: { justifyContent: 'center', marginTop: '2px' },
-                  onClick: () => {
-                    updateSelected((o) => {
-                      if (!canObjectUseLiquidGlass(o)) return;
-                      o.liquidGlass = normalizeLiquidGlassConfig({
-                        ...(o.liquidGlass || lgCfg),
-                        enabled: true,
-                        heatZones: [],
-                      });
-                    }, 'Limpar zonas aquecidas');
-                  },
+            advChildren.push(
+              el('button', {
+                type: 'button',
+                className: 'lg-obj-preset-btn',
+                style: { justifyContent: 'center', marginTop: '2px' },
+                onClick: () => {
+                  updateSelected((o) => {
+                    if (!canObjectUseLiquidGlass(o)) return;
+                    o.liquidGlass = normalizeLiquidGlassConfig({ ...(o.liquidGlass || lgCfg), enabled: true, heatZones: [] });
+                  }, 'Limpar zonas aquecidas');
                 },
-                `Limpar ${zonesCount} zona${zonesCount > 1 ? 's' : ''} do maçarico`
-              )
+              }, `Limpar ${zonesCount} zona${zonesCount > 1 ? 's' : ''} do maçarico`)
             );
           }
-          lgCard.appendChild(el('div', { className: 'lg-obj-group' }, thermalGroupChildren));
+          lgCard.appendChild(el('div', { className: 'lg-obj-group' }, advChildren));
+        }
 
-          // Grupo 2: Superfície, Tonalidade & Reflexo
+        // Ações rápidas do material: Copiar | Colar | Restaurar | Duplicar | Remover
+        if (lgCfg.enabled) {
           lgCard.appendChild(
-            el('div', { className: 'lg-obj-group' }, [
-              el('div', { className: 'lg-obj-group-title' }, 'Superfície & Brilho'),
-              makeLgColorRow('tintColor', 'Tonalidade do Vidro', lgCfg.tintColor, 'Liquid Glass: Tonalidade'),
-              makeLgSlider({
-                propKey: 'tintOpacity',
-                label: 'Opacidade da Cor',
-                min: 0,
-                max: 85,
-                step: 1,
-                value: Math.round(lgCfg.tintOpacity * 100),
-                displayFn: (v) => `${Math.round(v)}%`,
-                parseFn: (v) => v / 100,
-                commitLabel: 'Liquid Glass: Opacidade da Cor',
-              }),
-              makeLgSlider({
-                propKey: 'specularIntensity',
-                label: 'Brilho Especular',
-                min: 0,
-                max: 100,
-                step: 1,
-                value: Math.round(lgCfg.specularIntensity * 100),
-                displayFn: (v) => `${Math.round(v)}%`,
-                parseFn: (v) => v / 100,
-                commitLabel: 'Liquid Glass: Brilho Especular',
-              }),
-              makeLgSlider({
-                propKey: 'specularAngle',
-                label: 'Ângulo da Luz',
-                min: -180,
-                max: 180,
-                step: 2,
-                value: Math.round(lgCfg.specularAngle),
-                displayFn: (v) => `${Math.round(v)}°`,
-                commitLabel: 'Liquid Glass: Ângulo da Luz',
-              }),
-              makeLgSlider({
-                propKey: 'innerGlow',
-                label: 'Luz Interna (Cáustica)',
-                min: 0,
-                max: 100,
-                step: 1,
-                value: Math.round(lgCfg.innerGlow * 100),
-                displayFn: (v) => `${Math.round(v)}%`,
-                parseFn: (v) => v / 100,
-                commitLabel: 'Liquid Glass: Luz Interna',
-              }),
-              makeLgSlider({
-                propKey: 'frostGrain',
-                label: 'Textura Fosca',
-                min: 0,
-                max: 50,
-                step: 1,
-                value: Math.round(lgCfg.frostGrain * 100),
-                displayFn: (v) => `${Math.round(v)}%`,
-                parseFn: (v) => v / 100,
-                commitLabel: 'Liquid Glass: Textura Fosca',
-              }),
-            ])
-          );
-
-          // Grupo 3: Borda Refrativa & Sombra Elevada
-          lgCard.appendChild(
-            el('div', { className: 'lg-obj-group' }, [
-              el('div', { className: 'lg-obj-group-title' }, 'Borda & Sombra Elevada'),
-              makeLgColorRow('edgeColor', 'Cor da Borda', lgCfg.edgeColor, 'Liquid Glass: Cor da Borda'),
-              makeLgSlider({
-                propKey: 'edgeThickness',
-                label: 'Espessura da Borda',
-                min: 0,
-                max: 10,
-                step: 0.2,
-                value: Number(lgCfg.edgeThickness.toFixed(1)),
-                displayFn: (v) => `${Number(v).toFixed(1)} px`,
-                commitLabel: 'Liquid Glass: Espessura da Borda',
-              }),
-              makeLgSlider({
-                propKey: 'edgeOpacity',
-                label: 'Opacidade da Borda',
-                min: 0,
-                max: 100,
-                step: 1,
-                value: Math.round(lgCfg.edgeOpacity * 100),
-                displayFn: (v) => `${Math.round(v)}%`,
-                parseFn: (v) => v / 100,
-                commitLabel: 'Liquid Glass: Opacidade da Borda',
-              }),
-              makeLgSlider({
-                propKey: 'shadowOpacity',
-                label: 'Sombra Elevada',
-                min: 0,
-                max: 85,
-                step: 1,
-                value: Math.round(lgCfg.shadowOpacity * 100),
-                displayFn: (v) => `${Math.round(v)}%`,
-                parseFn: (v) => v / 100,
-                commitLabel: 'Liquid Glass: Sombra Elevada',
-              }),
-              makeLgSlider({
-                propKey: 'shadowBlur',
-                label: 'Desfoque da Sombra',
-                min: 0,
-                max: 60,
-                step: 1,
-                value: Math.round(lgCfg.shadowBlur),
-                displayFn: (v) => `${Math.round(v)} px`,
-                commitLabel: 'Liquid Glass: Desfoque da Sombra',
-              }),
-              makeLgSlider({
-                propKey: 'shadowOffsetY',
-                label: 'Elevação Y da Sombra',
-                min: -20,
-                max: 40,
-                step: 1,
-                value: Math.round(lgCfg.shadowOffsetY),
-                displayFn: (v) => `${Math.round(v)} px`,
-                commitLabel: 'Liquid Glass: Elevação da Sombra',
-              }),
-              el('label', { className: 'checkbox-row', style: { marginTop: '2px', fontSize: '11px' } }, [
-                el('input', {
-                  type: 'checkbox',
-                  checked: Boolean(lgCfg.keepObjectFill),
-                  'data-lg-obj-prop': 'keepObjectFill',
-                  onChange: (e) => {
-                    const checked = Boolean(e.target.checked);
-                    updateSelected((o) => {
-                      if (!canObjectUseLiquidGlass(o)) return;
-                      o.liquidGlass = normalizeLiquidGlassConfig({ ...(o.liquidGlass || lgCfg), enabled: true, keepObjectFill: checked });
-                    }, 'Liquid Glass: Manter preenchimento original');
-                  },
-                }),
-                'Manter preenchimento original por baixo',
-              ]),
+            el('div', { className: 'lg-action-strip' }, [
+              el('button', {
+                type: 'button',
+                className: 'studio-btn',
+                title: 'Copiar propriedades do material',
+                onClick: () => {
+                  lgClipboard = cloneDeep(lgCfg);
+                  callbacks.onNotify?.('Material Liquid Glass copiado.', 'info');
+                  render();
+                },
+              }, 'Copiar'),
+              el('button', {
+                type: 'button',
+                className: 'studio-btn',
+                disabled: !lgClipboard,
+                title: 'Colar propriedades copiadas',
+                onClick: () => {
+                  if (!lgClipboard) return;
+                  updateSelected((o) => {
+                    if (!canObjectUseLiquidGlass(o)) return;
+                    o.liquidGlass = normalizeLiquidGlassConfig({ ...lgClipboard, enabled: true });
+                  }, 'Liquid Glass: Colar material');
+                },
+              }, 'Colar'),
+              el('button', {
+                type: 'button',
+                className: 'studio-btn',
+                title: 'Restaurar parâmetros do preset atual',
+                onClick: () => {
+                  updateSelected((o) => {
+                    if (!canObjectUseLiquidGlass(o)) return;
+                    o.liquidGlass = createLiquidGlassFromPreset(lgCfg.presetId || 'crystal');
+                  }, 'Liquid Glass: Restaurar parâmetros');
+                },
+              }, 'Restaurar'),
+              el('button', {
+                type: 'button',
+                className: 'studio-btn',
+                title: 'Duplicar objeto com este material',
+                onClick: () => {
+                  let working = state.doc;
+                  const dupIds = [];
+                  state.selectedIds.forEach((oid) => {
+                    if (!working.objects[oid]) return;
+                    const res = duplicateObjectTree(working, oid, 18);
+                    working = res.nextDoc;
+                    if (res.rootId) dupIds.push(res.rootId);
+                  });
+                  if (dupIds.length > 0) {
+                    callbacks.onCommitDoc(working, 'Duplicar material Liquid Glass');
+                    callbacks.onSelectIds(dupIds);
+                  }
+                },
+              }, 'Duplicar'),
+              el('button', {
+                type: 'button',
+                className: 'studio-btn outline danger',
+                style: { gridColumn: 'span 2' },
+                title: 'Remover efeito Liquid Glass preservando a geometria original',
+                onClick: () => {
+                  updateSelected((o) => {
+                    delete o.liquidGlass;
+                  }, 'Remover efeito Liquid Glass');
+                },
+              }, 'Remover Efeito'),
             ])
           );
         }

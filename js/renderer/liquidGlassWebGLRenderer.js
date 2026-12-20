@@ -142,7 +142,14 @@ uniform float u_objOpacity;
 // Optical parameters
 uniform float u_blur;          // world px
 uniform float u_refraction;    // 0..50
-uniform float u_ior;           // 1.0..2.4
+uniform float u_ior;           // 0.0..8.0 (n2)
+uniform float u_iorIncident;   // 0.0..8.0 (n1)
+uniform float u_snellThetaRad; // 0..89 deg in radians
+uniform float u_snellGainScale;// 0.0..4.0
+uniform int u_snellMode;       // 0=snell, 1=paraxial, 2=hyperbolic
+uniform float u_cauchyB;       // 0.0..0.25 um^2
+uniform float u_fresnelPower;  // 0.5..12.0
+uniform float u_tirStrength;   // 0.0..1.0
 uniform float u_edgeRefract;   // 0.2..4.0
 uniform float u_dispersion;    // 0..2.5
 uniform float u_saturation;    // 0.4..3.0
@@ -224,15 +231,36 @@ float ellipseFalloff(vec2 p, vec2 center, vec2 radii, float angleRad) {
   return length(n);
 }
 
+float snellDevEq(float n2, float n1, float thetaRad, int mode, float gainScale) {
+  float nc1 = max(0.01, clamp(n1, 0.0, 8.0));
+  float nc2 = clamp(n2, 0.0, 8.0);
+  if (gainScale <= 0.0001 || abs(nc2 - nc1) <= 0.001) return 0.0;
+  float th = clamp(thetaRad, 0.001, 1.5533);
+  if (mode == 1) {
+    float thetaT = clamp(th * (nc1 / max(0.05, nc2)), 0.0, 1.5533);
+    return clamp((th - thetaT) * 1.15, -1.85, 2.4) * gainScale;
+  }
+  float sinI = sin(th);
+  float dev = 0.0;
+  if (nc2 < nc1) {
+    float thetaT = asin(clamp((sinI * nc1) / max(0.05, nc2), 0.0, 0.995));
+    dev = -min(1.85, tan(max(0.0, thetaT - th)) * 0.45);
+  } else {
+    float thetaT = asin(clamp((sinI * nc1) / max(0.05, nc2), 0.0, 0.9999));
+    dev = tan(max(0.0, th - thetaT));
+  }
+  if (mode == 2) {
+    dev *= 1.0 + min(1.6, abs(nc2 - nc1) * 0.35);
+  }
+  return dev * gainScale;
+}
+
 float snellDev(float n) {
-  if (n <= 1.001) return 0.0;
-  float sinRef = 0.69465837; // sin(44 deg)
-  float thetaT = asin(clamp(sinRef / n, 0.0, 0.9999));
-  return tan(max(0.0, 0.76794487 - thetaT));
+  return snellDevEq(n, u_iorIncident, u_snellThetaRad, u_snellMode, u_snellGainScale);
 }
 
 float computeSnellGainGlsl(float ior) {
-  float crownRef = max(0.0001, snellDev(1.52));
+  float crownRef = max(0.0001, snellDevEq(1.52, 1.0, 0.76794487, 0, 1.0));
   return snellDev(ior) / crownRef;
 }
 
@@ -265,10 +293,15 @@ void main() {
   float lensScale = computeHarmonicLensScaleGlsl(u_refraction, u_ior, u_edgeRefract);
   float dispEase = computeHarmonicDispersionGlsl(u_dispersion);
 
-  // Schlick Fresnel reflection coefficient from glass surface cosine (higher reflection at steep curved rim)
-  float f0 = pow((u_ior - 1.0) / (u_ior + 1.0), 2.0);
+  // Schlick Fresnel reflection coefficient governed by full n1, n2, and exponent p
+  float safeN1 = max(0.01, u_iorIncident);
+  float safeN2 = max(0.01, u_ior);
+  float f0 = pow((safeN1 - safeN2) / max(0.02, safeN1 + safeN2), 2.0);
   float cosSurf = clamp(mix(0.28, 1.0, meniscusH) * sqrt(max(0.02, 1.0 - nMag * nMag * 0.72)), 0.0, 1.0);
-  float fresnel = f0 + (1.0 - f0) * pow(1.0 - cosSurf, 4.2);
+  bool isTir = (u_ior < u_iorIncident) && (safeN1 * sin(u_snellThetaRad) >= safeN2);
+  float fresnel = isTir
+    ? clamp(f0 + (1.0 - f0) * u_tirStrength, 0.0, 1.0)
+    : f0 + (1.0 - f0) * pow(1.0 - cosSurf, clamp(u_fresnelPower, 0.5, 12.0));
 
   // Convective thermal heat shimmer wave (320..3000 C)
   vec2 shimmer = vec2(0.0);
@@ -290,21 +323,25 @@ void main() {
   vec2 baseOff = nVec * lensScale + shimmer + grainOff;
 
   vec3 col;
-  if (u_dispersion > 0.02 && u_refraction >= 1.5 && u_ior > 1.005) {
+  if ((u_dispersion > 0.02 || u_cauchyB > 0.002) && u_refraction >= 1.5 && abs(u_ior - u_iorIncident) > 0.005) {
     // 5-band Snell + Cauchy spectral dispersion (n(lambda) = n_d + B/lambda^2)
-    float deltaN = clamp(dispEase * max(0.08, u_ior - 1.0) * 0.22, 0.012, 0.44);
-    float sfG = max(0.0001, snellDev(u_ior));
-    float rRatio = snellDev(max(1.002, u_ior - deltaN * 0.45)) / sfG;
-    float yRatio = snellDev(max(1.002, u_ior - deltaN * 0.20)) / sfG;
-    float cRatio = snellDev(u_ior + deltaN * 0.34) / sfG;
-    float bRatio = snellDev(u_ior + deltaN * 0.80) / sfG;
-    float spread = clamp(lensScale * dispEase * (0.28 + 0.08 * u_edgeRefract), 1.0, 54.0);
+    float deltaN = clamp(dispEase * max(0.08, abs(u_ior - u_iorIncident)) * 0.22, 0.012, 0.72);
+    float cDeltaR = u_cauchyB * (1.0 / (0.65 * 0.65) - 1.0 / (0.55 * 0.55));
+    float cDeltaB = u_cauchyB * (1.0 / (0.45 * 0.45) - 1.0 / (0.55 * 0.55));
+    float sfG = max(0.0001, abs(snellDev(u_ior)));
+    float rRatio = abs(snellDev(max(0.05, u_ior - deltaN * 0.45 + cDeltaR * 1.4))) / sfG;
+    float yRatio = abs(snellDev(max(0.05, u_ior - deltaN * 0.20 + cDeltaR * 0.6))) / sfG;
+    float cRatio = abs(snellDev(min(8.0, u_ior + deltaN * 0.34 + cDeltaB * 0.6))) / sfG;
+    float bRatio = abs(snellDev(min(8.0, u_ior + deltaN * 0.80 + cDeltaB * 1.4))) / sfG;
+    float absLens = abs(lensScale);
+    float sgnLens = lensScale < 0.0 ? -1.0 : 1.0;
+    float spread = clamp(absLens * (dispEase + u_cauchyB * 4.0) * (0.28 + 0.08 * u_edgeRefract), 1.0, 68.0);
 
     float sG = lensScale;
-    float sR = max(0.0, lensScale - max(spread * 0.62, lensScale * (1.0 - rRatio) + spread * 0.28));
-    float sY = max(0.0, lensScale - max(spread * 0.28, lensScale * (1.0 - yRatio) + spread * 0.12));
-    float sC = lensScale + max(spread * 0.42, lensScale * (cRatio - 1.0) + spread * 0.24);
-    float sB = lensScale + max(spread * 0.96, lensScale * (bRatio - 1.0) + spread * 0.54);
+    float sR = max(0.0, absLens - max(spread * 0.62, absLens * max(0.0, 1.0 - rRatio) + spread * 0.28)) * sgnLens;
+    float sY = max(0.0, absLens - max(spread * 0.28, absLens * max(0.0, 1.0 - yRatio) + spread * 0.12)) * sgnLens;
+    float sC = (absLens + max(spread * 0.42, absLens * max(0.0, cRatio - 1.0) + spread * 0.24)) * sgnLens;
+    float sB = (absLens + max(spread * 0.96, absLens * max(0.0, bRatio - 1.0) + spread * 0.54)) * sgnLens;
 
     vec3 cR = sampleBlurredBackdrop(v_worldPos + nVec * sR + shimmer + grainOff, blurWorld);
     vec3 cY = sampleBlurredBackdrop(v_worldPos + nVec * sY + shimmer + grainOff, blurWorld);
@@ -558,7 +595,8 @@ export class LiquidGlassWebGLRenderer {
       this.glassLoc = this._collectLocs(gl, this.glassProg, [
         'u_viewportSize', 'u_pan', 'u_zoom', 'u_localRect', 'u_worldMat', 'u_isWorldRect', 'u_worldRect',
         'u_backdropTex', 'u_maskTex', 'u_normalTex', 'u_backdropRect', 'u_canvasBg', 'u_objOpacity',
-        'u_blur', 'u_refraction', 'u_ior', 'u_edgeRefract', 'u_dispersion', 'u_saturation', 'u_brightness',
+        'u_blur', 'u_refraction', 'u_ior', 'u_iorIncident', 'u_snellThetaRad', 'u_snellGainScale', 'u_snellMode',
+        'u_cauchyB', 'u_fresnelPower', 'u_tirStrength', 'u_edgeRefract', 'u_dispersion', 'u_saturation', 'u_brightness',
         'u_lightRefract', 'u_frostGrain', 'u_tint', 'u_specIntensity', 'u_specAngleRad', 'u_innerGlow',
         'u_hasKeepFill', 'u_keepFill', 'u_thermalGlow', 'u_thermalShimmer', 'u_thermalCore', 'u_thermalMid',
         'u_thermalOuter', 'u_heatZoneCount', 'u_heatZones', 'u_heatZoneCores', 'u_heatZoneMids',
@@ -972,6 +1010,14 @@ export class LiquidGlassWebGLRenderer {
       gl.uniform1f(this.glassLoc.u_blur, lowComplexity ? cfg.blur * 0.55 : cfg.blur);
       gl.uniform1f(this.glassLoc.u_refraction, cfg.refraction);
       gl.uniform1f(this.glassLoc.u_ior, (cfg.ior ?? 1.52) + thermalState.thermoOpticDeltaN);
+      gl.uniform1f(this.glassLoc.u_iorIncident, cfg.iorIncident ?? 1.0);
+      gl.uniform1f(this.glassLoc.u_snellThetaRad, ((cfg.snellThetaDeg ?? 44) * Math.PI) / 180);
+      gl.uniform1f(this.glassLoc.u_snellGainScale, cfg.snellGainScale ?? 1.0);
+      const modeIdx = cfg.snellMode === 'paraxial' ? 1 : (cfg.snellMode === 'hyperbolic' ? 2 : 0);
+      gl.uniform1i(this.glassLoc.u_snellMode, modeIdx);
+      gl.uniform1f(this.glassLoc.u_cauchyB, cfg.cauchyB ?? 0.0);
+      gl.uniform1f(this.glassLoc.u_fresnelPower, cfg.fresnelPower ?? 5.0);
+      gl.uniform1f(this.glassLoc.u_tirStrength, cfg.tirStrength ?? 1.0);
       gl.uniform1f(this.glassLoc.u_edgeRefract, cfg.edgeRefraction ?? 1.6);
       gl.uniform1f(this.glassLoc.u_dispersion, lowComplexity ? cfg.dispersion * 0.35 : cfg.dispersion);
       gl.uniform1f(this.glassLoc.u_saturation, cfg.saturation);

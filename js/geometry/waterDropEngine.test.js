@@ -60,7 +60,7 @@ test('todos os 8 presets de Water Drop normalizam com segurança dentro dos limi
     const cfg = createWaterDropFromPreset(preset.id);
     assert.equal(cfg.enabled, true);
     assert.equal(cfg.presetId, preset.id);
-    assert.ok(cfg.ior >= 1.0 && cfg.ior <= 2.4);
+    assert.ok(cfg.ior >= 0.0 && cfg.ior <= 8.0);
     assert.ok(cfg.transparency >= 0 && cfg.transparency <= 1);
     assert.ok(cfg.heightScale >= 0.35 && cfg.heightScale <= 1.85);
     assert.ok(cfg.widthScale >= 0.35 && cfg.widthScale <= 1.85);

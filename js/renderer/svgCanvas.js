@@ -208,6 +208,7 @@ export function createSvgCanvas(callbacks) {
   ]);
 
   let drag = { kind: 'none' };
+  let activeInteractionTag = null;
   let snapGuides = [];
   let snapIndicators = [];
   let lastMagneticSnap = null;
@@ -3698,6 +3699,10 @@ export function createSvgCanvas(callbacks) {
     }
 
     if (drag.kind === 'none') return;
+    if (!activeInteractionTag) {
+      activeInteractionTag = drag.kind === 'pan' ? 'pan' : 'drag';
+      callbacks.onInteractionStart?.(activeInteractionTag);
+    }
     cancelProceduralRefinement();
     const baseDoc = drag.baseDoc || state.doc;
 
@@ -4817,6 +4822,10 @@ export function createSvgCanvas(callbacks) {
 
     const finishedDrag = drag;
     drag = { kind: 'none' };
+    if (activeInteractionTag) {
+      callbacks.onInteractionEnd?.(activeInteractionTag);
+      activeInteractionTag = null;
+    }
     const doc = finishedDrag.baseDoc || state.doc;
 
     if (finishedDrag.kind === 'zoomMarquee') {
@@ -5378,6 +5387,10 @@ export function createSvgCanvas(callbacks) {
 
     const cancelled = drag;
     drag = { kind: 'none' };
+    if (activeInteractionTag) {
+      callbacks.onInteractionEnd?.(activeInteractionTag);
+      activeInteractionTag = null;
+    }
     snapGuides = [];
     snapIndicators = [];
     lastMagneticSnap = null;
@@ -5407,6 +5420,7 @@ export function createSvgCanvas(callbacks) {
   root.addEventListener('wheel', (e) => {
     if (e.ctrlKey || e.metaKey) {
       e.preventDefault();
+      callbacks.onInteractionPulse?.('zoom');
       const factor = e.deltaY < 0 ? 1.12 : 1 / 1.12;
       const screenPt = clientToSvgScreen(e.clientX, e.clientY);
       const nextVp = computeZoomAroundPoint({ zoom: state.zoom, pan: state.pan }, state.zoom * factor, screenPt);
@@ -5417,6 +5431,7 @@ export function createSvgCanvas(callbacks) {
         callbacks.onZoomChange(nextVp.zoom);
       }
     } else {
+      callbacks.onInteractionPulse?.('pan');
       const nextPan = { x: state.pan.x - e.deltaX, y: state.pan.y - e.deltaY };
       if (callbacks.onViewportChange) {
         callbacks.onViewportChange({ zoom: state.zoom, pan: nextPan }, false);
