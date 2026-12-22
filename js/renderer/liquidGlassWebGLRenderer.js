@@ -2,6 +2,8 @@ import {
   buildGlassLensNormalField,
   computeGlassThermalState,
   computeRefractedBackgroundLights,
+  generateRainbowSpectrumStops,
+  getRainbowSpectrumSignature,
 } from '../geometry/liquidGlassEngine.js';
 import { parseColorString } from '../color/colorEngine.js';
 import { clamp } from '../geometry/math.js';
@@ -152,10 +154,28 @@ uniform float u_fresnelPower;  // 0.5..12.0
 uniform float u_tirStrength;   // 0.0..1.0
 uniform float u_edgeRefract;   // 0.2..4.0
 uniform float u_dispersion;    // 0..2.5
+uniform int u_dispersionLines; // 3..32 distinct refracted spectral color lines
+uniform int u_rainbowEnabled;  // 0=physical Cauchy, 1=rainbow LUT (3..100 colors)
+uniform float u_rainbowSpread; // 0.2..4.0 gradient width across refraction & bevels
+uniform sampler2D u_rainbowTex;// 1D LUT RGBA texture encoding exact 3..100 color stops
 uniform float u_saturation;    // 0.4..3.0
 uniform float u_brightness;    // 0.5..1.8
 uniform float u_lightRefract;  // 0..2.5
 uniform float u_frostGrain;    // 0..0.5
+
+// Physical volume, absorption, distortion & dual lighting
+uniform float u_thickness;     // 0.1..4.0
+uniform float u_volume;        // 0..2.0
+uniform float u_distortion;    // 0..2.5
+uniform float u_absorption;    // 0..1.0
+uniform float u_fresnel;       // 0..2.0
+uniform float u_secLightIntensity; // 0..1.0
+uniform float u_secLightAngleRad;
+uniform float u_innerShadowOpacity; // 0..0.9
+uniform float u_transparencyGradient; // 0..1.0
+uniform float u_edgeThickness; // 0..12
+uniform vec3 u_edgeColor;
+uniform float u_edgeOpacity;   // 0..1.0
 
 // Surface tint, sheen & rim
 uniform vec4 u_tint;           // rgb, opacity
@@ -214,6 +234,38 @@ vec3 sampleBlurredBackdrop(vec2 worldPt, float blurPx) {
     acc += sampleBackdrop(worldPt + vec2(cos(a), sin(a)) * r);
   }
   return acc / float(TAPS);
+}
+
+vec3 sampleBlurredBackdropFast(vec2 worldPt, float blurPx) {
+  if (blurPx < 0.35) return sampleBackdrop(worldPt);
+  float r = blurPx * 0.62;
+  return (
+    sampleBackdrop(worldPt) * 0.28 +
+    sampleBackdrop(worldPt + vec2(r, 0.0)) * 0.18 +
+    sampleBackdrop(worldPt - vec2(r, 0.0)) * 0.18 +
+    sampleBackdrop(worldPt + vec2(0.0, r)) * 0.18 +
+    sampleBackdrop(worldPt - vec2(0.0, r)) * 0.18
+  );
+}
+
+// Ultra-light 3-tap kernel for high-line-count (up to 32 bands) chromatic dispersion on mobile GPUs
+vec3 sampleBlurredBackdropChroma(vec2 worldPt, float blurPx) {
+  if (blurPx < 0.45) return sampleBackdrop(worldPt);
+  float r = blurPx * 0.48;
+  return (
+    sampleBackdrop(worldPt) * 0.48 +
+    sampleBackdrop(worldPt + vec2(r, r * 0.5)) * 0.26 +
+    sampleBackdrop(worldPt - vec2(r, r * 0.5)) * 0.26
+  );
+}
+
+// Crisp perceptual spectral line RGB (700nm red -> orange -> yellow -> green -> cyan -> blue -> indigo -> 380nm violet)
+vec3 spectralLineRgb(float t) {
+  float tc = clamp(t, 0.0, 1.0);
+  float r = clamp(exp(-pow((tc - 0.10) / 0.16, 2.0)) + 0.62 * exp(-pow((tc - 0.92) / 0.12, 2.0)) + 0.52 * exp(-pow((tc - 0.28) / 0.13, 2.0)), 0.0, 1.0);
+  float g = clamp(exp(-pow((tc - 0.44) / 0.18, 2.0)) + 0.72 * exp(-pow((tc - 0.28) / 0.13, 2.0)) + 0.48 * exp(-pow((tc - 0.58) / 0.11, 2.0)), 0.0, 1.0);
+  float b = clamp(exp(-pow((tc - 0.74) / 0.17, 2.0)) + 0.85 * exp(-pow((tc - 0.90) / 0.14, 2.0)) + 0.42 * exp(-pow((tc - 0.58) / 0.11, 2.0)), 0.0, 1.0);
+  return max(vec3(0.02), vec3(r, g, b));
 }
 
 vec3 applySatBright(vec3 c, float sat, float bright) {
@@ -278,6 +330,65 @@ float computeHarmonicDispersionGlsl(float d) {
   return pow(dc / 2.5, 1.35) * 2.5;
 }
 
+// Exact unpolarized dielectric Fresnel R = 0.5 * (Rs + Rp) with TIR handling
+float exactDielectricFresnel(float cosI, float n1, float n2, float tirStrength, out float cosTOut, out bool isTirOut) {
+  float cI = clamp(cosI, 0.0, 1.0);
+  float sN1 = max(0.01, n1);
+  float sN2 = max(0.01, n2);
+  float eta = sN1 / sN2;
+  float sinISq = max(0.0, 1.0 - cI * cI);
+  float sinTSq = eta * eta * sinISq;
+  if (sinTSq >= 1.0) {
+    float r0 = pow((sN1 - sN2) / max(0.02, sN1 + sN2), 2.0);
+    cosTOut = 0.0;
+    isTirOut = true;
+    return clamp(r0 + (1.0 - r0) * clamp(tirStrength, 0.0, 1.0), 0.0, 1.0);
+  }
+  float cT = sqrt(max(0.0, 1.0 - sinTSq));
+  float rsDen = sN1 * cI + sN2 * cT;
+  float rpDen = sN2 * cI + sN1 * cT;
+  float rs = rsDen > 0.0001 ? pow((sN1 * cI - sN2 * cT) / rsDen, 2.0) : 0.0;
+  float rp = rpDen > 0.0001 ? pow((sN2 * cI - sN1 * cT) / rpDen, 2.0) : 0.0;
+  cosTOut = cT;
+  isTirOut = false;
+  return clamp(0.5 * (rs + rp), 0.0, 1.0);
+}
+
+// Physical 3D slab ray-trace through glass thickness along refract(I, N, eta)
+vec2 traceOpticalRay(vec3 N, float n1, float n2, float slabThick, float tirStrength) {
+  vec3 I = vec3(0.0, 0.0, -1.0);
+  float cI = clamp(dot(-I, N), 0.02, 1.0);
+  float sN1 = max(0.01, n1);
+  float sN2 = max(0.01, n2);
+  float eta = sN1 / sN2;
+  float sinTSq = eta * eta * max(0.0, 1.0 - cI * cI);
+  if (u_snellMode != 1 && sinTSq >= 1.0) {
+    vec3 R = reflect(I, N);
+    return R.xy * slabThick * (0.65 * clamp(tirStrength, 0.0, 1.0));
+  }
+  vec3 T = refract(I, N, eta);
+  if (u_snellMode == 1) {
+    T = normalize(vec3(N.xy * (1.0 - eta) * 0.92, -1.0));
+  } else if (u_snellMode == 2) {
+    T.xy *= 1.0 + min(1.5, abs(sN2 - sN1) * 0.35);
+  }
+  float invTz = 1.0 / max(0.22, -T.z);
+  return T.xy * invTz * slabThick;
+}
+
+// Synthetic studio softbox / horizon environment reflection for curved glass sheen
+vec3 sampleStudioEnvironment(vec3 reflDir, float keyAngleRad, float secAngleRad) {
+  vec2 d = reflDir.xy;
+  float up = clamp(reflDir.z * 0.5 + 0.5, 0.0, 1.0);
+  vec2 kDir = vec2(cos(keyAngleRad), sin(keyAngleRad));
+  vec2 sDir = vec2(cos(secAngleRad), sin(secAngleRad));
+  float keyBox = smoothstep(0.18, 0.92, dot(normalize(d + vec2(0.0001)), kDir) * 0.5 + 0.5);
+  float secBox = smoothstep(0.45, 0.96, dot(normalize(d + vec2(0.0001)), sDir) * 0.5 + 0.5);
+  float horizon = exp(-abs(reflDir.z - 0.16) * 5.2);
+  vec3 sky = mix(vec3(0.18, 0.24, 0.34), vec3(0.92, 0.96, 1.0), up);
+  return sky * 0.42 + vec3(1.0, 0.99, 0.96) * keyBox * 0.85 + vec3(0.76, 0.88, 1.0) * secBox * 0.48 + vec3(0.90, 0.95, 1.0) * horizon * 0.55;
+}
+
 void main() {
   float maskA = texture(u_maskTex, v_uv).a;
   if (maskA < 0.005) discard;
@@ -286,22 +397,52 @@ void main() {
   vec4 nSamp = texture(u_normalTex, v_uv);
   vec2 nVec = (nSamp.rg - (128.0 / 255.0)) * 2.0; // approx [-0.97..0.97]
   float meniscusH = clamp(nSamp.b, 0.0, 1.0);
-  float nMag = clamp(length(nVec), 0.0, 0.99);
+
+  // Finite-difference elevation gradient reinforces 3D normal across smooth domes, bevels & ripples
+  vec2 nStep = vec2(1.5) / max(vec2(16.0), u_localRect.zw);
+  float hL = texture(u_normalTex, clamp(v_uv - vec2(nStep.x, 0.0), 0.0, 1.0)).b;
+  float hR = texture(u_normalTex, clamp(v_uv + vec2(nStep.x, 0.0), 0.0, 1.0)).b;
+  float hU = texture(u_normalTex, clamp(v_uv - vec2(0.0, nStep.y), 0.0, 1.0)).b;
+  float hD = texture(u_normalTex, clamp(v_uv + vec2(0.0, nStep.y), 0.0, 1.0)).b;
+  vec2 hGrad = vec2(hL - hR, hU - hD) * (1.35 + u_volume * 0.65);
+
+  // Compose clean 3D surface normal N pointing toward viewer (+Z)
+  vec2 slope2d = nVec * (0.82 + 0.24 * clamp(u_edgeRefract, 0.2, 4.0)) + hGrad * 0.45;
+  float slopeLen = length(slope2d);
+  if (slopeLen > 0.94) slope2d *= 0.94 / slopeLen;
+  vec3 N = normalize(vec3(-slope2d.x, -slope2d.y, sqrt(max(0.08, 1.0 - dot(slope2d, slope2d)))));
+  float nMag = clamp(length(slope2d), 0.0, 0.98);
 
   // True Snell deviation gain & progressive natural-to-exaggerated harmonic scale
   float snellGain = computeSnellGainGlsl(u_ior);
   float lensScale = computeHarmonicLensScaleGlsl(u_refraction, u_ior, u_edgeRefract);
   float dispEase = computeHarmonicDispersionGlsl(u_dispersion);
 
-  // Schlick Fresnel reflection coefficient governed by full n1, n2, and exponent p
+  // Physical slab thickness (modulated by meniscus height, thickness, volume, and refraction)
   float safeN1 = max(0.01, u_iorIncident);
   float safeN2 = max(0.01, u_ior);
+  float minDim = max(16.0, min(u_localRect.z, u_localRect.w));
+  float slabThickPx = max(0.0, lensScale) * (0.58 + u_thickness * 0.52) * mix(0.42, 1.25, meniscusH) * (0.82 + u_volume * 0.28);
+  // Subtle optical barrel/pincushion magnification proportional to distortion & curvature
+  vec2 centeredUv = v_uv - 0.5;
+  float r2 = dot(centeredUv, centeredUv);
+  vec2 lensRadialDist = -centeredUv * (r2 * minDim * 0.14 * clamp(u_distortion, 0.0, 2.5) * clamp(u_refraction / 32.0, 0.0, 1.4));
+
+  // Exact unpolarized Fresnel reflectance + optical path length
+  float cosT = 1.0;
+  bool isTirLocal = false;
+  float fresnelExact = exactDielectricFresnel(N.z, safeN1, safeN2, u_tirStrength, cosT, isTirLocal);
   float f0 = pow((safeN1 - safeN2) / max(0.02, safeN1 + safeN2), 2.0);
-  float cosSurf = clamp(mix(0.28, 1.0, meniscusH) * sqrt(max(0.02, 1.0 - nMag * nMag * 0.72)), 0.0, 1.0);
-  bool isTir = (u_ior < u_iorIncident) && (safeN1 * sin(u_snellThetaRad) >= safeN2);
-  float fresnel = isTir
+  float fresnelSchlick = f0 + (1.0 - f0) * pow(1.0 - clamp(N.z, 0.0, 1.0), clamp(u_fresnelPower, 0.5, 12.0));
+  bool isTirGlobal = (u_ior < u_iorIncident) && (safeN1 * sin(u_snellThetaRad) >= safeN2);
+  float fresnel = (isTirLocal || isTirGlobal)
     ? clamp(f0 + (1.0 - f0) * u_tirStrength, 0.0, 1.0)
-    : f0 + (1.0 - f0) * pow(1.0 - cosSurf, clamp(u_fresnelPower, 0.5, 12.0));
+    : clamp(mix(fresnelExact, fresnelSchlick, 0.35) * (0.55 + u_fresnel * 0.72), 0.0, 1.0);
+
+  // Two-interface optical ray displacement in world space
+  vec2 rayOff = traceOpticalRay(N, safeN1, safeN2, slabThickPx * max(0.0, u_snellGainScale), u_tirStrength);
+  float rayBlend = clamp(abs(u_ior - u_iorIncident) * 1.4, 0.0, 1.0);
+  vec2 primaryDisp = mix(nVec * lensScale, rayOff * (0.85 + 0.35 * clamp(u_edgeRefract, 0.2, 4.0)), 0.72 * rayBlend + 0.28) + lensRadialDist;
 
   // Convective thermal heat shimmer wave (320..3000 C)
   vec2 shimmer = vec2(0.0);
@@ -319,40 +460,67 @@ void main() {
     grainOff = vec2(gx, gy) * u_frostGrain * 22.0;
   }
 
-  float blurWorld = u_blur * 0.75;
-  vec2 baseOff = nVec * lensScale + shimmer + grainOff;
+  // Slightly clearer center, softer frosted bevel scattering for realistic glass optics
+  float blurWorld = u_blur * (0.64 + 0.24 * (1.0 - meniscusH));
+  vec2 baseOff = primaryDisp + shimmer + grainOff;
 
   vec3 col;
-  if ((u_dispersion > 0.02 || u_cauchyB > 0.002) && u_refraction >= 1.5 && abs(u_ior - u_iorIncident) > 0.005) {
-    // 5-band Snell + Cauchy spectral dispersion (n(lambda) = n_d + B/lambda^2)
-    float deltaN = clamp(dispEase * max(0.08, abs(u_ior - u_iorIncident)) * 0.22, 0.012, 0.72);
+  if ((u_dispersion > 0.02 || u_cauchyB > 0.002) && u_refraction >= 1.2 && abs(u_ior - u_iorIncident) > 0.005) {
+    // Physical Cauchy wavelength dispersion: n(lambda) = n_d + B / lambda^2
+    float deltaN = clamp((dispEase * 0.22 + u_cauchyB * 1.15) * max(0.08, abs(u_ior - u_iorIncident)), 0.012, 0.78);
     float cDeltaR = u_cauchyB * (1.0 / (0.65 * 0.65) - 1.0 / (0.55 * 0.55));
     float cDeltaB = u_cauchyB * (1.0 / (0.45 * 0.45) - 1.0 / (0.55 * 0.55));
-    float sfG = max(0.0001, abs(snellDev(u_ior)));
-    float rRatio = abs(snellDev(max(0.05, u_ior - deltaN * 0.45 + cDeltaR * 1.4))) / sfG;
-    float yRatio = abs(snellDev(max(0.05, u_ior - deltaN * 0.20 + cDeltaR * 0.6))) / sfG;
-    float cRatio = abs(snellDev(min(8.0, u_ior + deltaN * 0.34 + cDeltaB * 0.6))) / sfG;
-    float bRatio = abs(snellDev(min(8.0, u_ior + deltaN * 0.80 + cDeltaB * 1.4))) / sfG;
-    float absLens = abs(lensScale);
-    float sgnLens = lensScale < 0.0 ? -1.0 : 1.0;
-    float spread = clamp(absLens * (dispEase + u_cauchyB * 4.0) * (0.28 + 0.08 * u_edgeRefract), 1.0, 68.0);
+    float nR = max(0.05, u_ior - deltaN * 0.52 + cDeltaR * 1.45);
+    float nB = min(8.0, u_ior + deltaN * 0.88 + cDeltaB * 1.45);
 
-    float sG = lensScale;
-    float sR = max(0.0, absLens - max(spread * 0.62, absLens * max(0.0, 1.0 - rRatio) + spread * 0.28)) * sgnLens;
-    float sY = max(0.0, absLens - max(spread * 0.28, absLens * max(0.0, 1.0 - yRatio) + spread * 0.12)) * sgnLens;
-    float sC = (absLens + max(spread * 0.42, absLens * max(0.0, cRatio - 1.0) + spread * 0.24)) * sgnLens;
-    float sB = (absLens + max(spread * 0.96, absLens * max(0.0, bRatio - 1.0) + spread * 0.54)) * sgnLens;
+    int lines = clamp(u_dispersionLines, 3, 32);
+    float denom = float(max(1, lines - 1));
+    if (u_rainbowEnabled == 1) {
+      // Wide multi-line physical spectral fan across the 3..100-color rainbow LUT (up to 32 refracted lines)
+      float wideFactor = 1.35 + u_rainbowSpread * 1.45;
+      float nLo = mix(u_ior, nR, wideFactor);
+      float nHi = mix(u_ior, nB, wideFactor);
+      vec2 dispSpan = primaryDisp * (0.36 + 0.34 * dispEase) * wideFactor;
+      float minSpanPx = max(5.5, (3.2 + u_rainbowSpread * 3.8) * dispEase * (0.55 + nMag));
+      vec2 dirN = nMag > 0.01 ? normalize(slope2d) : vec2(cos(u_specAngleRad), sin(u_specAngleRad));
+      if (length(dispSpan) < minSpanPx) dispSpan = dirN * minSpanPx;
 
-    vec3 cR = sampleBlurredBackdrop(v_worldPos + nVec * sR + shimmer + grainOff, blurWorld);
-    vec3 cY = sampleBlurredBackdrop(v_worldPos + nVec * sY + shimmer + grainOff, blurWorld);
-    vec3 cG = sampleBlurredBackdrop(v_worldPos + nVec * sG + shimmer + grainOff, blurWorld);
-    vec3 cC = sampleBlurredBackdrop(v_worldPos + nVec * sC + shimmer + grainOff, blurWorld);
-    vec3 cB = sampleBlurredBackdrop(v_worldPos + nVec * sB + shimmer + grainOff, blurWorld);
-
-    // Normalized spectral weights keep neutral whites clean while edges bloom into harmonic rainbows
-    col.r = cR.r * 0.68 + cY.r * 0.32;
-    col.g = cY.g * 0.24 + cG.g * 0.52 + cC.g * 0.24;
-    col.b = cC.b * 0.30 + cB.b * 0.70;
+      vec3 acc = vec3(0.0);
+      vec3 wSum = vec3(0.0);
+      for (int bi = 0; bi < 32; bi++) {
+        if (bi >= lines) break;
+        float bt = float(bi) / denom;
+        float nLam = mix(nLo, nHi, bt);
+        vec2 rLam = traceOpticalRay(N, safeN1, nLam, slabThickPx * max(0.0, u_snellGainScale), u_tirStrength);
+        vec2 offLam = mix(primaryDisp + dispSpan * (bt - 0.5) * 1.65, rLam + lensRadialDist + dispSpan * (bt - 0.5) * 0.90, 0.58) + shimmer + grainOff;
+        vec3 sCol = sampleBlurredBackdropChroma(v_worldPos + offLam, blurWorld);
+        vec3 lutCol = texture(u_rainbowTex, vec2(bt, 0.5)).rgb;
+        vec3 w = max(vec3(0.03), lutCol);
+        acc += sCol * w;
+        wSum += w;
+      }
+      col = acc / max(vec3(0.001), wSum);
+    } else {
+      // Multi-line perceptual Cauchy spectral refraction (up to 32 distinct color lines)
+      vec3 acc = vec3(0.0);
+      vec3 wSum = vec3(0.0);
+      vec2 dispDir = nMag > 0.01 ? normalize(slope2d) : vec2(cos(u_specAngleRad), sin(u_specAngleRad));
+      float minChroma = clamp(dispEase * (1.4 + u_edgeRefract * 0.65) * (2.6 + u_cauchyB * 28.0) * (0.42 + nMag * 1.05), 1.5, 42.0);
+      float nLo = max(0.05, u_ior - deltaN * 0.65 + cDeltaR * 1.6);
+      float nHi = min(8.0, u_ior + deltaN * 1.05 + cDeltaB * 1.6);
+      for (int bi = 0; bi < 32; bi++) {
+        if (bi >= lines) break;
+        float bt = float(bi) / denom;
+        float nLam = mix(nLo, nHi, bt);
+        vec2 rLam = traceOpticalRay(N, safeN1, nLam, slabThickPx * max(0.0, u_snellGainScale), u_tirStrength);
+        vec2 offLam = mix(primaryDisp, rLam + lensRadialDist, 0.72) + dispDir * (bt - 0.5) * minChroma + shimmer + grainOff;
+        vec3 sCol = sampleBlurredBackdropChroma(v_worldPos + offLam, blurWorld);
+        vec3 w = spectralLineRgb(bt);
+        acc += sCol * w;
+        wSum += w;
+      }
+      col = acc / max(vec3(0.001), wSum);
+    }
   } else {
     col = sampleBlurredBackdrop(v_worldPos + baseOff, blurWorld);
   }
@@ -361,43 +529,65 @@ void main() {
 
   // Subtle internal optical scatter bloom from bright refracted background pixels
   if (u_lightRefract > 0.02) {
-    vec3 bloomSrc = sampleBlurredBackdrop(v_worldPos + baseOff * 0.65, blurWorld + 14.0);
+    vec3 bloomSrc = sampleBlurredBackdrop(v_worldPos + baseOff * 0.62, blurWorld + 14.0);
     float bLuma = dot(bloomSrc, vec3(0.2126, 0.7152, 0.0722));
-    float thresh = smoothstep(0.38, 0.96, bLuma);
-    float bGain = clamp(u_lightRefract * (0.28 + u_refraction * 0.008), 0.0, 0.85);
+    float thresh = smoothstep(0.36, 0.94, bLuma);
+    float bGain = clamp(u_lightRefract * (0.28 + u_refraction * 0.009), 0.0, 0.88);
     col = 1.0 - (1.0 - col) * (1.0 - bloomSrc * thresh * bGain);
   }
 
-  // Optional keepObjectFill underneath tint & specular sheen
+  // Optional keepObjectFill underneath tint & absorption
   if (u_hasKeepFill == 1 && u_keepFill.a > 0.005) {
     col = mix(col, u_keepFill.rgb, u_keepFill.a);
   }
 
-  // Translucent glass body tint with subtle meniscus depth (Beer-Lambert optical density)
+  // Physical Beer-Lambert volumetric absorption along optical path length
+  float opticalPathLen = (0.35 + u_thickness * 0.75) * (0.55 + 0.65 * meniscusH) / max(0.28, cosT);
+  if (u_absorption > 0.01) {
+    vec3 sigma = (vec3(1.0) - clamp(u_tint.rgb, 0.0, 1.0)) * (u_absorption * opticalPathLen * 1.45);
+    col *= exp(-sigma);
+  }
+
+  // Translucent glass body tint with Beer-Lambert depth modulation
   if (u_tint.a > 0.005) {
-    float depthTint = clamp(u_tint.a * (0.86 + 0.26 * meniscusH), 0.0, 0.95);
+    float depthTint = clamp(u_tint.a * (0.78 + 0.34 * meniscusH + 0.14 * clamp(u_thickness - 1.0, 0.0, 2.0)), 0.0, 0.95);
     col = mix(col, u_tint.rgb, depthTint);
   }
 
-  // Subtle physical Fresnel glass sheen (concentrated harmonically on steep meniscus bevels)
-  if (u_ior > 1.01) {
-    float fresnelBoost = fresnel * (0.22 + 0.42 * u_specIntensity) * (0.72 + 0.28 * clamp(snellGain, 0.0, 1.5));
-    vec3 envColor = vec3(0.94, 0.97, 1.0);
-    col = mix(col, envColor, clamp(fresnelBoost, 0.0, 0.42));
+  // Energy-conserving Fresnel studio environment reflection along reflect(I, N)
+  vec3 reflDir = reflect(vec3(0.0, 0.0, -1.0), N);
+  if (abs(u_ior - u_iorIncident) > 0.01) {
+    vec3 envCol = sampleStudioEnvironment(reflDir, u_specAngleRad, u_secLightAngleRad);
+    float envMix = clamp(fresnel * (0.36 + 0.50 * u_specIntensity) * (0.72 + 0.28 * clamp(abs(snellGain), 0.0, 1.5)), 0.0, 0.56);
+    col = mix(col * (1.0 - envMix * 0.16), envCol, envMix);
   }
 
-  // Directional specular sheen matching computeSpecularGradientEndpoints
+  // Dual-light physically shaped specular lobes (GGX-like sharp key + soft secondary rim)
+  vec3 V = vec3(0.0, 0.0, 1.0);
   if (u_specIntensity > 0.01) {
+    vec3 keyL = normalize(vec3(-cos(u_specAngleRad) * 0.72, -sin(u_specAngleRad) * 0.72, 0.68));
+    vec3 H1 = normalize(keyL + V);
+    float ndh1 = max(0.0, dot(N, H1));
+    float specSharp = pow(ndh1, mix(18.0, 72.0, clamp(1.0 - u_frostGrain * 1.8, 0.0, 1.0)));
+    float specBroad = pow(ndh1, 6.0) * 0.32;
     vec2 dir = vec2(cos(u_specAngleRad), sin(u_specAngleRad));
     float proj = dot(v_uv - 0.5, dir) + 0.5;
-    float g0 = smoothstep(0.34, 0.0, proj) * 0.50;
-    float g1 = smoothstep(0.68, 1.0, proj) * 0.24;
-    float sheen = clamp((g0 + g1) * u_specIntensity, 0.0, 0.80);
-    col = 1.0 - (1.0 - col) * (1.0 - vec3(sheen));
+    float gradSheen = (smoothstep(0.36, 0.0, proj) * 0.44 + smoothstep(0.70, 1.0, proj) * 0.18) * (0.55 + 0.45 * u_transparencyGradient);
+    float totalKey = clamp((specSharp * 0.78 + specBroad + gradSheen) * u_specIntensity, 0.0, 0.90);
+    col = 1.0 - (1.0 - col) * (1.0 - vec3(totalKey));
+  }
+  if (u_secLightIntensity > 0.01) {
+    vec3 secL = normalize(vec3(-cos(u_secLightAngleRad) * 0.80, -sin(u_secLightAngleRad) * 0.80, 0.56));
+    vec3 H2 = normalize(secL + V);
+    float ndh2 = max(0.0, dot(N, H2));
+    float secRim = pow(ndh2, 14.0) * 0.55 + pow(max(0.0, 1.0 - N.z), 2.4) * max(0.0, dot(normalize(N.xy + vec2(0.0001)), secL.xy)) * 0.62;
+    vec3 secCol = vec3(0.86, 0.94, 1.0) * clamp(secRim * u_secLightIntensity, 0.0, 0.65);
+    col = 1.0 - (1.0 - col) * (1.0 - secCol);
   }
 
-  // Edge bevel proximity from mask finite difference (clean on straight rects & curved contours)
-  vec2 pxUv = vec2(2.2) / max(vec2(12.0), u_localRect.zw);
+  // Edge bevel proximity from mask finite difference + optical edgeThickness
+  float edgePx = max(1.4, 1.6 + u_edgeThickness * 0.9);
+  vec2 pxUv = vec2(edgePx) / max(vec2(12.0), u_localRect.zw);
   vec2 uvL = v_uv - vec2(pxUv.x, 0.0);
   vec2 uvR = v_uv + vec2(pxUv.x, 0.0);
   vec2 uvU = v_uv - vec2(0.0, pxUv.y);
@@ -408,31 +598,71 @@ void main() {
   float mD = (uvD.x < 0.0 || uvD.x > 1.0 || uvD.y < 0.0 || uvD.y > 1.0) ? 0.0 : texture(u_maskTex, uvD).a;
   float rimAmt = clamp(1.0 - min(min(mL, mR), min(mU, mD)), 0.0, 1.0);
 
-  // Inner caustic specular rim glow + directional rim highlight modulated by Fresnel curve
+  // Subtle inner ambient occlusion shadow along steep recessed bevels
+  if (u_innerShadowOpacity > 0.01 && rimAmt > 0.01) {
+    vec2 keyDir = vec2(cos(u_specAngleRad), sin(u_specAngleRad));
+    float shadowSide = clamp(dot(normalize(N.xy + vec2(0.0001)), keyDir) * 0.5 + 0.5, 0.0, 1.0);
+    float occ = rimAmt * (0.35 + 0.65 * shadowSide) * u_innerShadowOpacity * 0.65;
+    col *= 1.0 - clamp(occ, 0.0, 0.58);
+  }
+
+  // Transmitted edge caustic glow + crisp Fresnel rim highlight
   if (u_innerGlow > 0.01 && rimAmt > 0.01) {
     vec2 specDir = vec2(cos(u_specAngleRad), sin(u_specAngleRad));
     float edgeDir = dot(v_uv - 0.5, specDir) * 2.0;
-    float rimWeight = mix(0.24, 0.96, clamp(0.5 - edgeDir * 0.5, 0.0, 1.0));
-    float fresnelRim = mix(0.75, 1.15, clamp(fresnel * 2.2, 0.0, 1.0));
-    float rimGlow = rimAmt * rimWeight * u_innerGlow * 0.72 * fresnelRim;
-    col = 1.0 - (1.0 - col) * (1.0 - vec3(clamp(rimGlow, 0.0, 0.85)));
+    // Both illuminated entry rim and opposite caustic exit rim catch crisp light
+    float keyCatch = clamp(0.5 - edgeDir * 0.5, 0.0, 1.0);
+    float oppCaustic = pow(clamp(0.5 + edgeDir * 0.5, 0.0, 1.0), 2.2) * 0.62;
+    float rimWeight = mix(0.28, 1.0, max(keyCatch, oppCaustic));
+    float fresnelRim = mix(0.75, 1.25, clamp(fresnel * 2.4, 0.0, 1.0));
+    float rimGlow = rimAmt * rimWeight * u_innerGlow * 0.78 * fresnelRim;
+    col = 1.0 - (1.0 - col) * (1.0 - vec3(clamp(rimGlow, 0.0, 0.88)));
+  }
+
+  // Optical glass border stroke respecting edgeColor / edgeOpacity
+  if (u_edgeOpacity > 0.01 && u_edgeThickness > 0.05 && rimAmt > 0.05) {
+    float crispBorder = smoothstep(0.18, 0.82, rimAmt) * u_edgeOpacity * (0.55 + 0.45 * clamp(fresnel * 2.2, 0.0, 1.0));
+    col = mix(col, u_edgeColor, clamp(crispBorder * 0.78, 0.0, 0.85));
   }
 
   // Prismatic chromatic edge bevel dispersion (cyan/rose/violet) driven harmonically by Fresnel & dispEase
   if (u_dispersion > 0.02 && rimAmt > 0.01) {
-    float dispEdge = rimAmt * clamp(dispEase * (0.28 + 0.34 * clamp(fresnel * 2.5, 0.0, 1.0)), 0.0, 0.72);
+    float dispEdge = rimAmt * clamp(dispEase * (0.30 + 0.38 * clamp(fresnel * 2.6, 0.0, 1.0)), 0.0, 0.76);
     vec2 uvA = v_uv + pxUv * 1.4;
     vec2 uvB = v_uv - pxUv * 1.4;
     float mA = (uvA.x < 0.0 || uvA.x > 1.0 || uvA.y < 0.0 || uvA.y > 1.0) ? 0.0 : texture(u_maskTex, uvA).a;
     float mB = (uvB.x < 0.0 || uvB.x > 1.0 || uvB.y < 0.0 || uvB.y > 1.0) ? 0.0 : texture(u_maskTex, uvB).a;
     float sideA = clamp(mA - maskA + rimAmt * 0.65, 0.0, 1.0);
     float sideB = clamp(mB - maskA + rimAmt * 0.65, 0.0, 1.0);
-    vec3 prism = vec3(0.133, 0.827, 0.933) * sideA * dispEdge * 0.48
-               + vec3(0.957, 0.247, 0.369) * sideB * dispEdge * 0.42;
-    if (dispEase > 0.35) {
-      prism += vec3(0.659, 0.333, 0.969) * rimAmt * dispEdge * 0.24;
+    vec3 prism;
+    if (u_rainbowEnabled == 1) {
+      vec2 widePx = pxUv * (1.8 + u_rainbowSpread * 2.4);
+      float wL = (v_uv.x - widePx.x < 0.0) ? 0.0 : texture(u_maskTex, v_uv - vec2(widePx.x, 0.0)).a;
+      float wR = (v_uv.x + widePx.x > 1.0) ? 0.0 : texture(u_maskTex, v_uv + vec2(widePx.x, 0.0)).a;
+      float wU = (v_uv.y - widePx.y < 0.0) ? 0.0 : texture(u_maskTex, v_uv - vec2(0.0, widePx.y)).a;
+      float wD = (v_uv.y + widePx.y > 1.0) ? 0.0 : texture(u_maskTex, v_uv + vec2(0.0, widePx.y)).a;
+      float wideRim = clamp(1.0 - min(min(wL, wR), min(wU, wD)), 0.0, 1.0);
+      float specT = fract(atan(v_uv.y - 0.5, v_uv.x - 0.5) / 6.2831853 + 0.5 + fresnel * 0.45);
+      float linT = clamp(dot(v_uv - 0.5, vec2(cos(u_specAngleRad), sin(u_specAngleRad))) * (0.95 / max(0.35, u_rainbowSpread * 0.55)) + 0.5, 0.0, 1.0);
+      vec3 rbEdge = mix(
+        texture(u_rainbowTex, vec2(specT, 0.5)).rgb,
+        texture(u_rainbowTex, vec2(linT, 0.5)).rgb,
+        0.55
+      );
+      vec3 rbOpp = texture(u_rainbowTex, vec2(fract(linT + 0.35), 0.5)).rgb;
+      float bandOp = clamp(dispEase * (0.28 + 0.24 * clamp(u_rainbowSpread * 0.45, 0.1, 1.0)), 0.0, 0.82);
+      float washOp = clamp(dispEase * (0.10 + 0.10 * clamp(u_rainbowSpread * 0.5, 0.1, 1.0)) * (0.35 + 0.65 * clamp(fresnel * 2.2 + meniscusH * 0.4, 0.0, 1.0)), 0.0, 0.42);
+      prism = rbEdge * max(sideA, wideRim * 0.92) * bandOp
+            + rbOpp * sideB * bandOp * 0.65
+            + rbEdge * washOp;
+    } else {
+      prism = vec3(0.133, 0.827, 0.933) * sideA * dispEdge * 0.58
+            + vec3(0.957, 0.247, 0.369) * sideB * dispEdge * 0.50;
+      if (dispEase > 0.24) {
+        prism += vec3(0.659, 0.333, 0.969) * rimAmt * dispEdge * 0.34;
+      }
     }
-    col = 1.0 - (1.0 - col) * (1.0 - clamp(prism, 0.0, 0.85));
+    col = 1.0 - (1.0 - col) * (1.0 - clamp(prism, 0.0, 0.92));
   }
 
   // Analytical refracted background light lobes
@@ -463,15 +693,18 @@ void main() {
     float dOff = u_arcMeta[i].y;
     float dOp = u_arcDispOp[i];
     if (dOp > 0.02 && dOff > 0.25) {
-      vec2 perp = vec2(-sin(ang), cos(ang)) * dOff * 1.25;
+      float arcSpreadMult = u_rainbowEnabled == 1 ? (1.25 + u_rainbowSpread * 0.65) : 1.25;
+      vec2 perp = vec2(-sin(ang), cos(ang)) * dOff * arcSpreadMult;
       float dc = ellipseFalloff(v_localPos, center - perp, radii, ang);
       float dm = ellipseFalloff(v_localPos, center + perp, radii, ang);
       if (dc < 1.0) {
-        vec3 cCol = vec3(0.133, 0.827, 0.933) * dOp * pow(1.0 - dc, 1.5);
+        vec3 baseC = u_rainbowEnabled == 1 ? texture(u_rainbowTex, vec2(0.18, 0.5)).rgb : vec3(0.133, 0.827, 0.933);
+        vec3 cCol = baseC * dOp * pow(1.0 - dc, 1.5);
         col = 1.0 - (1.0 - col) * (1.0 - cCol);
       }
       if (dm < 1.0) {
-        vec3 mCol = vec3(0.957, 0.247, 0.369) * dOp * 0.92 * pow(1.0 - dm, 1.5);
+        vec3 baseM = u_rainbowEnabled == 1 ? texture(u_rainbowTex, vec2(0.82, 0.5)).rgb : vec3(0.957, 0.247, 0.369);
+        vec3 mCol = baseM * dOp * 0.92 * pow(1.0 - dm, 1.5);
         col = 1.0 - (1.0 - col) * (1.0 - mCol);
       }
     }
@@ -569,6 +802,8 @@ export class LiquidGlassWebGLRenderer {
     this.fboW = 0;
     this.fboH = 0;
     this.neutralNormalTex = null;
+    this.neutralRainbowTex = null;
+    this.rainbowTextures = new Map(); // sig -> WebGLTexture
     this.lightCache = new Map();     // objId -> { sig, data }
 
     this._init();
@@ -596,8 +831,12 @@ export class LiquidGlassWebGLRenderer {
         'u_viewportSize', 'u_pan', 'u_zoom', 'u_localRect', 'u_worldMat', 'u_isWorldRect', 'u_worldRect',
         'u_backdropTex', 'u_maskTex', 'u_normalTex', 'u_backdropRect', 'u_canvasBg', 'u_objOpacity',
         'u_blur', 'u_refraction', 'u_ior', 'u_iorIncident', 'u_snellThetaRad', 'u_snellGainScale', 'u_snellMode',
-        'u_cauchyB', 'u_fresnelPower', 'u_tirStrength', 'u_edgeRefract', 'u_dispersion', 'u_saturation', 'u_brightness',
-        'u_lightRefract', 'u_frostGrain', 'u_tint', 'u_specIntensity', 'u_specAngleRad', 'u_innerGlow',
+        'u_cauchyB', 'u_fresnelPower', 'u_tirStrength', 'u_edgeRefract', 'u_dispersion', 'u_dispersionLines', 'u_rainbowEnabled', 'u_rainbowSpread', 'u_rainbowTex', 'u_saturation', 'u_brightness',
+        'u_lightRefract', 'u_frostGrain',
+        'u_thickness', 'u_volume', 'u_distortion', 'u_absorption', 'u_fresnel',
+        'u_secLightIntensity', 'u_secLightAngleRad', 'u_innerShadowOpacity', 'u_transparencyGradient',
+        'u_edgeThickness', 'u_edgeColor', 'u_edgeOpacity',
+        'u_tint', 'u_specIntensity', 'u_specAngleRad', 'u_innerGlow',
         'u_hasKeepFill', 'u_keepFill', 'u_thermalGlow', 'u_thermalShimmer', 'u_thermalCore', 'u_thermalMid',
         'u_thermalOuter', 'u_heatZoneCount', 'u_heatZones', 'u_heatZoneCores', 'u_heatZoneMids',
         'u_lobeCount', 'u_lobes', 'u_lobeColors', 'u_lobeAngles',
@@ -627,7 +866,23 @@ export class LiquidGlassWebGLRenderer {
       gl.bindTexture(gl.TEXTURE_2D, this.neutralNormalTex);
       gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, 1, 1, 0, gl.RGBA, gl.UNSIGNED_BYTE, new Uint8Array([128, 128, 128, 255]));
 
+      this.neutralRainbowTex = this._makeTexture();
+      gl.bindTexture(gl.TEXTURE_2D, this.neutralRainbowTex);
+      gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, 1, 1, 0, gl.RGBA, gl.UNSIGNED_BYTE, new Uint8Array([255, 255, 255, 255]));
+
       this.backdropTex = this._makeTexture();
+      // Reusable zero-GC scratch typed arrays for hot per-object shader uniform uploads (20–100+ glass objects)
+      this._scratchHzData = new Float32Array(24);
+      this._scratchHzCore = new Float32Array(18);
+      this._scratchHzMid = new Float32Array(18);
+      this._scratchLRect = new Float32Array(16);
+      this._scratchLCol = new Float32Array(16);
+      this._scratchLAng = new Float32Array(4);
+      this._scratchARect = new Float32Array(16);
+      this._scratchACol = new Float32Array(16);
+      this._scratchAMeta = new Float32Array(8);
+      this._scratchADisp = new Float32Array(4);
+      this._scratchWmArr = new Float32Array(6);
       this.available = true;
 
       this.canvas.addEventListener('webglcontextlost', (e) => {
@@ -691,7 +946,10 @@ export class LiquidGlassWebGLRenderer {
   _getNormalTexture(obj, doc, localBox, cfg, lowComplexity) {
     const gl = this.gl;
     if (cfg.refraction <= 0.2) return this.neutralNormalTex;
-    const field = buildGlassLensNormalField(obj, doc, localBox, { maxGrid: lowComplexity ? 48 : 64 });
+    const desiredRes = Math.max(48, Math.min(160, Math.round(cfg.refractionMapRes || 64)));
+    const field = buildGlassLensNormalField(obj, doc, localBox, {
+      maxGrid: lowComplexity ? Math.min(64, desiredRes) : desiredRes,
+    });
     if (!field) return this.neutralNormalTex;
     if (this.normalTextures.has(field.cacheKey)) {
       const tex = this.normalTextures.get(field.cacheKey);
@@ -703,7 +961,7 @@ export class LiquidGlassWebGLRenderer {
     gl.bindTexture(gl.TEXTURE_2D, tex);
     gl.pixelStorei(gl.UNPACK_FLIP_Y_WEBGL, false);
     gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, field.width, field.height, 0, gl.RGBA, gl.UNSIGNED_BYTE, field.rgba);
-    if (this.normalTextures.size >= 192) {
+    if (this.normalTextures.size >= 256) {
       const firstKey = this.normalTextures.keys().next().value;
       const old = this.normalTextures.get(firstKey);
       if (old) gl.deleteTexture(old);
@@ -726,7 +984,7 @@ export class LiquidGlassWebGLRenderer {
     gl.pixelStorei(gl.UNPACK_FLIP_Y_WEBGL, false);
     gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, maskEntry.canvas);
     this.maskTextures.set(maskEntry.key, { tex, version: maskEntry.version });
-    if (this.maskTextures.size >= 192) {
+    if (this.maskTextures.size >= 256) {
       const firstKey = this.maskTextures.keys().next().value;
       const old = this.maskTextures.get(firstKey);
       if (old?.tex) gl.deleteTexture(old.tex);
@@ -751,6 +1009,43 @@ export class LiquidGlassWebGLRenderer {
     return tex;
   }
 
+  _getRainbowTexture(cfg) {
+    if (!cfg?.rainbowEnabled) return this.neutralRainbowTex;
+    const gl = this.gl;
+    const sig = getRainbowSpectrumSignature(cfg);
+    if (this.rainbowTextures.has(sig)) {
+      const hit = this.rainbowTextures.get(sig);
+      this.rainbowTextures.delete(sig);
+      this.rainbowTextures.set(sig, hit);
+      return hit;
+    }
+    const stops = generateRainbowSpectrumStops(cfg);
+    const width = Math.max(3, stops.length);
+    const data = new Uint8Array(width * 4);
+    for (let i = 0; i < width; i++) {
+      const s = stops[i];
+      data[i * 4] = s.r;
+      data[i * 4 + 1] = s.g;
+      data[i * 4 + 2] = s.b;
+      data[i * 4 + 3] = 255;
+    }
+    const tex = this._makeTexture();
+    gl.bindTexture(gl.TEXTURE_2D, tex);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
+    gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, width, 1, 0, gl.RGBA, gl.UNSIGNED_BYTE, data);
+    if (this.rainbowTextures.size >= 64) {
+      const firstKey = this.rainbowTextures.keys().next().value;
+      const oldTex = this.rainbowTextures.get(firstKey);
+      if (oldTex) gl.deleteTexture(oldTex);
+      this.rainbowTextures.delete(firstKey);
+    }
+    this.rainbowTextures.set(sig, tex);
+    return tex;
+  }
+
   _getRefractedLightsCached(entry, doc, lightSig) {
     if (entry.cfg.lightRefraction <= 0.02) return { lobes: [], causticArcs: [] };
     const wm = entry.worldMat;
@@ -762,7 +1057,7 @@ export class LiquidGlassWebGLRenderer {
       localBox: entry.localBox,
       worldMat: wmArr,
     });
-    if (this.lightCache.size > 160) this.lightCache.clear();
+    if (this.lightCache.size > 256) this.lightCache.clear();
     this.lightCache.set(entry.id, { sig, data });
     return data;
   }
@@ -824,11 +1119,12 @@ export class LiquidGlassWebGLRenderer {
     };
 
     const bgRgb = hexToRgbNorm(canvasBgColor, [0.047, 0.055, 0.078]);
+    const visibleGlassEntries = plan.glassEntries.filter((ge) => isBoundsInViewport(ge.expandedBounds, viewWorld, 16));
     const hasOverlapOrMiddle = plan.segments.length > 1 && plan.segments.some((s) => s.type === 'nonGlassBand')
       || (() => {
-        for (let i = 0; i < plan.glassEntries.length; i++) {
-          for (let j = i + 1; j < plan.glassEntries.length; j++) {
-            if (boundsOverlap(plan.glassEntries[i].expandedBounds, plan.glassEntries[j].worldBounds, 2)) {
+        for (let i = 0; i < visibleGlassEntries.length; i++) {
+          for (let j = i + 1; j < visibleGlassEntries.length; j++) {
+            if (boundsOverlap(visibleGlassEntries[i].expandedBounds, visibleGlassEntries[j].worldBounds, 2)) {
               return true;
             }
           }
@@ -836,7 +1132,7 @@ export class LiquidGlassWebGLRenderer {
         return false;
       })();
 
-    // Ping-pong offscreen FBOs are allocated ONLY when glass-over-glass or inter-glass bands actually exist!
+    // Ping-pong offscreen FBOs are allocated ONLY when visible glass-over-glass or inter-glass bands exist!
     const usePingPong = hasOverlapOrMiddle;
     if (usePingPong) {
       this._ensureFbos(pw, ph);
@@ -884,6 +1180,50 @@ export class LiquidGlassWebGLRenderer {
     };
 
     const targetFbo = usePingPong ? this.accumFbo : null;
+    let activeProg = null;
+    let lastBackdropTexBound = null;
+    let lastBackdropRectRef = null;
+    let lastBlendAdditive = false;
+    const wmBuf = this._scratchWmArr;
+
+    const bindShadowProg = () => {
+      if (activeProg !== this.shadowProg) {
+        gl.useProgram(this.shadowProg);
+        activeProg = this.shadowProg;
+        gl.uniform2f(this.shadowLoc.u_viewportSize, viewportW, viewportH);
+        gl.uniform2f(this.shadowLoc.u_pan, pan.x, pan.y);
+        gl.uniform1f(this.shadowLoc.u_zoom, zoom);
+        gl.uniform1i(this.shadowLoc.u_isWorldRect, 0);
+        gl.uniform1i(this.shadowLoc.u_maskTex, 0);
+      }
+    };
+
+    const bindGlassProg = () => {
+      if (activeProg !== this.glassProg) {
+        gl.useProgram(this.glassProg);
+        activeProg = this.glassProg;
+        gl.uniform2f(this.glassLoc.u_viewportSize, viewportW, viewportH);
+        gl.uniform2f(this.glassLoc.u_pan, pan.x, pan.y);
+        gl.uniform1f(this.glassLoc.u_zoom, zoom);
+        gl.uniform1i(this.glassLoc.u_isWorldRect, 0);
+        gl.uniform3f(this.glassLoc.u_canvasBg, bgRgb[0], bgRgb[1], bgRgb[2]);
+        gl.uniform1i(this.glassLoc.u_backdropTex, 0);
+        gl.uniform1i(this.glassLoc.u_maskTex, 1);
+        gl.uniform1i(this.glassLoc.u_normalTex, 2);
+        gl.uniform1i(this.glassLoc.u_rainbowTex, 3);
+        lastBackdropTexBound = null;
+        lastBackdropRectRef = null;
+      }
+      if (lastBackdropTexBound !== currentBackdropTex) {
+        gl.activeTexture(gl.TEXTURE0);
+        gl.bindTexture(gl.TEXTURE_2D, currentBackdropTex);
+        lastBackdropTexBound = currentBackdropTex;
+      }
+      if (lastBackdropRectRef !== currentBackdropRect) {
+        gl.uniform4f(this.glassLoc.u_backdropRect, currentBackdropRect.x, currentBackdropRect.y, currentBackdropRect.width, currentBackdropRect.height);
+        lastBackdropRectRef = currentBackdropRect;
+      }
+    };
 
     for (let si = 0; si < plan.segments.length; si++) {
       const seg = plan.segments[si];
@@ -894,8 +1234,12 @@ export class LiquidGlassWebGLRenderer {
         if (bandTex && bandSnap.rect) {
           gl.bindFramebuffer(gl.FRAMEBUFFER, targetFbo);
           gl.viewport(0, 0, pw, ph);
-          gl.blendFunc(gl.ONE, gl.ONE_MINUS_SRC_ALPHA);
+          if (lastBlendAdditive) {
+            gl.blendFunc(gl.ONE, gl.ONE_MINUS_SRC_ALPHA);
+            lastBlendAdditive = false;
+          }
           this._drawBlitWorldRect(bandTex, bandSnap.rect, viewportW, viewportH, pan, zoom, 1.0);
+          activeProg = this.blitProg;
           dirtyBounds.push({
             minX: bandSnap.rect.x,
             minY: bandSnap.rect.y,
@@ -918,13 +1262,22 @@ export class LiquidGlassWebGLRenderer {
         const overlapsPrior = dirtyBounds.some((gb) => boundsOverlap(gb, entry.expandedBounds, 2));
         if (overlapsPrior) {
           flushSnapFromAccum();
+          activeProg = this.blitProg;
+          lastBackdropTexBound = null;
+          lastBackdropRectRef = null;
         }
       }
 
       const cfg = entry.cfg;
       const lb = entry.localBox;
       const wm = entry.worldMat;
-      const wmArr = Array.isArray(wm) ? wm : [wm?.a ?? 1, wm?.b ?? 0, wm?.c ?? 0, wm?.d ?? 1, wm?.e ?? 0, wm?.f ?? 0];
+      if (Array.isArray(wm)) {
+        wmBuf[0] = wm[0]; wmBuf[1] = wm[1]; wmBuf[2] = wm[2];
+        wmBuf[3] = wm[3]; wmBuf[4] = wm[4]; wmBuf[5] = wm[5];
+      } else {
+        wmBuf[0] = wm?.a ?? 1; wmBuf[1] = wm?.b ?? 0; wmBuf[2] = wm?.c ?? 0;
+        wmBuf[3] = wm?.d ?? 1; wmBuf[4] = wm?.e ?? 0; wmBuf[5] = wm?.f ?? 0;
+      }
 
       const maskEntry = maskCache.getMask(entry.obj, doc, lb);
       const maskTex = this._getMaskTexture(maskEntry);
@@ -936,17 +1289,16 @@ export class LiquidGlassWebGLRenderer {
       // 1. Outer drop shadow pass
       if (cfg.shadowOpacity > 0.01) {
         const pad = Math.ceil(cfg.shadowBlur * 1.6 + Math.abs(cfg.shadowOffsetY) + 12);
-        gl.useProgram(this.shadowProg);
-        gl.blendFunc(gl.ONE, gl.ONE_MINUS_SRC_ALPHA);
-        gl.uniform2f(this.shadowLoc.u_viewportSize, viewportW, viewportH);
-        gl.uniform2f(this.shadowLoc.u_pan, pan.x, pan.y);
-        gl.uniform1f(this.shadowLoc.u_zoom, zoom);
-        gl.uniform1i(this.shadowLoc.u_isWorldRect, 0);
+        bindShadowProg();
+        if (lastBlendAdditive) {
+          gl.blendFunc(gl.ONE, gl.ONE_MINUS_SRC_ALPHA);
+          lastBlendAdditive = false;
+        }
         gl.uniform4f(this.shadowLoc.u_localRect, lb.minX - pad, lb.minY - pad, lb.width + pad * 2, lb.height + pad * 2);
-        gl.uniform1fv(this.shadowLoc.u_worldMat, wmArr);
+        gl.uniform1fv(this.shadowLoc.u_worldMat, wmBuf);
         gl.activeTexture(gl.TEXTURE0);
         gl.bindTexture(gl.TEXTURE_2D, maskTex);
-        gl.uniform1i(this.shadowLoc.u_maskTex, 0);
+        lastBackdropTexBound = null;
         gl.uniform2f(this.shadowLoc.u_localSize, lb.width, lb.height);
         gl.uniform2f(this.shadowLoc.u_offset, 0, cfg.shadowOffsetY);
         gl.uniform1f(this.shadowLoc.u_blurRadius, Math.max(1, cfg.shadowBlur * 0.85));
@@ -963,17 +1315,16 @@ export class LiquidGlassWebGLRenderer {
       if (peakThermal.glowIntensity > 0.015 && !lowComplexity) {
         const pad = Math.ceil(peakThermal.auraBlur * 2.2 + 16);
         const auraRgb = hexToRgbNorm(peakThermal.auraHex, [1, 0.4, 0.1]);
-        gl.useProgram(this.shadowProg);
-        gl.blendFunc(gl.ONE, gl.ONE); // additive screen glow
-        gl.uniform2f(this.shadowLoc.u_viewportSize, viewportW, viewportH);
-        gl.uniform2f(this.shadowLoc.u_pan, pan.x, pan.y);
-        gl.uniform1f(this.shadowLoc.u_zoom, zoom);
-        gl.uniform1i(this.shadowLoc.u_isWorldRect, 0);
+        bindShadowProg();
+        if (!lastBlendAdditive) {
+          gl.blendFunc(gl.ONE, gl.ONE); // additive screen glow
+          lastBlendAdditive = true;
+        }
         gl.uniform4f(this.shadowLoc.u_localRect, lb.minX - pad, lb.minY - pad, lb.width + pad * 2, lb.height + pad * 2);
-        gl.uniform1fv(this.shadowLoc.u_worldMat, wmArr);
+        gl.uniform1fv(this.shadowLoc.u_worldMat, wmBuf);
         gl.activeTexture(gl.TEXTURE0);
         gl.bindTexture(gl.TEXTURE_2D, maskTex);
-        gl.uniform1i(this.shadowLoc.u_maskTex, 0);
+        lastBackdropTexBound = null;
         gl.uniform2f(this.shadowLoc.u_localSize, lb.width, lb.height);
         gl.uniform2f(this.shadowLoc.u_offset, 0, 0);
         gl.uniform1f(this.shadowLoc.u_blurRadius, Math.max(4, peakThermal.auraBlur * 1.1));
@@ -984,27 +1335,21 @@ export class LiquidGlassWebGLRenderer {
       }
 
       // 3. Single-Pass Optical Liquid Glass Refraction Pass
-      gl.useProgram(this.glassProg);
-      gl.blendFunc(gl.ONE, gl.ONE_MINUS_SRC_ALPHA);
-      gl.uniform2f(this.glassLoc.u_viewportSize, viewportW, viewportH);
-      gl.uniform2f(this.glassLoc.u_pan, pan.x, pan.y);
-      gl.uniform1f(this.glassLoc.u_zoom, zoom);
-      gl.uniform1i(this.glassLoc.u_isWorldRect, 0);
+      bindGlassProg();
+      if (lastBlendAdditive) {
+        gl.blendFunc(gl.ONE, gl.ONE_MINUS_SRC_ALPHA);
+        lastBlendAdditive = false;
+      }
       gl.uniform4f(this.glassLoc.u_localRect, lb.minX, lb.minY, lb.width, lb.height);
-      gl.uniform1fv(this.glassLoc.u_worldMat, wmArr);
+      gl.uniform1fv(this.glassLoc.u_worldMat, wmBuf);
 
-      gl.activeTexture(gl.TEXTURE0);
-      gl.bindTexture(gl.TEXTURE_2D, currentBackdropTex);
-      gl.uniform1i(this.glassLoc.u_backdropTex, 0);
       gl.activeTexture(gl.TEXTURE1);
       gl.bindTexture(gl.TEXTURE_2D, maskTex);
-      gl.uniform1i(this.glassLoc.u_maskTex, 1);
       gl.activeTexture(gl.TEXTURE2);
       gl.bindTexture(gl.TEXTURE_2D, normalTex);
-      gl.uniform1i(this.glassLoc.u_normalTex, 2);
+      gl.activeTexture(gl.TEXTURE3);
+      gl.bindTexture(gl.TEXTURE_2D, this._getRainbowTexture(cfg));
 
-      gl.uniform4f(this.glassLoc.u_backdropRect, currentBackdropRect.x, currentBackdropRect.y, currentBackdropRect.width, currentBackdropRect.height);
-      gl.uniform3f(this.glassLoc.u_canvasBg, bgRgb[0], bgRgb[1], bgRgb[2]);
       gl.uniform1f(this.glassLoc.u_objOpacity, entry.obj.opacity ?? 1);
 
       gl.uniform1f(this.glassLoc.u_blur, lowComplexity ? cfg.blur * 0.55 : cfg.blur);
@@ -1020,10 +1365,30 @@ export class LiquidGlassWebGLRenderer {
       gl.uniform1f(this.glassLoc.u_tirStrength, cfg.tirStrength ?? 1.0);
       gl.uniform1f(this.glassLoc.u_edgeRefract, cfg.edgeRefraction ?? 1.6);
       gl.uniform1f(this.glassLoc.u_dispersion, lowComplexity ? cfg.dispersion * 0.35 : cfg.dispersion);
+      const dispLines = lowComplexity
+        ? Math.max(5, Math.min(9, Math.round(cfg.dispersionLines ?? 15)))
+        : Math.max(3, Math.min(32, Math.round(cfg.dispersionLines ?? 15)));
+      gl.uniform1i(this.glassLoc.u_dispersionLines, dispLines);
+      gl.uniform1i(this.glassLoc.u_rainbowEnabled, cfg.rainbowEnabled ? 1 : 0);
+      gl.uniform1f(this.glassLoc.u_rainbowSpread, cfg.rainbowSpread ?? 1.8);
       gl.uniform1f(this.glassLoc.u_saturation, cfg.saturation);
       gl.uniform1f(this.glassLoc.u_brightness, cfg.brightness);
       gl.uniform1f(this.glassLoc.u_lightRefract, lowComplexity ? 0 : (cfg.lightRefraction ?? 0.85));
       gl.uniform1f(this.glassLoc.u_frostGrain, lowComplexity ? 0 : cfg.frostGrain);
+
+      gl.uniform1f(this.glassLoc.u_thickness, cfg.thickness ?? 1.0);
+      gl.uniform1f(this.glassLoc.u_volume, cfg.volume ?? 0.65);
+      gl.uniform1f(this.glassLoc.u_distortion, cfg.distortion ?? 0.35);
+      gl.uniform1f(this.glassLoc.u_absorption, cfg.absorption ?? 0.08);
+      gl.uniform1f(this.glassLoc.u_fresnel, cfg.fresnel ?? 0.62);
+      gl.uniform1f(this.glassLoc.u_secLightIntensity, cfg.secondaryLightIntensity ?? 0.32);
+      gl.uniform1f(this.glassLoc.u_secLightAngleRad, ((cfg.secondaryLightAngle ?? 138) * Math.PI) / 180);
+      gl.uniform1f(this.glassLoc.u_innerShadowOpacity, cfg.innerShadowOpacity ?? 0.16);
+      gl.uniform1f(this.glassLoc.u_transparencyGradient, cfg.transparencyGradient ?? 0.42);
+      gl.uniform1f(this.glassLoc.u_edgeThickness, cfg.edgeThickness ?? 1.4);
+      const edgeRgb = hexToRgbNorm(cfg.edgeColor, [1, 1, 1]);
+      gl.uniform3f(this.glassLoc.u_edgeColor, edgeRgb[0], edgeRgb[1], edgeRgb[2]);
+      gl.uniform1f(this.glassLoc.u_edgeOpacity, cfg.edgeOpacity ?? 0.58);
 
       const tintRgb = hexToRgbNorm(cfg.tintColor, [1, 1, 1]);
       gl.uniform4f(this.glassLoc.u_tint, tintRgb[0], tintRgb[1], tintRgb[2], cfg.tintOpacity);
@@ -1051,10 +1416,11 @@ export class LiquidGlassWebGLRenderer {
       const hotZones = (cfg.heatZones || []).filter((z) => (z.temp || 0) >= 505).slice(-6);
       gl.uniform1i(this.glassLoc.u_heatZoneCount, hotZones.length);
       if (hotZones.length > 0) {
-        const hzData = new Float32Array(24);
-        const hzCore = new Float32Array(18);
-        const hzMid = new Float32Array(18);
-        hotZones.forEach((z, idx) => {
+        const hzData = this._scratchHzData;
+        const hzCore = this._scratchHzCore;
+        const hzMid = this._scratchHzMid;
+        for (let idx = 0; idx < hotZones.length; idx++) {
+          const z = hotZones[idx];
           const zs = computeGlassThermalState(z.temp);
           hzData[idx * 4] = z.nx;
           hzData[idx * 4 + 1] = z.ny;
@@ -1062,9 +1428,9 @@ export class LiquidGlassWebGLRenderer {
           hzData[idx * 4 + 3] = zs.glowIntensity;
           const cr = hexToRgbNorm(zs.coreHex);
           const mr = hexToRgbNorm(zs.midHex);
-          hzCore.set(cr, idx * 3);
-          hzMid.set(mr, idx * 3);
-        });
+          hzCore[idx * 3] = cr[0]; hzCore[idx * 3 + 1] = cr[1]; hzCore[idx * 3 + 2] = cr[2];
+          hzMid[idx * 3] = mr[0]; hzMid[idx * 3 + 1] = mr[1]; hzMid[idx * 3 + 2] = mr[2];
+        }
         gl.uniform4fv(this.glassLoc.u_heatZones, hzData);
         gl.uniform3fv(this.glassLoc.u_heatZoneCores, hzCore);
         gl.uniform3fv(this.glassLoc.u_heatZoneMids, hzMid);
@@ -1072,13 +1438,15 @@ export class LiquidGlassWebGLRenderer {
 
       // Refracted background light lobes & caustic arcs
       const rl = lowComplexity ? { lobes: [], causticArcs: [] } : this._getRefractedLightsCached(entry, doc, lightSig);
-      const lobes = (rl.lobes || []).slice(0, 4);
-      gl.uniform1i(this.glassLoc.u_lobeCount, lobes.length);
-      if (lobes.length > 0) {
-        const lRect = new Float32Array(16);
-        const lCol = new Float32Array(16);
-        const lAng = new Float32Array(4);
-        lobes.forEach((lbItem, idx) => {
+      const lobes = rl.lobes || [];
+      const lobeCount = Math.min(4, lobes.length);
+      gl.uniform1i(this.glassLoc.u_lobeCount, lobeCount);
+      if (lobeCount > 0) {
+        const lRect = this._scratchLRect;
+        const lCol = this._scratchLCol;
+        const lAng = this._scratchLAng;
+        for (let idx = 0; idx < lobeCount; idx++) {
+          const lbItem = lobes[idx];
           lRect[idx * 4] = lbItem.cx;
           lRect[idx * 4 + 1] = lbItem.cy;
           lRect[idx * 4 + 2] = lbItem.rx;
@@ -1089,20 +1457,22 @@ export class LiquidGlassWebGLRenderer {
           lCol[idx * 4 + 2] = rgb[2];
           lCol[idx * 4 + 3] = clamp(lbItem.opacity || 0.3, 0, 0.85);
           lAng[idx] = ((lbItem.angleDeg || 0) * Math.PI) / 180;
-        });
+        }
         gl.uniform4fv(this.glassLoc.u_lobes, lRect);
         gl.uniform4fv(this.glassLoc.u_lobeColors, lCol);
         gl.uniform1fv(this.glassLoc.u_lobeAngles, lAng);
       }
 
-      const arcs = (rl.causticArcs || []).slice(0, 4);
-      gl.uniform1i(this.glassLoc.u_arcCount, arcs.length);
-      if (arcs.length > 0) {
-        const aRect = new Float32Array(16);
-        const aCol = new Float32Array(16);
-        const aMeta = new Float32Array(8);
-        const aDisp = new Float32Array(4);
-        arcs.forEach((arc, idx) => {
+      const arcs = rl.causticArcs || [];
+      const arcCount = Math.min(4, arcs.length);
+      gl.uniform1i(this.glassLoc.u_arcCount, arcCount);
+      if (arcCount > 0) {
+        const aRect = this._scratchARect;
+        const aCol = this._scratchACol;
+        const aMeta = this._scratchAMeta;
+        const aDisp = this._scratchADisp;
+        for (let idx = 0; idx < arcCount; idx++) {
+          const arc = arcs[idx];
           aRect[idx * 4] = arc.cx;
           aRect[idx * 4 + 1] = arc.cy;
           aRect[idx * 4 + 2] = arc.rx;
@@ -1115,7 +1485,7 @@ export class LiquidGlassWebGLRenderer {
           aMeta[idx * 2] = ((arc.angleDeg || 0) * Math.PI) / 180;
           aMeta[idx * 2 + 1] = arc.dispersionOffset || 0;
           aDisp[idx] = arc.dispersionOpacity || 0;
-        });
+        }
         gl.uniform4fv(this.glassLoc.u_arcs, aRect);
         gl.uniform4fv(this.glassLoc.u_arcColors, aCol);
         gl.uniform2fv(this.glassLoc.u_arcMeta, aMeta);
@@ -1184,6 +1554,9 @@ export class LiquidGlassWebGLRenderer {
     this.bandTextures.clear();
     if (this.backdropTex) gl.deleteTexture(this.backdropTex);
     if (this.neutralNormalTex) gl.deleteTexture(this.neutralNormalTex);
+    if (this.neutralRainbowTex) gl.deleteTexture(this.neutralRainbowTex);
+    this.rainbowTextures.forEach((t) => t && gl.deleteTexture(t));
+    this.rainbowTextures.clear();
     if (this.accumFbo) gl.deleteFramebuffer(this.accumFbo);
     if (this.accumTex) gl.deleteTexture(this.accumTex);
     if (this.snapFbo) gl.deleteFramebuffer(this.snapFbo);

@@ -1,13 +1,23 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import {
+  REFRACTION_MAP_PROFILES,
   buildGlassLensNormalField,
+  buildGlassLensNormalMapDataUrl,
+  buildLiquidGlassFilterSpec,
+  buildRainbowCssGradient,
   clearLiquidGlassCaches,
+  computeBeerLambertTransmission,
+  computeExactFresnel,
   computeGlassWorldMargin,
   createLiquidGlassFromPreset,
+  generateRainbowSpectrumStops,
   getLiquidGlassCacheStats,
+  normalizeLiquidGlassConfig,
+  samplePhysicalSpectralLineRgb,
+  traceTwoInterfaceSlabRefraction,
 } from '../geometry/liquidGlassEngine.js';
-import { resolveLiquidGlassBackend } from './liquidGlassRendererManager.js';
+import { computeEffectiveGlassDpr, resolveLiquidGlassBackend } from './liquidGlassRendererManager.js';
 import {
   boundsOverlap,
   buildSceneGlassPlan,
@@ -227,3 +237,267 @@ test('computeGlassBorderOccluderMap masks back Liquid Glass borders only behind 
   assert.deepEqual(res2.occMap.get('g2').map((o) => o.id), ['g3']);
   assert.notEqual(res2.sig, sig);
 });
+
+test('computeEffectiveGlassDpr downscales smoothly on mobile during interaction and restores crisp DPR when settled', () => {
+  // Smartphone with 3x DPR and 25 glass objects
+  assert.equal(
+    computeEffectiveGlassDpr({ rawDpr: 3, viewportW: 390, viewportH: 844, lowComplexity: true, glassCount: 25 }),
+    0.75
+  );
+  // Smartphone with 50 glass objects during active drag/zoom
+  assert.equal(
+    computeEffectiveGlassDpr({ rawDpr: 3, viewportW: 390, viewportH: 844, lowComplexity: true, glassCount: 50 }),
+    0.625
+  );
+  // Smartphone settled (25 vs 50 glass objects)
+  assert.equal(
+    computeEffectiveGlassDpr({ rawDpr: 3, viewportW: 390, viewportH: 844, lowComplexity: false, glassCount: 25 }),
+    1.5
+  );
+  assert.equal(
+    computeEffectiveGlassDpr({ rawDpr: 3, viewportW: 390, viewportH: 844, lowComplexity: false, glassCount: 50 }),
+    1.25
+  );
+  // Desktop stays crisp when settled and scales gently only on heavy scenes during interaction
+  assert.equal(
+    computeEffectiveGlassDpr({ rawDpr: 2, viewportW: 1440, viewportH: 900, lowComplexity: false, glassCount: 30 }),
+    2
+  );
+  assert.equal(
+    computeEffectiveGlassDpr({ rawDpr: 2, viewportW: 1440, viewportH: 900, lowComplexity: true, glassCount: 70 }),
+    1.0
+  );
+});
+
+test('Rainbow refraction gamut generates exact 3..100 gradient colors and exports matching SVG stops', () => {
+  const minCfg = normalizeLiquidGlassConfig({ enabled: true, dispersion: 0.9, rainbowEnabled: true, rainbowColorCount: 1 });
+  const maxCfg = normalizeLiquidGlassConfig({ enabled: true, dispersion: 0.9, rainbowEnabled: true, rainbowColorCount: 250 });
+  assert.equal(minCfg.rainbowColorCount, 3);
+  assert.equal(maxCfg.rainbowColorCount, 100);
+
+  const stops3 = generateRainbowSpectrumStops(minCfg);
+  const stops24 = generateRainbowSpectrumStops({ ...minCfg, rainbowColorCount: 24, rainbowPreset: 'aurora' });
+  const stops100 = generateRainbowSpectrumStops(maxCfg);
+  assert.equal(stops3.length, 3);
+  assert.equal(stops24.length, 24);
+  assert.equal(stops100.length, 100);
+  assert.equal(stops100[0].offset, 0);
+  assert.equal(stops100[99].offset, 1);
+
+  const customCfg = normalizeLiquidGlassConfig({
+    enabled: true,
+    dispersion: 1.0,
+    rainbowEnabled: true,
+    rainbowPreset: 'custom',
+    rainbowColorCount: 12,
+    rainbowCustomColors: ['#FF0000', '#00FF00', '#0000FF'],
+    rainbowPhase: 45,
+    rainbowSaturation: 1.4,
+  });
+  const css = buildRainbowCssGradient(customCfg);
+  assert.ok(css.startsWith('linear-gradient(90deg,'));
+  assert.equal(css.split('%').length - 1, 12);
+
+  // SVG export must emit exact 12 <stop> tags inside the rainbow dispersion gradient
+  const glassObj = makeRectObj('g_rb', 80, 80, 220, 140, { liquidGlass: customCfg });
+  const doc = makeDocWithObjects([glassObj]);
+  let idSeq = 0;
+  const allocId = (prefix) => `${prefix}_${++idSeq}`;
+  const defs = [];
+  buildLiquidGlassExportSvg(glassObj, 'out_rb', doc, allocId, defs, {
+    lgBackdrop: { artboards: doc.artboards, priorEntries: [] },
+  });
+  const defsStr = defs.join('\n');
+  const m = defsStr.match(/<linearGradient id="lgrb_[^"]+"[^>]*>([\s\S]*?)<\/linearGradient>/);
+  assert.ok(m, 'SVG export must contain lgrb_* rainbow linearGradient');
+  const stopMatches = m[1].match(/<stop\b/g) || [];
+  assert.equal(stopMatches.length, 12);
+
+  // Verify rainbowSpread widens chromatic stroke width cleanly
+  assert.equal(normalizeLiquidGlassConfig({ rainbowSpread: 0.01 }).rainbowSpread, 0.2);
+  assert.equal(normalizeLiquidGlassConfig({ rainbowSpread: 99 }).rainbowSpread, 4.0);
+  const narrowObj = makeRectObj('g_rb_n', 80, 80, 220, 140, { liquidGlass: { ...customCfg, rainbowSpread: 0.4 } });
+  const wideObj = makeRectObj('g_rb_w', 80, 80, 220, 140, { liquidGlass: { ...customCfg, rainbowSpread: 3.2 } });
+  const narrowSvg = buildLiquidGlassExportSvg(narrowObj, 'out_rb_n', doc, allocId, [], { lgBackdrop: { artboards: doc.artboards, priorEntries: [] } });
+  const wideSvg = buildLiquidGlassExportSvg(wideObj, 'out_rb_w', doc, allocId, [], { lgBackdrop: { artboards: doc.artboards, priorEntries: [] } });
+  const wNarrow = Number((narrowSvg.match(/stroke="url\(#lgrb_[^"]+\)" stroke-width="([0-9.]+)"/) || [])[1] || 0);
+  const wWide = Number((wideSvg.match(/stroke="url\(#lgrb_[^"]+\)" stroke-width="([0-9.]+)"/) || [])[1] || 0);
+  assert.ok(wWide > wNarrow, `Expected wide rainbow stroke (${wWide}) > narrow (${wNarrow})`);
+});
+
+test('Shape-based refraction map supports all 7 profiles, group compound contours, and clamping', () => {
+  const baseCfg = normalizeLiquidGlassConfig({
+    enabled: true,
+    refractionMapProfile: 'unknown_profile',
+    refractionMapRes: 999,
+    refractionMapStrength: 9,
+  });
+  assert.equal(baseCfg.refractionMapProfile, 'auto');
+  assert.equal(baseCfg.refractionMapRes, 160);
+  assert.equal(baseCfg.refractionMapStrength, 2.5);
+
+  const lowCfg = normalizeLiquidGlassConfig({
+    refractionMapRes: 10,
+    refractionMapStrength: -3,
+  });
+  assert.equal(lowCfg.refractionMapRes, 48);
+  assert.equal(lowCfg.refractionMapStrength, 0);
+
+  const localBox = { minX: 0, minY: 0, maxX: 160, maxY: 160, width: 160, height: 160 };
+  const doc = makeDocWithObjects([]);
+
+  const fields = new Map();
+  for (const pf of REFRACTION_MAP_PROFILES) {
+    const obj = makeRectObj(`rm_${pf.id}`, 0, 0, 160, 160, {
+      liquidGlass: {
+        enabled: true,
+        refraction: 28,
+        ior: 1.56,
+        refractionMapProfile: pf.id,
+        refractionMapRes: 64,
+        refractionMapStrength: 1.15,
+      },
+    });
+    const field = buildGlassLensNormalField(obj, doc, localBox, { maxGrid: 64 });
+    assert.ok(field, `Expected field for profile ${pf.id}`);
+    assert.equal(field.width, 64);
+    assert.equal(field.height, 64);
+    assert.equal(field.rgba.length, 64 * 64 * 4);
+    assert.equal(field.rgba[3], 255);
+    assert.equal(field.profile, pf.id);
+    fields.set(pf.id, field);
+  }
+
+  // Concave profile must invert X deflection sign relative to convex on left interior bevel
+  const convex = fields.get('convex');
+  const concave = fields.get('concave');
+  const sampleIdx = (32 * 64 + 10) * 4;
+  const cxDx = convex.rgba[sampleIdx] - 128;
+  const ccDx = concave.rgba[sampleIdx] - 128;
+  assert.ok(cxDx * ccDx < 0, `Expected convex (${cxDx}) and concave (${ccDx}) X deflections to oppose`);
+
+  // Ripple profile must differ from flat profile inside the shape
+  const ripple = fields.get('ripple');
+  const flat = fields.get('flat');
+  let rippleDiff = 0;
+  for (let x = 14; x <= 50; x++) {
+    const idx = (32 * 64 + x) * 4;
+    rippleDiff += Math.abs(ripple.rgba[idx + 2] - flat.rgba[idx + 2]);
+  }
+  assert.ok(rippleDiff > 120, `Expected ripple height variation vs flat, got ${rippleDiff}`);
+
+  // Group object with two offset child shapes must produce a compound SDF distinct from a plain box
+  const c1 = makeRectObj('grp_c1', 0, 0, 60, 60, { shapeKind: 'ellipse' });
+  const c2 = makeRectObj('grp_c2', 100, 100, 60, 60, { shapeKind: 'ellipse' });
+  const groupObj = {
+    id: 'grp_lens',
+    kind: 'group',
+    parentId: null,
+    layerId: 'layer_1',
+    artboardId: 'art_1',
+    visible: true,
+    opacity: 1,
+    blendMode: 'normal',
+    childIds: ['grp_c1', 'grp_c2'],
+    transform: { x: 0, y: 0, width: 160, height: 160, rotation: 0, scaleX: 1, scaleY: 1, pivotX: 0.5, pivotY: 0.5 },
+    liquidGlass: { enabled: true, refraction: 26, ior: 1.52, refractionMapProfile: 'convex' },
+  };
+  const groupDoc = makeDocWithObjects([groupObj, c1, c2]);
+  const emptyGroup = { ...groupObj, id: 'grp_empty', childIds: [] };
+  const grpField = buildGlassLensNormalField(groupObj, groupDoc, localBox, { maxGrid: 64 });
+  const boxField = buildGlassLensNormalField(emptyGroup, groupDoc, localBox, { maxGrid: 64 });
+  assert.ok(grpField.cacheKey.includes(':grp:'), `Expected compound group cacheKey, got ${grpField.cacheKey}`);
+  // The dead center between the two separated ellipses should be outside (meniscusH = 0)
+  const midIdx = (32 * 64 + 32) * 4;
+  assert.equal(grpField.rgba[midIdx + 2], 0, 'Center gap between separated group children should be outside SDF');
+  assert.ok(boxField.rgba[midIdx + 2] > 180, 'Fallback box center should be inside SDF');
+
+  // PNG export respects options.maxGrid
+  const pngUrl = buildGlassLensNormalMapDataUrl(groupObj, groupDoc, localBox, { maxGrid: 80 });
+  assert.ok(pngUrl && pngUrl.startsWith('data:image/png;base64,'));
+});
+
+test('Exact Fresnel, Beer-Lambert absorption, and two-interface slab refraction satisfy physical laws', () => {
+  // Normal incidence on crown glass (n1=1.0, n2=1.52): R0 ≈ 0.04258
+  const f0 = computeExactFresnel(1.0, 1.0, 1.52);
+  const expectedR0 = Math.pow((1.0 - 1.52) / (1.0 + 1.52), 2);
+  assert.ok(Math.abs(f0.R - expectedR0) < 1e-5, `R0 mismatch: ${f0.R} vs ${expectedR0}`);
+  assert.ok(Math.abs(f0.R + f0.T - 1) < 1e-6, 'Energy conservation R + T = 1');
+  assert.equal(f0.isTir, false);
+
+  // Grazing angle reflects strongly
+  const fGraze = computeExactFresnel(0.08, 1.0, 1.52);
+  assert.ok(fGraze.R > 0.55 && fGraze.R > f0.R);
+
+  // Total internal reflection when exiting glass (n1=1.52) into air (n2=1.0) past critical angle
+  const fTir = computeExactFresnel(0.3, 1.52, 1.0, 1.0);
+  assert.equal(fTir.isTir, true);
+  assert.equal(fTir.R, 1);
+  assert.equal(fTir.T, 0);
+
+  // Beer-Lambert transmission: pure white transmits 100%; colored glass absorbs complementary channels more with thickness
+  const tWhite = computeBeerLambertTransmission([1, 1, 1], 2.0, 0.8);
+  assert.deepEqual(tWhite, [1, 1, 1]);
+  const tThin = computeBeerLambertTransmission([0.2, 0.8, 1.0], 0.5, 0.6);
+  const tThick = computeBeerLambertTransmission([0.2, 0.8, 1.0], 2.5, 0.6);
+  assert.ok(tThick[0] < tThin[0] && tThick[0] < tThick[1] && tThick[2] === 1);
+
+  // Two-interface slab refraction
+  const noBend = traceTwoInterfaceSlabRefraction(0.4, 0.1, 2.0, 1.52, 1.52);
+  assert.ok(Math.abs(noBend.dx) < 1e-5 && Math.abs(noBend.dy) < 1e-5);
+  const thinSlab = traceTwoInterfaceSlabRefraction(0.45, 0.0, 1.0, 1.52, 1.0);
+  const thickSlab = traceTwoInterfaceSlabRefraction(0.45, 0.0, 3.0, 1.52, 1.0);
+  const diamondSlab = traceTwoInterfaceSlabRefraction(0.45, 0.0, 1.0, 2.42, 1.0);
+  assert.ok(Math.abs(thickSlab.dx) > Math.abs(thinSlab.dx) * 2.5);
+  assert.ok(Math.abs(diamondSlab.dx) > Math.abs(thinSlab.dx));
+  assert.ok(thickSlab.pathLen > thinSlab.pathLen);
+  const tirSlab = traceTwoInterfaceSlabRefraction(0.9, 0.0, 1.0, 1.0, 1.52, 1.0);
+  assert.equal(tirSlab.isTir, true);
+});
+
+test('Multi-line chromatic dispersion clamps 3..32 lines, samples full visible spectrum, and emits 7 SVG passes', () => {
+  assert.equal(normalizeLiquidGlassConfig({}).dispersionLines, 15);
+  assert.equal(normalizeLiquidGlassConfig({ dispersionLines: 1 }).dispersionLines, 3);
+  assert.equal(normalizeLiquidGlassConfig({ dispersionLines: 99 }).dispersionLines, 32);
+
+  // Verify spectrum progression: red dominates at t=0.05, green at t=0.45, blue/violet at t=0.80..0.95
+  const cRed = samplePhysicalSpectralLineRgb(0.05);
+  const cGreen = samplePhysicalSpectralLineRgb(0.45);
+  const cBlue = samplePhysicalSpectralLineRgb(0.76);
+  const cViolet = samplePhysicalSpectralLineRgb(0.95);
+  assert.ok(cRed.r > cRed.b && cRed.r > cRed.g);
+  assert.ok(cGreen.g > cGreen.r && cGreen.g > cGreen.b);
+  assert.ok(cBlue.b > cBlue.r && cBlue.b > cBlue.g);
+  assert.ok(cViolet.b > cViolet.g && cViolet.r > 0.25);
+
+  const obj = makeRectObj('g_multi_spec', 40, 40, 180, 120, {
+    liquidGlass: normalizeLiquidGlassConfig({
+      enabled: true,
+      refraction: 28,
+      ior: 1.62,
+      dispersion: 0.9,
+      dispersionLines: 20,
+    }),
+  });
+  const doc = makeDocWithObjects([obj]);
+  const localBox = { minX: 0, minY: 0, maxX: 180, maxY: 120, width: 180, height: 120 };
+  const lensMapDataUrl = buildGlassLensNormalMapDataUrl(obj, doc, localBox);
+  const spec = buildLiquidGlassFilterSpec(obj.liquidGlass, localBox, false, { lensMapDataUrl });
+  const dispMaps = spec.primitives.filter((p) => p.tag === 'feDisplacementMap');
+  const chromaIds = ['lg_disp_r_full', 'lg_disp_o_full', 'lg_disp_y_full', 'lg_disp_g_full', 'lg_disp_c_full', 'lg_disp_b_full', 'lg_disp_v_full'];
+  const chromaMaps = chromaIds.map((id) => dispMaps.find((d) => d.attrs.result === id));
+  assert.ok(chromaMaps.every(Boolean), `Expected all 7 refracted SVG chromatic lines (R/O/Y/G/C/B/V), found ${chromaMaps.filter(Boolean).length}`);
+
+  const rS = dispMaps.find((d) => d.attrs.result === 'lg_disp_r_full').attrs.scale;
+  const oS = dispMaps.find((d) => d.attrs.result === 'lg_disp_o_full').attrs.scale;
+  const yS = dispMaps.find((d) => d.attrs.result === 'lg_disp_y_full').attrs.scale;
+  const gS = dispMaps.find((d) => d.attrs.result === 'lg_disp_g_full').attrs.scale;
+  const cS = dispMaps.find((d) => d.attrs.result === 'lg_disp_c_full').attrs.scale;
+  const bS = dispMaps.find((d) => d.attrs.result === 'lg_disp_b_full').attrs.scale;
+  const vS = dispMaps.find((d) => d.attrs.result === 'lg_disp_v_full').attrs.scale;
+  assert.ok(rS < oS && oS < yS && yS < gS && gS < cS && cS < bS && bS < vS,
+    `Expected monotonic spectral dispersion R<O<Y<G<C<B<V, got ${[rS, oS, yS, gS, cS, bS, vS].join(', ')}`);
+});
+
+
+

@@ -8799,6 +8799,8 @@ export function createSvgCanvas(callbacks) {
     const prevKnifeCfg = state.knifeConfig;
     const prevDoc = state.doc;
     const prevLgRenderer = state.liquidGlassRenderer;
+    const prevQualityLevel = state.renderQualityLevel;
+    const prevPreviewScale = state.previewResolutionScale;
     state = { ...state, ...nextState };
     if (state.liquidGlassRenderer !== prevLgRenderer) {
       const changedBackend = lgRendererManager.setMode(state.liquidGlassRenderer || 'auto');
@@ -8806,6 +8808,16 @@ export function createSvgCanvas(callbacks) {
         objectCache.clear();
         layersForceDirty = true;
         applyLayerBoxToEl(lgRendererManager.getCanvasElement(), lastGpuLayerBox);
+      }
+    }
+    if (state.renderQualityLevel !== prevQualityLevel) {
+      if (lgRendererManager.setQualityLevel(state.renderQualityLevel || 'balanced')) {
+        layersForceDirty = true;
+      }
+    }
+    if (state.previewResolutionScale !== prevPreviewScale) {
+      if (lgRendererManager.setPreviewResolutionScale(state.previewResolutionScale ?? 1.0)) {
+        layersForceDirty = true;
       }
     }
     if (prevDoc !== state.doc) {
@@ -9057,6 +9069,11 @@ export function createSvgCanvas(callbacks) {
     getViewportSize,
     getCompositeSampler: () => compositeSampler,
     getLiquidGlassBackend: () => lgRendererManager.getActiveBackend(),
+    getRenderDiagnostics: () => {
+      const vp = getViewportSize();
+      return lgRendererManager.getDiagnostics(state.doc, vp.width, vp.height);
+    },
+    setRenderSuspended: (flag) => lgRendererManager.setSuspended(flag),
     destroy: () => {
       if (rafId !== null) window.cancelAnimationFrame(rafId);
       if (lightingRafId !== null) window.cancelAnimationFrame(lightingRafId);

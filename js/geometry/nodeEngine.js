@@ -8,6 +8,7 @@ import {
   resolveAnchorsLiveCorners,
 } from './liveCornerEngine.js';
 import { applySubpathsToObject, getSubpaths, shapeToAnchors } from './pathParser.js';
+import { syncAdgsReferenceOnInsert, syncAdgsReferenceOnRemove } from '../adgs/adgsGeometryAdapter.js';
 
 /**
  * Transform-aware coordinate conversions between object-local space and document-world space.
@@ -146,6 +147,28 @@ export function normalizePathObjectWorld(obj) {
       width: Math.max(2, maxX - minX),
       height: Math.max(2, maxY - minY),
     };
+    if ((minX !== 0 || minY !== 0) && updated.fill?.type === 'deformable' && updated.fill.adgs) {
+      const adgs = updated.fill.adgs;
+      const nextRefAnchors = adgs.refAnchors
+        ? Object.fromEntries(
+            Object.entries(adgs.refAnchors).map(([id, pt]) => [
+              id,
+              { x: Number((pt.x - minX).toFixed(3)), y: Number((pt.y - minY).toFixed(3)) },
+            ])
+          )
+        : null;
+      const nextRefBBox = adgs.refBBox
+        ? {
+            ...adgs.refBBox,
+            minX: Number((adgs.refBBox.minX - minX).toFixed(3)),
+            minY: Number((adgs.refBBox.minY - minY).toFixed(3)),
+          }
+        : null;
+      updated.fill = {
+        ...updated.fill,
+        adgs: { ...adgs, refAnchors: nextRefAnchors, refBBox: nextRefBBox },
+      };
+    }
     return updated;
   }
 
@@ -191,7 +214,33 @@ export function normalizePathObjectWorld(obj) {
       };
     }),
   }));
-  return applySubpathsToObject(nextObj, reprojected);
+  const finalObj = applySubpathsToObject(nextObj, reprojected);
+  if (finalObj.fill?.type === 'deformable' && finalObj.fill.adgs) {
+    const adgs = finalObj.fill.adgs;
+    const nextRefAnchors = adgs.refAnchors
+      ? Object.fromEntries(
+          Object.entries(adgs.refAnchors).map(([id, pt]) => {
+            const np = worldToLocal(nextObj, localToWorld(obj, pt));
+            return [id, { x: Number(np.x.toFixed(3)), y: Number(np.y.toFixed(3)) }];
+          })
+        )
+      : null;
+    const nextRefBBox = adgs.refBBox
+      ? (() => {
+          const p0 = worldToLocal(nextObj, localToWorld(obj, { x: adgs.refBBox.minX, y: adgs.refBBox.minY }));
+          return {
+            ...adgs.refBBox,
+            minX: Number(p0.x.toFixed(3)),
+            minY: Number(p0.y.toFixed(3)),
+          };
+        })()
+      : null;
+    finalObj.fill = {
+      ...finalObj.fill,
+      adgs: { ...adgs, refAnchors: nextRefAnchors, refBBox: nextRefBBox },
+    };
+  }
+  return finalObj;
 }
 
 /**
@@ -767,7 +816,11 @@ export function insertVertexOnSegment(obj, subIdx, segIdx, t = 0.5) {
   }
 
   const nextSubs = subs.map((item, idx) => (idx === subIdx ? { ...item, anchors } : item));
-  return { obj: normalizePathObjectWorld(applySubpathsToObject(obj, nextSubs)), newVertexId: newId };
+  let preNorm = applySubpathsToObject(obj, nextSubs);
+  if (preNorm.fill?.type === 'deformable' && preNorm.fill.adgs) {
+    preNorm = syncAdgsReferenceOnInsert(preNorm, obj, subIdx, segIdx, tClamped, newId);
+  }
+  return { obj: normalizePathObjectWorld(preNorm), newVertexId: newId };
 }
 
 export function insertVertexAtWorldPoint(obj, wx, wy, maxDist = Infinity) {
@@ -1159,7 +1212,11 @@ export function removeVertices(obj, vertexIds, mode = 'connect') {
     .filter(Boolean);
 
   if (nextSubs.length === 0) return { obj, removedCount: 0 };
-  return { obj: normalizePathObjectWorld(applySubpathsToObject(obj, nextSubs)), removedCount };
+  let nextObj = normalizePathObjectWorld(applySubpathsToObject(obj, nextSubs));
+  if (nextObj.fill?.type === 'deformable' && nextObj.fill.adgs) {
+    nextObj = syncAdgsReferenceOnRemove(nextObj, Array.from(removeSet));
+  }
+  return { obj: nextObj, removedCount };
 }
 
 export function cleanupRedundantVertices(obj, options = {}) {

@@ -39,9 +39,17 @@ import {
   GLASS_THERMAL_PRESETS,
   INCIDENT_MEDIUM_PRESETS,
   LIQUID_GLASS_PRESETS,
+  RAINBOW_MAX_COLORS,
+  RAINBOW_MIN_COLORS,
+  RAINBOW_SPECTRUM_PRESETS,
+  REFRACTION_MAP_PROFILES,
   SNELL_MODES,
+  buildGlassLensNormalField,
+  buildGlassLensNormalMapDataUrl,
+  buildRainbowCssGradient,
   canObjectUseLiquidGlass,
   computeGlassThermalState,
+  computeObjectLocalTightBox,
   createLiquidGlassFromPreset,
   deleteCustomLiquidGlassPreset,
   evaluateOpticalEquation,
@@ -53,6 +61,9 @@ import { connectObjectsWithVertexSegments } from '../geometry/objectConnectNN.js
 import { performStrokeAwareBooleanOperation, shouldCutWithStroke } from '../geometry/objectCutterEngine.js';
 import { localToWorld, reverseSubpaths } from '../geometry/nodeEngine.js';
 import { getResolvedSubpaths, pathObjectToSvgPath, shapeToAnchors } from '../geometry/pathParser.js';
+import { DEFAULT_ADGS_STOPS, normalizeAdgsConfig, normalizeAdgsStops } from '../adgs/adgsColorField.js';
+import { captureAdgsReference } from '../adgs/adgsGeometryAdapter.js';
+import { renderAdgsFillData } from '../adgs/adgsRenderer.js';
 import {
   STROKE_MARKER_TYPES,
   getTrimmedObjectSubpaths,
@@ -77,6 +88,7 @@ import { createRichTextPanelController } from '../typography/richTextPanel.js';
 import { createDefaultPatternInstance } from '../pattern/patternEngine.js';
 import { renderPatternThumbnailSvg } from '../pattern/svgPatternRenderer.js';
 import { buildSvgObjectNode, computeObjectTransformString } from '../renderer/svgObjectNode.js';
+import { createStickyObjectPreview } from './objectLivePreview.js';
 import { LIQUID_GLASS_RENDERER_OPTIONS } from '../renderer/liquidGlassRendererManager.js';
 import { icon } from '../ui/icons.js';
 import { bindPanelScrollMemory, preserveScrollDuring, restoreElementScroll } from '../ui/scrollMemory.js';
@@ -130,6 +142,8 @@ export function createPropertiesPanel(callbacks) {
   let cat = 'tudo';
   let proportionalScale = true;
   let lgActiveTab = 'material'; // 'geometry' | 'material' | 'lighting' | 'advanced' | 'presets'
+  let effectsActiveTab = 'liquidGlass'; // 'liquidGlass' | 'waterDrop' | 'shadows' | 'all'
+  let refractionMapViewMode = 'normal'; // 'normal' | 'height' | 'edge'
   let lgClipboard = null;
   let scaleObjectsOnArtResize = true;
 
@@ -387,6 +401,7 @@ export function createPropertiesPanel(callbacks) {
 
   const root = el('div', { style: { display: 'flex', flexDirection: 'column', height: '100%', fontSize: '12px' } });
   const catBar = el('div', { className: 'tab-strip' });
+  const stickyPreview = createStickyObjectPreview();
   const body = el('div', { className: 'panel-scroll' });
   let lastScrollKey = 'props:doc:base';
   bindPanelScrollMemory(body, lastScrollKey, { restore: false });
@@ -419,7 +434,7 @@ export function createPropertiesPanel(callbacks) {
     });
   }
 
-  root.append(catBar, body);
+  root.append(catBar, stickyPreview.el, body);
 
   function commitEnter(inputEl) {
     inputEl.addEventListener('keydown', (e) => {
@@ -1700,9 +1715,11 @@ export function createPropertiesPanel(callbacks) {
     const doc = state.doc;
     const selectedObjs = state.selectedIds.map((id) => doc.objects[id]).filter(Boolean);
     if (selectedObjs.length === 0) {
+      stickyPreview.update(doc, [], state.activeArtboardId);
       renderNoSelection();
       return;
     }
+    stickyPreview.update(doc, selectedObjs, state.activeArtboardId);
 
     const rawPrimary = selectedObjs.length === 1 ? selectedObjs[0] : null;
     const primary = rawPrimary
@@ -3753,7 +3770,101 @@ export function createPropertiesPanel(callbacks) {
     if ((cat === 'tudo' || cat === 'aparencia') && primary && primary.kind !== 'light') {
       const sec = el('div', { className: 'panel-section' });
 
-      if (canObjectUseLiquidGlass(primary)) {
+      const supportsLg = canObjectUseLiquidGlass(primary);
+      const supportsWd = state.activeTool !== 'waterDrop' && (canObjectUseWaterDrop(primary) || state.selectedIds.some((id) => canObjectUseWaterDrop(state.doc?.objects?.[id])));
+      const availEffectTabs = [];
+      if (supportsLg) {
+        availEffectTabs.push({
+          id: 'liquidGlass',
+          label: 'Liquid Glass',
+          active: Boolean(primary.liquidGlass?.enabled),
+        });
+      }
+      if (supportsWd) {
+        availEffectTabs.push({
+          id: 'waterDrop',
+          label: 'Gota',
+          active: Boolean(primary.waterDrop?.enabled),
+        });
+      }
+      const effCount = Array.isArray(primary.effects) ? primary.effects.length : 0;
+      availEffectTabs.push({
+        id: 'shadows',
+        label: effCount > 0 ? `Sombras (${effCount})` : 'Sombras',
+        active: effCount > 0,
+      });
+      if (availEffectTabs.length > 1) {
+        availEffectTabs.push({ id: 'all', label: 'Todos', active: false });
+      }
+      if (!availEffectTabs.some((t) => t.id === effectsActiveTab)) {
+        effectsActiveTab = availEffectTabs[0].id;
+      }
+
+      const showLgTab = supportsLg && (effectsActiveTab === 'liquidGlass' || effectsActiveTab === 'all');
+      const showWdTab = supportsWd && (effectsActiveTab === 'waterDrop' || effectsActiveTab === 'all');
+      const showShadowsTab = effectsActiveTab === 'shadows' || effectsActiveTab === 'all';
+
+      const fxTabBar = el('div', {
+        className: 'studio-card',
+        'data-effects-tab-bar': 'true',
+        style: {
+          display: 'grid',
+          gridTemplateColumns: `repeat(${availEffectTabs.length}, minmax(0, 1fr))`,
+          gap: '4px',
+          padding: '4px',
+          marginBottom: '6px',
+        },
+      }, availEffectTabs.map((t) => {
+        const isSelected = effectsActiveTab === t.id;
+        return el('button', {
+          type: 'button',
+          className: 'optical-eq-chip',
+          'data-active': String(isSelected),
+          'data-effects-tab': t.id,
+          style: {
+            display: 'inline-flex',
+            alignItems: 'center',
+            justifyContent: 'center',
+            gap: '5px',
+            padding: '5px 4px',
+            fontSize: '10.5px',
+            fontWeight: isSelected ? '600' : '500',
+            whiteSpace: 'nowrap',
+            overflow: 'hidden',
+            textOverflow: 'ellipsis',
+            borderColor: isSelected ? 'var(--accent-primary)' : undefined,
+          },
+          onClick: () => {
+            effectsActiveTab = t.id;
+            render();
+          },
+        }, [
+          t.active
+            ? el('span', {
+                style: {
+                  width: '6px',
+                  height: '6px',
+                  borderRadius: '999px',
+                  background: isSelected ? '#FFFFFF' : 'var(--accent-bright, #38BDF8)',
+                  flexShrink: '0',
+                },
+              })
+            : null,
+          el('span', { style: { overflow: 'hidden', textOverflow: 'ellipsis' } }, t.label),
+        ].filter(Boolean));
+      }));
+
+      const fxContentBox = el('div', {
+        style: { display: 'flex', flexDirection: 'column', gap: '8px', marginBottom: '8px' },
+      });
+
+      if (availEffectTabs.length > 1) {
+        sec.appendChild(el('div', { className: 'panel-title', style: { marginBottom: '4px' } }, 'Efeitos'));
+        sec.appendChild(fxTabBar);
+      }
+      sec.appendChild(fxContentBox);
+
+      if (showLgTab) {
         const lgCfg = normalizeLiquidGlassConfig(primary.liquidGlass);
         const lgCard = el('div', {
           className: 'lg-obj-card',
@@ -4066,6 +4177,422 @@ export function createPropertiesPanel(callbacks) {
               makeLgSlider({ propKey: 'refraction', label: 'Intensidade da Refração', min: 0, max: 50, step: 1, value: Math.round(lgCfg.refraction), displayFn: (v) => `${Math.round(v)}`, commitLabel: 'Liquid Glass: Refração' }),
               makeLgSlider({ propKey: 'distortion', label: 'Distorção Óptica', min: 0, max: 250, step: 5, value: Math.round((lgCfg.distortion ?? 0.35) * 100), displayFn: (v) => `${Math.round(v)}%`, parseFn: (v) => v / 100, commitLabel: 'Liquid Glass: Distorção' }),
               makeLgSlider({ propKey: 'dispersion', label: 'Dispersão Cromática', min: 0, max: 250, step: 5, value: Math.round(lgCfg.dispersion * 100), displayFn: (v) => `${Math.round(v)}%`, parseFn: (v) => v / 100, commitLabel: 'Liquid Glass: Dispersão' }),
+              makeLgSlider({ propKey: 'dispersionLines', label: 'Linhas Espectrais', min: 3, max: 32, step: 1, value: Math.round(lgCfg.dispersionLines ?? 15), displayFn: (v) => `${Math.round(v)} linhas`, commitLabel: 'Liquid Glass: Linhas Espectrais' }),
+              (() => {
+                const rbEnabled = Boolean(lgCfg.rainbowEnabled);
+                const rbCount = Math.round(lgCfg.rainbowColorCount ?? 7);
+                const rbPreset = lgCfg.rainbowPreset || 'solar';
+                const rbPhase = Math.round(lgCfg.rainbowPhase ?? 0);
+                const rbSat = lgCfg.rainbowSaturation ?? 1.0;
+                const rbCustom = Array.isArray(lgCfg.rainbowCustomColors) && lgCfg.rainbowCustomColors.length >= 3
+                  ? lgCfg.rainbowCustomColors
+                  : ['#FF004C', '#FFD500', '#00E5FF'];
+
+                const rbPreviewBar = el('div', {
+                  style: {
+                    height: '12px',
+                    width: '100%',
+                    borderRadius: '6px',
+                    border: '1px solid rgba(255,255,255,0.16)',
+                    background: buildRainbowCssGradient(lgCfg, 90),
+                    opacity: rbEnabled ? '1' : '0.45',
+                    transition: 'opacity 120ms ease',
+                  },
+                  title: `Gama arco-íris com ${rbCount} cores no gradiente`,
+                });
+
+                const refreshBar = (patch) => {
+                  rbPreviewBar.style.background = buildRainbowCssGradient({ ...lgCfg, ...patch }, 90);
+                };
+
+                const countReadout = el('span', { className: 'font-mono-num', style: { color: 'var(--text-primary)', fontWeight: '600' } }, `${rbCount} cores`);
+                const countSlider = el('input', {
+                  type: 'range',
+                  min: String(RAINBOW_MIN_COLORS),
+                  max: String(RAINBOW_MAX_COLORS),
+                  step: '1',
+                  value: String(rbCount),
+                  'data-lg-obj-prop': 'rainbowColorCount',
+                  style: { width: '100%', accentColor: 'var(--accent-primary)', cursor: 'pointer' },
+                  onInput: (e) => {
+                    const n = Math.max(RAINBOW_MIN_COLORS, Math.min(RAINBOW_MAX_COLORS, Math.round(Number(e.target.value) || 7)));
+                    countReadout.textContent = `${n} cores`;
+                    refreshBar({ rainbowColorCount: n });
+                    previewSelected((o) => {
+                      if (!canObjectUseLiquidGlass(o)) return;
+                      o.liquidGlass = normalizeLiquidGlassConfig({ ...(o.liquidGlass || lgCfg), enabled: true, rainbowEnabled: true, rainbowColorCount: n });
+                    });
+                  },
+                  onChange: (e) => {
+                    const n = Math.max(RAINBOW_MIN_COLORS, Math.min(RAINBOW_MAX_COLORS, Math.round(Number(e.target.value) || 7)));
+                    updateSelected((o) => {
+                      if (!canObjectUseLiquidGlass(o)) return;
+                      o.liquidGlass = normalizeLiquidGlassConfig({ ...(o.liquidGlass || lgCfg), enabled: true, rainbowEnabled: true, rainbowColorCount: n });
+                    }, `Liquid Glass: ${n} cores no arco-íris`);
+                  },
+                });
+
+                const presetChips = el(
+                  'div',
+                  { className: 'optical-eq-chips', style: { flexWrap: 'wrap', gap: '4px' } },
+                  RAINBOW_SPECTRUM_PRESETS.map((p) =>
+                    el(
+                      'button',
+                      {
+                        type: 'button',
+                        className: 'optical-eq-chip',
+                        'data-active': String(rbPreset === p.id),
+                        onClick: () => {
+                          updateSelected((o) => {
+                            if (!canObjectUseLiquidGlass(o)) return;
+                            o.liquidGlass = normalizeLiquidGlassConfig({
+                              ...(o.liquidGlass || lgCfg),
+                              enabled: true,
+                              rainbowEnabled: true,
+                              rainbowPreset: p.id,
+                            });
+                          }, `Liquid Glass: Gama ${p.label}`);
+                        },
+                      },
+                      p.label
+                    )
+                  )
+                );
+
+                const customRow = rbPreset === 'custom'
+                  ? el('div', { style: { display: 'grid', gridTemplateColumns: 'repeat(3, 1fr)', gap: '6px', marginTop: '4px' } },
+                      ['Início', 'Meio', 'Fim'].map((lbl, idx) => {
+                        const colInput = el('input', {
+                          type: 'color',
+                          value: rbCustom[idx] || '#FFFFFF',
+                          style: { width: '100%', height: '24px', borderRadius: '4px', border: '1px solid rgba(255,255,255,0.16)', background: 'transparent', padding: '0', cursor: 'pointer' },
+                          onInput: (e) => {
+                            const nextColors = [...rbCustom];
+                            nextColors[idx] = e.target.value;
+                            refreshBar({ rainbowCustomColors: nextColors });
+                            previewSelected((o) => {
+                              if (!canObjectUseLiquidGlass(o)) return;
+                              o.liquidGlass = normalizeLiquidGlassConfig({
+                                ...(o.liquidGlass || lgCfg),
+                                enabled: true,
+                                rainbowEnabled: true,
+                                rainbowPreset: 'custom',
+                                rainbowCustomColors: nextColors,
+                              });
+                            });
+                          },
+                          onChange: (e) => {
+                            const nextColors = [...rbCustom];
+                            nextColors[idx] = e.target.value;
+                            updateSelected((o) => {
+                              if (!canObjectUseLiquidGlass(o)) return;
+                              o.liquidGlass = normalizeLiquidGlassConfig({
+                                ...(o.liquidGlass || lgCfg),
+                                enabled: true,
+                                rainbowEnabled: true,
+                                rainbowPreset: 'custom',
+                                rainbowCustomColors: nextColors,
+                              });
+                            }, `Liquid Glass: Cor ${lbl} do arco-íris`);
+                          },
+                        });
+                        return el('label', { style: { display: 'flex', flexDirection: 'column', gap: '2px', fontSize: '10px', opacity: '0.8' } }, [lbl, colInput]);
+                      })
+                    )
+                  : null;
+
+                const toggleRow = el('label', {
+                  className: 'checkbox-row',
+                  style: { justifyContent: 'space-between', fontSize: '11px', marginBottom: '2px' },
+                }, [
+                  el('span', {}, 'Gama Arco-Íris (3–100 cores)'),
+                  el('input', {
+                    type: 'checkbox',
+                    checked: rbEnabled,
+                    onChange: (e) => {
+                      const nextOn = Boolean(e.target.checked);
+                      updateSelected((o) => {
+                        if (!canObjectUseLiquidGlass(o)) return;
+                        o.liquidGlass = normalizeLiquidGlassConfig({
+                          ...o.liquidGlass,
+                          rainbowEnabled: nextOn,
+                          dispersion: nextOn && (o.liquidGlass?.dispersion ?? 0) < 0.2 ? 0.85 : (o.liquidGlass?.dispersion ?? 0.55),
+                        });
+                      }, nextOn ? 'Liquid Glass: Ativar gama arco-íris' : 'Liquid Glass: Desativar gama arco-íris');
+                    },
+                  }),
+                ]);
+
+                const children = [
+                  toggleRow,
+                  rbPreviewBar,
+                ];
+                if (rbEnabled) {
+                  children.push(
+                    el('div', { style: { display: 'flex', flexDirection: 'column', gap: '3px' } }, [
+                      el('div', { style: { display: 'flex', justifyContent: 'space-between', alignItems: 'center', fontSize: '10.5px', opacity: '0.88' } }, [
+                        el('span', {}, 'Cores no Gradiente'),
+                        countReadout,
+                      ]),
+                      countSlider,
+                    ]),
+                    presetChips,
+                    customRow,
+                    makeLgSlider({ propKey: 'rainbowSpread', label: 'Largura do Gradiente', min: 20, max: 400, step: 5, value: Math.round((lgCfg.rainbowSpread ?? 1.8) * 100), displayFn: (v) => `${Math.round(v)}%`, parseFn: (v) => v / 100, commitLabel: 'Liquid Glass: Largura do arco-íris' }),
+                    makeLgSlider({ propKey: 'rainbowPhase', label: 'Rotação da Gama', min: 0, max: 360, step: 1, value: rbPhase, displayFn: (v) => `${Math.round(v)}°`, commitLabel: 'Liquid Glass: Rotação do arco-íris' }),
+                    makeLgSlider({ propKey: 'rainbowSaturation', label: 'Saturação da Gama', min: 0, max: 200, step: 5, value: Math.round(rbSat * 100), displayFn: (v) => `${Math.round(v)}%`, parseFn: (v) => v / 100, commitLabel: 'Liquid Glass: Saturação do arco-íris' })
+                  );
+                }
+
+                return el('div', {
+                  className: 'optical-eq-card',
+                  'data-rainbow-gamut': 'true',
+                  style: { display: 'flex', flexDirection: 'column', gap: '6px', marginTop: '4px' },
+                }, children.filter(Boolean));
+              })(),
+              (() => {
+                const mapProfile = lgCfg.refractionMapProfile || 'auto';
+                const mapRes = Math.round(lgCfg.refractionMapRes ?? 64);
+                const mapStrength = lgCfg.refractionMapStrength ?? 1.0;
+                const localBox = computeObjectLocalTightBox(primary, state.doc);
+                const isGroupShape = primary.kind === 'group';
+                const shapeBadgeText =
+                  isGroupShape ? 'Grupo composto'
+                    : primary.kind === 'path' ? 'Caminho vetorial'
+                      : primary.kind === 'shape' ? `Forma (${primary.shapeKind || 'shape'})`
+                        : 'Caixa do objeto';
+
+                const previewCanvas = el('canvas', {
+                  width: '160',
+                  height: '96',
+                  'data-refraction-map-canvas': 'true',
+                  style: {
+                    width: '100%',
+                    height: '96px',
+                    borderRadius: '8px',
+                    border: '1px solid rgba(255,255,255,0.12)',
+                    background: '#0f172a',
+                    display: 'block',
+                    objectFit: 'contain',
+                  },
+                });
+                const resMetaSpan = el(
+                  'span',
+                  { className: 'font-mono-num', style: { fontSize: '9.5px', opacity: '0.78' } },
+                  ''
+                );
+
+                const drawRefractionMapPreview = (overridePatch = null) => {
+                  const ctx = previewCanvas.getContext('2d');
+                  if (!ctx) return;
+                  const sampleCfg = overridePatch
+                    ? normalizeLiquidGlassConfig({ ...lgCfg, ...overridePatch })
+                    : lgCfg;
+                  const sampleObj = { ...primary, liquidGlass: sampleCfg };
+                  const pvMaxGrid = Math.max(48, Math.min(96, Math.round(sampleCfg.refractionMapRes || 64)));
+                  const field = buildGlassLensNormalField(sampleObj, state.doc, localBox, { maxGrid: pvMaxGrid });
+                  if (!field) return;
+
+                  const cw = previewCanvas.width;
+                  const ch = previewCanvas.height;
+                  ctx.fillStyle = '#0f172a';
+                  ctx.fillRect(0, 0, cw, ch);
+
+                  const off = document.createElement('canvas');
+                  off.width = field.width;
+                  off.height = field.height;
+                  const octx = off.getContext('2d');
+                  const imgData = octx.createImageData(field.width, field.height);
+                  const dst = imgData.data;
+                  const src = field.rgba;
+                  const em = field.edgeMask;
+                  const pxCount = field.width * field.height;
+
+                  for (let i = 0; i < pxCount; i++) {
+                    const si = i * 4;
+                    if (refractionMapViewMode === 'height') {
+                      const hVal = src[si + 2];
+                      dst[si] = Math.round(hVal * 0.45);
+                      dst[si + 1] = Math.round(hVal * 0.85);
+                      dst[si + 2] = Math.min(255, Math.round(40 + hVal * 0.85));
+                      dst[si + 3] = 255;
+                    } else if (refractionMapViewMode === 'edge') {
+                      const eVal = em ? em[i] : 0;
+                      const inside = src[si + 2] > 0;
+                      dst[si] = inside ? eVal : Math.round(eVal * 0.25);
+                      dst[si + 1] = inside ? Math.round(eVal * 0.72) : Math.round(eVal * 0.35);
+                      dst[si + 2] = inside ? Math.min(255, Math.round(80 + eVal * 0.7)) : Math.round(eVal * 0.5);
+                      dst[si + 3] = 255;
+                    } else {
+                      dst[si] = src[si];
+                      dst[si + 1] = src[si + 1];
+                      dst[si + 2] = src[si + 2];
+                      dst[si + 3] = 255;
+                    }
+                  }
+                  octx.putImageData(imgData, 0, 0);
+
+                  const pad = 6;
+                  const availW = cw - pad * 2;
+                  const availH = ch - pad * 2;
+                  const scale = Math.min(availW / field.width, availH / field.height);
+                  const drawW = field.width * scale;
+                  const drawH = field.height * scale;
+                  const dx = (cw - drawW) * 0.5;
+                  const dy = (ch - drawH) * 0.5;
+                  ctx.imageSmoothingEnabled = true;
+                  ctx.drawImage(off, dx, dy, drawW, drawH);
+                  resMetaSpan.textContent = `${field.width}×${field.height}px · ${shapeBadgeText}`;
+                };
+
+                drawRefractionMapPreview();
+
+                const viewModes = [
+                  { id: 'normal', label: 'Normal (RG)' },
+                  { id: 'height', label: 'Altura (SDF)' },
+                  { id: 'edge', label: 'Borda' },
+                ];
+                const viewModeBtns = viewModes.map((vm) =>
+                  el('button', {
+                    type: 'button',
+                    className: 'optical-eq-chip',
+                    'data-active': String(refractionMapViewMode === vm.id),
+                    'data-refmap-view': vm.id,
+                    style: { flex: '1', padding: '3px 4px', fontSize: '9.5px' },
+                    onClick: () => {
+                      refractionMapViewMode = vm.id;
+                      viewModeBtns.forEach((b) => {
+                        b.setAttribute('data-active', String(b.getAttribute('data-refmap-view') === vm.id));
+                      });
+                      drawRefractionMapPreview();
+                    },
+                  }, vm.label)
+                );
+
+                const profileChips = el(
+                  'div',
+                  { className: 'optical-eq-chips', style: { flexWrap: 'wrap' } },
+                  REFRACTION_MAP_PROFILES.map((pf) =>
+                    el('button', {
+                      type: 'button',
+                      className: 'optical-eq-chip',
+                      'data-active': String(mapProfile === pf.id),
+                      'data-refmap-profile': pf.id,
+                      onClick: () => {
+                        updateSelected((o) => {
+                          if (!canObjectUseLiquidGlass(o)) return;
+                          o.liquidGlass = normalizeLiquidGlassConfig({
+                            ...(o.liquidGlass || lgCfg),
+                            enabled: true,
+                            refractionMapProfile: pf.id,
+                          });
+                        }, `Liquid Glass: Mapa de refração ${pf.shortLabel}`);
+                      },
+                    }, pf.shortLabel)
+                  )
+                );
+
+                const strengthVal = el('span', { className: 'font-mono-num', style: { fontSize: '10.5px', color: 'var(--text-secondary)' } }, `${Math.round(mapStrength * 100)}%`);
+                const strengthInput = el('input', {
+                  type: 'range',
+                  min: '0',
+                  max: '250',
+                  step: '5',
+                  value: String(Math.round(mapStrength * 100)),
+                  'data-lg-obj-prop': 'refractionMapStrength',
+                  style: { width: '100%', accentColor: 'var(--accent-primary)', cursor: 'pointer' },
+                  onInput: (e) => {
+                    const pct = Number(e.target.value);
+                    const val = pct / 100;
+                    strengthVal.textContent = `${Math.round(pct)}%`;
+                    drawRefractionMapPreview({ refractionMapStrength: val });
+                    previewSelected((o) => {
+                      if (!canObjectUseLiquidGlass(o)) return;
+                      o.liquidGlass = normalizeLiquidGlassConfig({ ...(o.liquidGlass || lgCfg), enabled: true, refractionMapStrength: val });
+                    });
+                  },
+                  onChange: (e) => {
+                    const val = Number(e.target.value) / 100;
+                    updateSelected((o) => {
+                      if (!canObjectUseLiquidGlass(o)) return;
+                      o.liquidGlass = normalizeLiquidGlassConfig({ ...(o.liquidGlass || lgCfg), enabled: true, refractionMapStrength: val });
+                    }, 'Liquid Glass: Profundidade do mapa');
+                  },
+                });
+
+                const resVal = el('span', { className: 'font-mono-num', style: { fontSize: '10.5px', color: 'var(--text-secondary)' } }, `${mapRes} px`);
+                const resInput = el('input', {
+                  type: 'range',
+                  min: '48',
+                  max: '160',
+                  step: '8',
+                  value: String(mapRes),
+                  'data-lg-obj-prop': 'refractionMapRes',
+                  style: { width: '100%', accentColor: 'var(--accent-primary)', cursor: 'pointer' },
+                  onInput: (e) => {
+                    const r = Math.round(Number(e.target.value));
+                    resVal.textContent = `${r} px`;
+                    drawRefractionMapPreview({ refractionMapRes: r });
+                    previewSelected((o) => {
+                      if (!canObjectUseLiquidGlass(o)) return;
+                      o.liquidGlass = normalizeLiquidGlassConfig({ ...(o.liquidGlass || lgCfg), enabled: true, refractionMapRes: r });
+                    });
+                  },
+                  onChange: (e) => {
+                    const r = Math.round(Number(e.target.value));
+                    updateSelected((o) => {
+                      if (!canObjectUseLiquidGlass(o)) return;
+                      o.liquidGlass = normalizeLiquidGlassConfig({ ...(o.liquidGlass || lgCfg), enabled: true, refractionMapRes: r });
+                    }, 'Liquid Glass: Precisão do mapa');
+                  },
+                });
+
+                const exportMapBtn = el('button', {
+                  type: 'button',
+                  className: 'optical-eq-chip',
+                  'data-refmap-export': 'true',
+                  style: { width: '100%', justifyContent: 'center', fontWeight: '600', padding: '5px 8px' },
+                  onClick: () => {
+                    const pngUrl = buildGlassLensNormalMapDataUrl(primary, state.doc, localBox, { maxGrid: mapRes });
+                    if (!pngUrl) return;
+                    const a = document.createElement('a');
+                    a.href = pngUrl;
+                    a.download = `mapa-refracao-${primary.id || 'objeto'}-${mapProfile}.png`;
+                    document.body.appendChild(a);
+                    a.click();
+                    a.remove();
+                  },
+                }, 'Baixar PNG do Mapa');
+
+                return el('div', {
+                  className: 'optical-eq-card',
+                  'data-refraction-map-card': 'true',
+                  style: { display: 'flex', flexDirection: 'column', gap: '6px', marginTop: '4px' },
+                }, [
+                  el('div', { style: { display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '6px' } }, [
+                    el('span', { style: { fontSize: '11px', fontWeight: '600' } }, 'Mapa de Refração da Forma'),
+                    resMetaSpan,
+                  ]),
+                  previewCanvas,
+                  el('div', { style: { display: 'flex', gap: '4px' } }, viewModeBtns),
+                  profileChips,
+                  el('div', { style: { display: 'flex', flexDirection: 'column', gap: '2px' } }, [
+                    el('div', { style: { display: 'flex', justifyContent: 'space-between', fontSize: '10.5px' } }, [
+                      el('span', { style: { color: 'var(--text-secondary)' } }, 'Profundidade do Mapa'),
+                      strengthVal,
+                    ]),
+                    strengthInput,
+                  ]),
+                  el('div', { style: { display: 'flex', flexDirection: 'column', gap: '2px' } }, [
+                    el('div', { style: { display: 'flex', justifyContent: 'space-between', fontSize: '10.5px' } }, [
+                      el('span', { style: { color: 'var(--text-secondary)' } }, 'Precisão do Mapa'),
+                      resVal,
+                    ]),
+                    resInput,
+                  ]),
+                  exportMapBtn,
+                ]);
+              })(),
               el('div', { className: 'optical-eq-card', 'data-optical-eq': 'true' }, [
                 el('div', { className: 'optical-eq-formula', 'data-tir': String(eqState.isTir) }, eqState.formulaText),
                 el('div', { className: 'optical-eq-metrics' }, [
@@ -4286,11 +4813,11 @@ export function createPropertiesPanel(callbacks) {
           );
         }
 
-        sec.appendChild(lgCard);
+        fxContentBox.appendChild(lgCard);
       }
 
-      if (state.activeTool !== 'waterDrop' && (canObjectUseWaterDrop(primary) || state.selectedIds.some((id) => canObjectUseWaterDrop(state.doc?.objects?.[id])))) {
-        sec.appendChild(renderWaterDropSection(primary));
+      if (showWdTab) {
+        fxContentBox.appendChild(renderWaterDropSection(primary));
       }
 
       sec.appendChild(el('div', { className: 'panel-title' }, 'Preenchimento'));
@@ -4299,13 +4826,41 @@ export function createPropertiesPanel(callbacks) {
         'select',
         {
           className: 'studio-input',
-          onChange: (e) => updateSelected((o) => { o.fill.type = e.target.value; }, 'Tipo de preenchimento'),
+          onChange: (e) => {
+            const nextType = e.target.value;
+            updateSelected((o) => {
+              const prevType = o.fill.type;
+              if (nextType === 'deformable' && prevType !== 'deformable') {
+                const seedStops = Array.isArray(o.fill.gradientStops) && o.fill.gradientStops.length >= 2
+                  ? o.fill.gradientStops.map((s) => ({ offset: s.offset, color: s.color, opacity: s.opacity ?? 1 }))
+                  : (o.fill.type === 'solid' && o.fill.color
+                    ? [
+                        { offset: 0, color: o.fill.color, opacity: 1 },
+                        { offset: 0.5, color: '#3B82F6', opacity: 1 },
+                        { offset: 1, color: '#22C55E', opacity: 1 },
+                      ]
+                    : DEFAULT_ADGS_STOPS.map((s) => ({ ...s })));
+                const ref = captureAdgsReference(o);
+                o.fill.adgsPrevType = prevType === 'none' ? 'linear' : prevType;
+                o.fill.adgs = normalizeAdgsConfig({
+                  ...(o.fill.adgs || {}),
+                  enabled: true,
+                  baseMode: prevType === 'radial' ? 'radial' : 'linear',
+                  angle: Number.isFinite(o.fill.gradientAngle) ? o.fill.gradientAngle : 90,
+                  stops: seedStops,
+                  ...ref,
+                });
+              }
+              o.fill.type = nextType;
+            }, 'Tipo de preenchimento');
+          },
         },
         [
           el('option', { value: 'none' }, 'Sem preenchimento'),
           el('option', { value: 'solid' }, 'Cor sólida'),
           el('option', { value: 'linear' }, 'Gradiente linear'),
           el('option', { value: 'radial' }, 'Gradiente radial'),
+          el('option', { value: 'deformable' }, 'Gradiente deformável'),
           el('option', { value: 'pattern' }, 'Padrão'),
         ]
       );
@@ -4523,6 +5078,415 @@ export function createPropertiesPanel(callbacks) {
           );
         }
         sec.appendChild(gradBox);
+      }
+
+      if (primary.fill.type === 'deformable') {
+        const adgsCfg = normalizeAdgsConfig(primary.fill.adgs, primary.fill.gradientStops);
+        const adgsBox = el('div', { className: 'studio-card', style: { padding: '8px', display: 'flex', flexDirection: 'column', gap: '8px' } });
+
+        const updateAdgs = (mutator, label = 'Gradiente deformável') => {
+          updateSelected((o) => {
+            if (!o.fill.adgs) {
+              o.fill.adgs = normalizeAdgsConfig({ ...captureAdgsReference(o) }, o.fill.gradientStops);
+            }
+            mutator(o.fill.adgs, o);
+          }, label);
+        };
+
+        // Preview bar in current stop order
+        const gradCss = `linear-gradient(90deg, ${adgsCfg.stops
+          .map((s) => {
+            const hex = s.color || '#8752FC';
+            const op = Number.isFinite(s.opacity) ? s.opacity : 1;
+            const r = parseInt(hex.slice(1, 3), 16) || 0;
+            const g = parseInt(hex.slice(3, 5), 16) || 0;
+            const b = parseInt(hex.slice(5, 7), 16) || 0;
+            return `rgba(${r},${g},${b},${op}) ${Math.round((s.offset || 0) * 100)}%`;
+          })
+          .join(', ')})`;
+
+        adgsBox.appendChild(
+          el('div', { style: { display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '6px' } }, [
+            el('span', { style: { fontWeight: '600', fontSize: '11.5px', color: 'var(--accent-primary)' } }, 'ADGS · Campo OKLab'),
+            el('label', { style: { display: 'flex', alignItems: 'center', gap: '4px', fontSize: '11px', cursor: 'pointer' } }, [
+              el('input', {
+                type: 'checkbox',
+                checked: adgsCfg.enabled,
+                onChange: (e) => updateAdgs((cfg) => { cfg.enabled = e.target.checked; }, 'Ativar/Desativar ADGS'),
+              }),
+              'Ativo',
+            ]),
+          ])
+        );
+
+        // Base mode & group mode
+        adgsBox.appendChild(
+          el('div', { style: { display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '6px' } }, [
+            (() => {
+              const s = el('select', {
+                className: 'studio-input',
+                style: { fontSize: '11px', padding: '4px 6px' },
+                onChange: (e) => updateAdgs((cfg) => { cfg.baseMode = e.target.value; }, 'Modo base ADGS'),
+              }, [
+                el('option', { value: 'linear' }, 'Base Linear'),
+                el('option', { value: 'radial' }, 'Base Radial'),
+              ]);
+              s.value = adgsCfg.baseMode;
+              return s;
+            })(),
+            (() => {
+              const s = el('select', {
+                className: 'studio-input',
+                style: { fontSize: '11px', padding: '4px 6px' },
+                onChange: (e) => updateAdgs((cfg) => { cfg.groupMode = e.target.value; }, 'Modo de grupo ADGS'),
+              }, [
+                el('option', { value: 'individual' }, 'Individual'),
+                el('option', { value: 'joint' }, 'Conjunto'),
+              ]);
+              s.value = adgsCfg.groupMode;
+              return s;
+            })(),
+          ])
+        );
+
+        const mkAdgsSlider = (label, value, min, max, step, fmt, key) => {
+          const valLbl = el('span', { className: 'font-mono-num', style: { fontSize: '10.5px', opacity: '0.85' } }, fmt(value));
+          return el('label', { style: { display: 'flex', flexDirection: 'column', gap: '2px' } }, [
+            el('div', { style: { display: 'flex', justifyContent: 'space-between', fontSize: '11px' } }, [
+              el('span', {}, label),
+              valLbl,
+            ]),
+            el('input', {
+              type: 'range',
+              min: String(min),
+              max: String(max),
+              step: String(step),
+              value: String(value),
+              style: { width: '100%', accentColor: 'var(--accent-primary)' },
+              onInput: (e) => {
+                valLbl.textContent = fmt(Number(e.target.value));
+              },
+              onChange: (e) => updateAdgs((cfg) => { cfg[key] = Number(e.target.value); }, `${label} ADGS`),
+            }),
+          ]);
+        };
+
+        if (adgsCfg.baseMode === 'linear') {
+          adgsBox.appendChild(mkAdgsSlider('Ângulo', adgsCfg.angle, -180, 180, 1, (v) => `${Math.round(v)}°`, 'angle'));
+        }
+        adgsBox.appendChild(mkAdgsSlider('Influência', adgsCfg.influence, 0.05, 1, 0.01, (v) => `${Math.round(v * 100)}%`, 'influence'));
+        adgsBox.appendChild(mkAdgsSlider('Elasticidade', adgsCfg.elasticity, 0, 1, 0.01, (v) => `${Math.round(v * 100)}%`, 'elasticity'));
+        adgsBox.appendChild(mkAdgsSlider('Suavidade', adgsCfg.smoothness, 0, 1, 0.01, (v) => `${Math.round(v * 100)}%`, 'smoothness'));
+        adgsBox.appendChild(mkAdgsSlider('Rigidez', adgsCfg.stiffness, 0, 1, 0.01, (v) => `${Math.round(v * 100)}%`, 'stiffness'));
+        adgsBox.appendChild(mkAdgsSlider('Precisão', adgsCfg.precision, 0.1, 1, 0.01, (v) => `${Math.round(v * 100)}%`, 'precision'));
+        adgsBox.appendChild(mkAdgsSlider('Propagação', adgsCfg.propagation, 0, 1.5, 0.01, (v) => `${Math.round(v * 100)}%`, 'propagation'));
+        adgsBox.appendChild(mkAdgsSlider('Tensão', adgsCfg.tension, 0, 1, 0.01, (v) => `${Math.round(v * 100)}%`, 'tension'));
+
+        // Toggles row
+        adgsBox.appendChild(
+          el('div', { style: { display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '4px', fontSize: '11px' } }, [
+            el('label', { style: { display: 'flex', alignItems: 'center', gap: '5px', cursor: 'pointer' } }, [
+              el('input', {
+                type: 'checkbox',
+                checked: adgsCfg.preserveColors,
+                onChange: (e) => updateAdgs((cfg) => { cfg.preserveColors = e.target.checked; }, 'Preservar cores ADGS'),
+              }),
+              'Preservar cores',
+            ]),
+            el('label', { style: { display: 'flex', alignItems: 'center', gap: '5px', cursor: 'pointer' } }, [
+              el('input', {
+                type: 'checkbox',
+                checked: adgsCfg.showMesh,
+                onChange: (e) => updateAdgs((cfg) => { cfg.showMesh = e.target.checked; }, 'Visualizar malha ADGS'),
+              }),
+              'Visualizar malha',
+            ]),
+            el('label', { style: { display: 'flex', alignItems: 'center', gap: '5px', cursor: 'pointer', gridColumn: 'span 2' } }, [
+              el('input', {
+                type: 'checkbox',
+                checked: adgsCfg.blockAverage,
+                title: 'Preenche cada bloco (triângulo) da malha com a média das cores misturadas nele',
+                onChange: (e) => updateAdgs((cfg) => { cfg.blockAverage = e.target.checked; }, 'Cor média por bloco ADGS'),
+              }),
+              'Cor média por bloco',
+            ]),
+            el('label', { style: { display: 'flex', alignItems: 'center', gap: '5px', cursor: 'pointer', gridColumn: 'span 2' } }, [
+              el('input', {
+                type: 'checkbox',
+                checked: adgsCfg.blockLiquidGlass,
+                title: 'Aplica efeito óptico de vidro líquido (bisel, brilho especular, Fresnel e refração) em cada bloco da malha',
+                onChange: (e) => updateAdgs((cfg) => { cfg.blockLiquidGlass = e.target.checked; }, 'Liquid Glass por bloco ADGS'),
+              }),
+              'Liquid Glass em cada bloco',
+            ]),
+            ...(adgsCfg.blockLiquidGlass
+              ? [
+                  el(
+                    'div',
+                    {
+                      style: {
+                        gridColumn: 'span 2',
+                        display: 'flex',
+                        flexDirection: 'column',
+                        gap: '6px',
+                        padding: '7px 8px',
+                        margin: '2px 0',
+                        borderRadius: '8px',
+                        background: 'var(--bg-elevated)',
+                        border: '1px solid var(--border-subtle)',
+                      },
+                    },
+                    [
+                      mkAdgsSlider('Intensidade do vidro', adgsCfg.blockGlassIntensity, 0, 1, 0.01, (v) => `${Math.round(v * 100)}%`, 'blockGlassIntensity'),
+                      mkAdgsSlider('Bisel / Espessura', adgsCfg.blockGlassBevel, 0.05, 0.6, 0.01, (v) => `${Math.round(v * 100)}%`, 'blockGlassBevel'),
+                      mkAdgsSlider('Brilho especular', adgsCfg.blockGlassSpecular, 0, 1.5, 0.01, (v) => `${Math.round(v * 100)}%`, 'blockGlassSpecular'),
+                      mkAdgsSlider('Refração', adgsCfg.blockGlassRefraction, 0, 1, 0.01, (v) => `${Math.round(v * 100)}%`, 'blockGlassRefraction'),
+                      mkAdgsSlider('Ângulo da luz', adgsCfg.blockGlassLightAngle, -180, 180, 1, (v) => `${Math.round(v)}°`, 'blockGlassLightAngle'),
+                    ]
+                  ),
+                ]
+              : []),
+            el('label', { style: { display: 'flex', alignItems: 'center', gap: '5px', cursor: 'pointer', gridColumn: 'span 2' } }, [
+              el('input', {
+                type: 'checkbox',
+                checked: adgsCfg.locked,
+                onChange: (e) => updateAdgs((cfg) => { cfg.locked = e.target.checked; }, 'Bloquear campo cromático'),
+              }),
+              'Bloquear campo cromático',
+            ]),
+          ])
+        );
+
+        // Export resolution control (4K default applied automatically only on export)
+        adgsBox.appendChild(
+          el('div', { style: { display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '6px' } }, [
+            el('span', { style: { fontSize: '11px' } }, 'Exportação'),
+            (() => {
+              const s = el('select', {
+                className: 'studio-input',
+                style: { fontSize: '11px', padding: '3px 6px', width: '132px' },
+                title: 'Resolução aplicada apenas na exportação (malha densa + imagem comprimida ou blocos vetoriais infinitos)',
+                onChange: (e) => updateAdgs((cfg) => { cfg.exportResolution = e.target.value; }, 'Resolução de exportação ADGS'),
+              }, [
+                el('option', { value: '1k' }, '1K (1024px)'),
+                el('option', { value: '2k' }, '2K (2048px)'),
+                el('option', { value: '4k' }, '4K (3840px)'),
+                el('option', { value: '8k' }, '8K (7680px)'),
+              ]);
+              s.value = adgsCfg.exportResolution || '4k';
+              return s;
+            })(),
+          ])
+        );
+
+        // Full Stop Editor (never resets vertex deformations!)
+        adgsBox.appendChild(el('div', { style: { height: '1px', background: 'rgba(255,255,255,0.08)', margin: '2px 0' } }));
+        adgsBox.appendChild(
+          el('div', { style: { display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '4px' } }, [
+            el('span', { style: { fontWeight: '600', fontSize: '11px' } }, `Paradas (${adgsCfg.stops.length})`),
+            el('div', { style: { display: 'flex', gap: '3px' } }, [
+              el('button', {
+                type: 'button',
+                className: 'studio-btn outline',
+                style: { padding: '2px 6px', fontSize: '10.5px' },
+                title: 'Adicionar parada',
+                onClick: () => updateAdgs((cfg) => {
+                  const arr = normalizeAdgsStops(cfg.stops);
+                  const last = arr[arr.length - 1];
+                  const prev = arr[Math.max(0, arr.length - 2)];
+                  const midOff = Number(((prev.offset + last.offset) * 0.5).toFixed(2));
+                  arr.push({ offset: midOff, color: '#38BDF8', opacity: 1 });
+                  cfg.stops = normalizeAdgsStops(arr);
+                }, 'Adicionar parada ADGS'),
+              }, '+ Cor'),
+              el('button', {
+                type: 'button',
+                className: 'studio-btn outline',
+                style: { padding: '2px 6px', fontSize: '10.5px' },
+                title: 'Inverter ordem das cores',
+                onClick: () => updateAdgs((cfg) => {
+                  cfg.stops = normalizeAdgsStops(cfg.stops.map((s) => ({ ...s, offset: Number((1 - s.offset).toFixed(3)) })));
+                }, 'Inverter paradas ADGS'),
+              }, '⇄'),
+              el('button', {
+                type: 'button',
+                className: 'studio-btn outline',
+                style: { padding: '2px 6px', fontSize: '10.5px' },
+                title: 'Copiar paleta de cores',
+                onClick: () => {
+                  try { window.__adgsCopiedStops = adgsCfg.stops.map((s) => ({ ...s })); } catch {}
+                },
+              }, 'Copiar'),
+              el('button', {
+                type: 'button',
+                className: 'studio-btn outline',
+                style: { padding: '2px 6px', fontSize: '10.5px' },
+                title: 'Colar paleta de cores',
+                onClick: () => {
+                  const copied = typeof window !== 'undefined' ? window.__adgsCopiedStops : null;
+                  if (Array.isArray(copied) && copied.length >= 2) {
+                    updateAdgs((cfg) => {
+                      cfg.stops = normalizeAdgsStops(copied.map((s) => ({ ...s })));
+                    }, 'Colar paradas ADGS');
+                  }
+                },
+              }, 'Colar'),
+            ]),
+          ])
+        );
+
+        adgsBox.appendChild(
+          el('div', {
+            style: {
+              height: '12px',
+              borderRadius: '4px',
+              border: '1px solid rgba(255,255,255,0.16)',
+              background: gradCss,
+            },
+          })
+        );
+
+        adgsCfg.stops.forEach((st, sIdx) => {
+          adgsBox.appendChild(
+            el('div', { style: { display: 'flex', alignItems: 'center', gap: '4px' } }, [
+              el('input', {
+                type: 'color',
+                value: st.color || '#8752FC',
+                style: { width: '24px', height: '24px', border: 'none', background: 'transparent', cursor: 'pointer', flexShrink: '0' },
+                onChange: (e) => updateAdgs((cfg) => {
+                  if (cfg.stops[sIdx]) cfg.stops[sIdx].color = e.target.value;
+                }, 'Cor parada ADGS'),
+              }),
+              el('input', {
+                type: 'range',
+                min: '0',
+                max: '100',
+                title: `Posição ${Math.round(st.offset * 100)}%`,
+                value: String(Math.round(st.offset * 100)),
+                style: { flex: '1', minWidth: '40px', accentColor: 'var(--accent-primary)' },
+                onChange: (e) => updateAdgs((cfg) => {
+                  if (cfg.stops[sIdx]) {
+                    cfg.stops[sIdx].offset = Number(e.target.value) / 100;
+                    cfg.stops = normalizeAdgsStops(cfg.stops);
+                  }
+                }, 'Posição parada ADGS'),
+              }),
+              el('input', {
+                type: 'number',
+                min: '0',
+                max: '100',
+                title: 'Opacidade (%)',
+                value: String(Math.round((st.opacity ?? 1) * 100)),
+                className: 'studio-input font-mono-num',
+                style: { width: '40px', padding: '2px 3px', fontSize: '10.5px' },
+                onChange: (e) => updateAdgs((cfg) => {
+                  if (cfg.stops[sIdx]) cfg.stops[sIdx].opacity = clamp(Number(e.target.value) / 100, 0, 1);
+                }, 'Opacidade parada ADGS'),
+              }),
+              el('button', {
+                type: 'button',
+                className: 'icon-btn',
+                disabled: sIdx === 0,
+                title: 'Mover parada para esquerda',
+                style: { width: '20px', height: '20px', padding: '0' },
+                onClick: () => updateAdgs((cfg) => {
+                  if (sIdx > 0) {
+                    const tmp = cfg.stops[sIdx - 1].color;
+                    const tmpOp = cfg.stops[sIdx - 1].opacity;
+                    cfg.stops[sIdx - 1].color = cfg.stops[sIdx].color;
+                    cfg.stops[sIdx - 1].opacity = cfg.stops[sIdx].opacity;
+                    cfg.stops[sIdx].color = tmp;
+                    cfg.stops[sIdx].opacity = tmpOp;
+                  }
+                }, 'Reordenar parada ADGS'),
+              }, '←'),
+              el('button', {
+                type: 'button',
+                className: 'icon-btn',
+                disabled: adgsCfg.stops.length <= 2,
+                title: 'Remover parada',
+                style: { width: '20px', height: '20px', padding: '0' },
+                onClick: () => updateAdgs((cfg) => {
+                  if (cfg.stops.length > 2) cfg.stops.splice(sIdx, 1);
+                }, 'Remover parada ADGS'),
+              }, '×'),
+            ])
+          );
+        });
+
+        // Action buttons
+        adgsBox.appendChild(
+          el('div', { style: { display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '4px' } }, [
+            el('button', {
+              type: 'button',
+              className: 'studio-btn outline',
+              style: { fontSize: '10.5px', padding: '4px 6px' },
+              title: 'Define a geometria atual como nova referência (D = 0)',
+              onClick: () => updateAdgs((cfg, o) => {
+                const ref = captureAdgsReference(o);
+                cfg.refAnchors = ref.refAnchors;
+                cfg.refBBox = ref.refBBox;
+                cfg.refVersion = ref.refVersion;
+              }, 'Reinicializar deformação ADGS'),
+            }, 'Reinicializar deformação'),
+            el('button', {
+              type: 'button',
+              className: 'studio-btn outline',
+              style: { fontSize: '10.5px', padding: '4px 6px' },
+              title: 'Volta para gradiente tradicional preservando as cores',
+              onClick: () => updateSelected((o) => {
+                const stops = normalizeAdgsStops(o.fill.adgs?.stops);
+                o.fill.gradientStops = stops.map((s) => ({
+                  id: createId('gs'),
+                  offset: s.offset,
+                  color: s.color,
+                  opacity: s.opacity,
+                }));
+                o.fill.gradientAngle = Number.isFinite(o.fill.adgs?.angle) ? o.fill.adgs.angle : 90;
+                o.fill.type = o.fill.adgsPrevType === 'radial' ? 'radial' : 'linear';
+              }, 'Restaurar gradiente original'),
+            }, 'Restaurar original'),
+            el('button', {
+              type: 'button',
+              className: 'studio-btn outline',
+              style: { fontSize: '10.5px', padding: '4px 6px' },
+              onClick: () => callbacks.onUndo?.(),
+            }, 'Desfazer'),
+            el('button', {
+              type: 'button',
+              className: 'studio-btn outline',
+              style: { fontSize: '10.5px', padding: '4px 6px' },
+              onClick: () => callbacks.onRedo?.(),
+            }, 'Refazer'),
+          ])
+        );
+
+        // Compact mesh diagnostics when wireframe overlay is enabled
+        if (adgsCfg.showMesh) {
+          try {
+            const info = renderAdgsFillData(primary, adgsCfg);
+            const d = info?.diagnostics;
+            if (d) {
+              adgsBox.appendChild(
+                el('div', {
+                  className: 'font-mono-num',
+                  style: {
+                    fontSize: '10px',
+                    padding: '4px 6px',
+                    borderRadius: '4px',
+                    background: 'rgba(135,82,252,0.12)',
+                    border: '1px solid rgba(135,82,252,0.28)',
+                    lineHeight: '1.4',
+                  },
+                }, `Malha: ${d.vertexCount}v / ${d.triangleCount}t · ${d.bufferWidth}×${d.bufferHeight} (exp ${d.exportResolutionPreset.toUpperCase()}) · detJ min ${d.minJacobianDet}${d.regularized ? ' (reg.)' : ''} · ${d.totalMs}ms`)
+              );
+            }
+          } catch {
+            // Skip stats quietly if object has degenerate contour
+          }
+        }
+
+        sec.appendChild(adgsBox);
       }
 
       if (primary.fill.type === 'pattern') {
@@ -5384,7 +6348,8 @@ export function createPropertiesPanel(callbacks) {
         )
       );
 
-      // Sombras & Efeitos
+      // Sombras & Efeitos (rendered inside the dedicated Sombras tab or Todos)
+      if (showShadowsTab) {
       const effSelect = el(
         'select',
         {
@@ -5416,7 +6381,7 @@ export function createPropertiesPanel(callbacks) {
         ]
       );
       effSelect.value = '';
-      sec.appendChild(el('div', { className: 'panel-title', style: { marginTop: '6px' } }, ['Sombras e Efeitos', effSelect]));
+      fxContentBox.appendChild(el('div', { className: 'panel-title', style: { marginTop: '2px' } }, ['Sombras e Efeitos', effSelect]));
 
       const effNames = {
         'drop-shadow': 'Sombra Projetada',
@@ -5527,8 +6492,17 @@ export function createPropertiesPanel(callbacks) {
             ])
           );
         }
-        sec.appendChild(card);
+        fxContentBox.appendChild(card);
       });
+      if (primary.effects.length === 0) {
+        fxContentBox.appendChild(
+          el('div', {
+            className: 'studio-card',
+            style: { padding: '10px', fontSize: '11px', color: 'var(--text-muted)', textAlign: 'center' },
+          }, 'Nenhuma sombra ou filtro aplicado. Use "+ Efeito" acima para adicionar.')
+        );
+      }
+      }
 
       if (primary.svgMeta) {
         const metaCard = el('div', { className: 'studio-card', style: { padding: '8px', display: 'flex', flexDirection: 'column', gap: '6px', marginTop: '4px' } });
@@ -5738,8 +6712,12 @@ export function createPropertiesPanel(callbacks) {
       body,
       nextKey,
       () => {
-        if (state.selectedIds.length === 0) renderNoSelection();
-        else renderSelection();
+        if (state.selectedIds.length === 0) {
+          stickyPreview.update(state.doc, [], state.activeArtboardId);
+          renderNoSelection();
+        } else {
+          renderSelection();
+        }
       },
       prevKey
     );

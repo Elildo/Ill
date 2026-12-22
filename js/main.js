@@ -264,7 +264,67 @@ function bootstrapStudio() {
   let bottomHeight = 236;
   let bottomTab = 'camadas';
   let rightInspectorTab = 'layers';
+  const MOBILE_PROPS_SHEET_VH_KEY = 'illustra_mobile_props_sheet_vh_v1';
+  const PROPS_FLOATING_POS_KEY = 'illustra_props_floating_pos_v1';
+  function clampMobilePropsVh(v) {
+    const n = Number(v);
+    if (!Number.isFinite(n)) return 72;
+    return Math.max(32, Math.min(100, Math.round(n * 10) / 10));
+  }
+  function loadMobilePropsSheetVh() {
+    try {
+      const raw = window.localStorage.getItem(MOBILE_PROPS_SHEET_VH_KEY);
+      return raw != null ? clampMobilePropsVh(raw) : 72;
+    } catch {
+      return 72;
+    }
+  }
+  function saveMobilePropsSheetVh(vh) {
+    try {
+      window.localStorage.setItem(MOBILE_PROPS_SHEET_VH_KEY, String(clampMobilePropsVh(vh)));
+    } catch {
+      /* ignore storage errors */
+    }
+  }
+  function loadPropsFloatingPos() {
+    try {
+      const raw = window.localStorage.getItem(PROPS_FLOATING_POS_KEY);
+      if (!raw) return null;
+      const parsed = JSON.parse(raw);
+      if (!parsed || typeof parsed !== 'object') return null;
+      const left = Number(parsed.left);
+      const top = Number(parsed.top);
+      const height = parsed.height != null ? Number(parsed.height) : null;
+      if (!Number.isFinite(left) || !Number.isFinite(top)) return null;
+      return {
+        left,
+        top,
+        height: Number.isFinite(height) && height > 120 ? height : null,
+        fullTop: Boolean(parsed.fullTop),
+      };
+    } catch {
+      return null;
+    }
+  }
+  function savePropsFloatingPos(pos) {
+    try {
+      if (!pos) window.localStorage.removeItem(PROPS_FLOATING_POS_KEY);
+      else window.localStorage.setItem(PROPS_FLOATING_POS_KEY, JSON.stringify(pos));
+    } catch {
+      /* ignore storage errors */
+    }
+  }
+  function getViewportHeightPx() {
+    return window.visualViewport?.height || window.innerHeight || 800;
+  }
+  function getSheetHeightUnit() {
+    return typeof CSS !== 'undefined' && CSS.supports?.('height', '100dvh') ? 'dvh' : 'vh';
+  }
+
   let propertiesFloatingOpen = false;
+  let propsFloatingPos = loadPropsFloatingPos();
+  let propsFloatingPrevPos = null;
+  let mobilePropsSheetHeightVh = loadMobilePropsSheetVh();
   let mobileSheet = null;
   let mobileToolsVisible = true;
   let openMenu = null;
@@ -331,7 +391,12 @@ function bootstrapStudio() {
     applyThemeAndDensity();
     if (needsLayoutSync) syncLayoutShell();
     else renderTopbar();
-    if (prevRenderer !== prefs.liquidGlassRenderer || prev.waterDropShowHandles !== prefs.waterDropShowHandles) {
+    if (
+      prevRenderer !== prefs.liquidGlassRenderer ||
+      prev.waterDropShowHandles !== prefs.waterDropShowHandles ||
+      prev.renderQualityLevel !== prefs.renderQualityLevel ||
+      prev.previewResolutionScale !== prefs.previewResolutionScale
+    ) {
       syncCanvasAndPanels();
     }
   }
@@ -1619,30 +1684,197 @@ function bootstrapStudio() {
 
     if (!isMobile && isOpen) {
       const selBadgeText = selectedIds.length > 0 ? ` (${selectedIds.length})` : '';
-      const panel = el('div', { className: 'props-floating-panel', 'data-properties-panel': 'true' }, [
-        el('div', { className: 'props-floating-header' }, [
+      const vw = window.innerWidth || 1280;
+      const vh = getViewportHeightPx();
+      const applyDesktopPos = (panelEl, pos) => {
+        if (!pos) {
+          panelEl.classList.remove('is-moved', 'is-at-top', 'is-full-top');
+          panelEl.style.left = '';
+          panelEl.style.top = '';
+          panelEl.style.height = '';
+          return;
+        }
+        const maxLeft = Math.max(0, vw - Math.min(324, vw - 12));
+        const clampedLeft = Math.max(0, Math.min(maxLeft, Math.round(pos.left)));
+        const clampedTop = pos.fullTop ? 0 : Math.max(0, Math.min(Math.max(0, vh - 56), Math.round(pos.top)));
+        panelEl.classList.add('is-moved');
+        panelEl.style.left = `${clampedLeft}px`;
+        panelEl.style.top = `${clampedTop}px`;
+        if (pos.fullTop) {
+          panelEl.classList.add('is-full-top', 'is-at-top');
+          panelEl.style.height = '';
+        } else {
+          panelEl.classList.remove('is-full-top');
+          panelEl.classList.toggle('is-at-top', clampedTop <= 2);
+          if (pos.height) {
+            panelEl.style.height = `${Math.max(240, Math.min(vh - clampedTop, Math.round(pos.height)))}px`;
+          } else {
+            panelEl.style.height = `${Math.max(240, Math.min(vh - clampedTop, 568))}px`;
+          }
+        }
+      };
+
+      const expandBtn = el(
+        'button',
+        {
+          className: 'icon-btn',
+          style: { width: '24px', height: '24px' },
+          title: propsFloatingPos?.fullTop ? 'Restaurar tamanho' : 'Expandir até o topo',
+          'aria-label': propsFloatingPos?.fullTop ? 'Restaurar tamanho' : 'Expandir até o topo',
+          onClick: (e) => {
+            e.stopPropagation();
+            toggleFullTop();
+          },
+        },
+        icon(propsFloatingPos?.fullTop ? 'chevronDown' : 'arrowUpToLine', 13)
+      );
+
+      const header = el(
+        'div',
+        {
+          className: 'props-floating-header',
+          title: 'Arraste até o topo da tela • Duplo clique para expandir/restaurar',
+        },
+        [
+          el('div', { className: 'props-floating-grip', 'aria-hidden': 'true' }),
           el('div', { className: 'props-floating-title' }, [
             icon('sliders', 14),
             el('span', {}, `Propriedades${selBadgeText}`),
           ]),
-          el(
-            'button',
-            {
-              className: 'icon-btn',
-              style: { width: '24px', height: '24px' },
-              title: 'Fechar propriedades',
-              'aria-label': 'Fechar propriedades',
-              onClick: () => {
-                propertiesFloatingOpen = false;
-                syncLayoutShell();
-                syncCanvasAndPanels();
+          el('div', { className: 'props-floating-actions' }, [
+            expandBtn,
+            el(
+              'button',
+              {
+                className: 'icon-btn',
+                style: { width: '24px', height: '24px' },
+                title: 'Fechar propriedades',
+                'aria-label': 'Fechar propriedades',
+                onClick: () => {
+                  propertiesFloatingOpen = false;
+                  syncLayoutShell();
+                  syncCanvasAndPanels();
+                },
               },
-            },
-            icon('close', 15)
-          ),
-        ]),
+              icon('close', 15)
+            ),
+          ]),
+        ]
+      );
+
+      const panel = el('div', { className: 'props-floating-panel', 'data-properties-panel': 'true' }, [
+        header,
         el('div', { className: 'props-floating-body' }, propertiesPanel.el),
       ]);
+
+      const syncExpandBtn = () => {
+        const isFull = Boolean(propsFloatingPos?.fullTop);
+        expandBtn.title = isFull ? 'Restaurar tamanho' : 'Expandir até o topo';
+        expandBtn.setAttribute('aria-label', expandBtn.title);
+        expandBtn.innerHTML = '';
+        expandBtn.appendChild(icon(isFull ? 'chevronDown' : 'arrowUpToLine', 13));
+      };
+
+      const toggleFullTop = () => {
+        const curRect = panel.getBoundingClientRect();
+        if (propsFloatingPos?.fullTop) {
+          propsFloatingPos = propsFloatingPrevPos || null;
+          propsFloatingPrevPos = null;
+        } else {
+          propsFloatingPrevPos = propsFloatingPos ? { ...propsFloatingPos } : null;
+          propsFloatingPos = {
+            left: Math.max(0, Math.min(window.innerWidth - curRect.width, curRect.left)),
+            top: 0,
+            height: curRect.height,
+            fullTop: true,
+          };
+        }
+        savePropsFloatingPos(propsFloatingPos);
+        applyDesktopPos(panel, propsFloatingPos);
+        syncExpandBtn();
+      };
+
+      header.addEventListener('dblclick', (e) => {
+        if (e.target.closest('button')) return;
+        toggleFullTop();
+      });
+
+      let dragState = null;
+      header.addEventListener('pointerdown', (e) => {
+        if (e.button !== 0 || e.target.closest('button')) return;
+        const rect = panel.getBoundingClientRect();
+        dragState = {
+          pointerId: e.pointerId,
+          startX: e.clientX,
+          startY: e.clientY,
+          originLeft: rect.left,
+          originTop: rect.top,
+          width: rect.width,
+          height: rect.height,
+          moved: false,
+        };
+        try {
+          header.setPointerCapture(e.pointerId);
+        } catch {
+          /* ignore */
+        }
+        panel.classList.add('is-dragging');
+        if (propsFloatingPos?.fullTop) {
+          panel.classList.remove('is-full-top');
+        }
+      });
+      header.addEventListener('pointermove', (e) => {
+        if (!dragState || e.pointerId !== dragState.pointerId) return;
+        const dx = e.clientX - dragState.startX;
+        const dy = e.clientY - dragState.startY;
+        if (!dragState.moved && Math.hypot(dx, dy) < 3) return;
+        dragState.moved = true;
+        const curVw = window.innerWidth || 1280;
+        const curVh = getViewportHeightPx();
+        const nextLeft = Math.max(0, Math.min(Math.max(0, curVw - dragState.width), dragState.originLeft + dx));
+        const nextTop = Math.max(0, Math.min(Math.max(0, curVh - 44), dragState.originTop + dy));
+        const nextHeight = propsFloatingPos?.fullTop
+          ? Math.min(568, Math.max(280, curVh - 86))
+          : dragState.height;
+        panel.classList.add('is-moved');
+        panel.classList.toggle('is-at-top', nextTop <= 14);
+        panel.style.left = `${Math.round(nextLeft)}px`;
+        panel.style.top = `${Math.round(nextTop)}px`;
+        panel.style.height = `${Math.round(Math.min(curVh - nextTop, nextHeight))}px`;
+        dragState.lastLeft = nextLeft;
+        dragState.lastTop = nextTop;
+        dragState.lastHeight = nextHeight;
+      });
+      const finishDesktopDrag = (e) => {
+        if (!dragState || (e && e.pointerId !== dragState.pointerId)) return;
+        const st = dragState;
+        dragState = null;
+        try {
+          header.releasePointerCapture(st.pointerId);
+        } catch {
+          /* ignore */
+        }
+        panel.classList.remove('is-dragging');
+        if (!st.moved) {
+          if (propsFloatingPos?.fullTop) panel.classList.add('is-full-top');
+          return;
+        }
+        const curVh = getViewportHeightPx();
+        const snappedTop = st.lastTop <= 18 ? 0 : Math.round(st.lastTop);
+        propsFloatingPos = {
+          left: Math.round(st.lastLeft),
+          top: snappedTop,
+          height: Math.round(Math.max(240, Math.min(curVh - snappedTop, st.lastHeight))),
+          fullTop: false,
+        };
+        savePropsFloatingPos(propsFloatingPos);
+        applyDesktopPos(panel, propsFloatingPos);
+        syncExpandBtn();
+      };
+      header.addEventListener('pointerup', finishDesktopDrag);
+      header.addEventListener('pointercancel', finishDesktopDrag);
+
+      applyDesktopPos(panel, propsFloatingPos);
       propsFloatingHost.appendChild(panel);
       propertiesPanel.restoreScroll?.();
     }
@@ -2865,6 +3097,7 @@ function bootstrapStudio() {
               openPreferencesModal({
                 getPrefs: () => prefs,
                 onUpdatePrefs: handleUpdatePrefs,
+                getRenderDiagnostics: () => svgCanvas.getRenderDiagnostics(),
                 onClearColorHistory: () => {
                   propertiesPanel.reloadColorStore();
                   mobileColorPicker.reloadColorStore();
@@ -2970,6 +3203,7 @@ function bootstrapStudio() {
               openPreferencesModal({
                 getPrefs: () => prefs,
                 onUpdatePrefs: handleUpdatePrefs,
+                getRenderDiagnostics: () => svgCanvas.getRenderDiagnostics(),
                 onClearColorHistory: () => {
                   propertiesPanel.reloadColorStore();
                   mobileColorPicker.reloadColorStore();
@@ -3325,6 +3559,7 @@ function bootstrapStudio() {
             openPreferencesModal({
               getPrefs: () => prefs,
               onUpdatePrefs: handleUpdatePrefs,
+              getRenderDiagnostics: () => svgCanvas.getRenderDiagnostics(),
               onClearColorHistory: () => {
                 propertiesPanel.reloadColorStore();
                 mobileColorPicker.reloadColorStore();
@@ -3956,31 +4191,151 @@ function bootstrapStudio() {
       },
     });
 
+    const isPropsSheet = mobileSheet === 'propriedades';
+    const sheetUnit = getSheetHeightUnit();
     const sheet = el('div', {
-      className: 'mobile-sheet',
+      className: isPropsSheet ? 'mobile-sheet is-properties-sheet' : 'mobile-sheet',
+      'data-at-top': isPropsSheet ? String(mobilePropsSheetHeightVh >= 96) : undefined,
+      style: isPropsSheet ? { height: `${mobilePropsSheetHeightVh}${sheetUnit}` } : undefined,
       onClick: (e) => e.stopPropagation(),
     });
 
-    sheet.appendChild(
-      el('div', { className: 'mobile-sheet-header' }, [
-        el('div', { className: 'mobile-sheet-handle' }),
-        el('span', { style: { fontSize: '12px', fontWeight: '700', textTransform: 'uppercase', letterSpacing: '0.04em', color: 'var(--text-secondary)' } }, titles[mobileSheet] || ''),
+    const closeSheet = () => {
+      mobileSheet = null;
+      renderMobileSheet();
+      renderMobileBar();
+      renderTopbar();
+      renderPropertiesFloating();
+    };
+
+    const sheetExpandBtn = isPropsSheet
+      ? el(
+          'button',
+          {
+            className: 'icon-btn',
+            title: mobilePropsSheetHeightVh >= 96 ? 'Restaurar altura' : 'Expandir até o topo',
+            'aria-label': mobilePropsSheetHeightVh >= 96 ? 'Restaurar altura' : 'Expandir até o topo',
+            onClick: (e) => {
+              e.stopPropagation();
+              mobilePropsSheetHeightVh = mobilePropsSheetHeightVh >= 96 ? 72 : 100;
+              saveMobilePropsSheetVh(mobilePropsSheetHeightVh);
+              applyMobileSheetHeight(mobilePropsSheetHeightVh);
+            },
+          },
+          icon(mobilePropsSheetHeightVh >= 96 ? 'chevronDown' : 'arrowUpToLine', 15)
+        )
+      : null;
+
+    const applyMobileSheetHeight = (vh) => {
+      const clamped = clampMobilePropsVh(vh);
+      const atTop = clamped >= 96;
+      sheet.style.height = `${clamped}${sheetUnit}`;
+      sheet.setAttribute('data-at-top', String(atTop));
+      if (sheetExpandBtn) {
+        sheetExpandBtn.title = atTop ? 'Restaurar altura' : 'Expandir até o topo';
+        sheetExpandBtn.setAttribute('aria-label', sheetExpandBtn.title);
+        sheetExpandBtn.innerHTML = '';
+        sheetExpandBtn.appendChild(icon(atTop ? 'chevronDown' : 'arrowUpToLine', 15));
+      }
+    };
+
+    const sheetHeader = el('div', { className: 'mobile-sheet-header' }, [
+      el('div', { className: 'mobile-sheet-handle' }),
+      el('span', { style: { fontSize: '12px', fontWeight: '700', textTransform: 'uppercase', letterSpacing: '0.04em', color: 'var(--text-secondary)' } }, titles[mobileSheet] || ''),
+      el('div', { style: { display: 'inline-flex', alignItems: 'center', gap: '2px' } }, [
+        ...(sheetExpandBtn ? [sheetExpandBtn] : []),
         el(
           'button',
           {
             className: 'icon-btn',
-            onClick: () => {
-              mobileSheet = null;
-              renderMobileSheet();
-              renderMobileBar();
-              renderTopbar();
-              renderPropertiesFloating();
-            },
+            onClick: closeSheet,
           },
           icon('close', 16)
         ),
-      ])
-    );
+      ]),
+    ]);
+
+    if (isPropsSheet) {
+      let dragState = null;
+      let lastTapTime = 0;
+      sheetHeader.addEventListener('pointerdown', (e) => {
+        if (e.target.closest('button')) return;
+        const rect = sheet.getBoundingClientRect();
+        const now = performance.now();
+        dragState = {
+          pointerId: e.pointerId,
+          startY: e.clientY,
+          startHeight: rect.height,
+          lastY: e.clientY,
+          lastTime: now,
+          velocityY: 0,
+          moved: false,
+        };
+        try {
+          sheetHeader.setPointerCapture(e.pointerId);
+        } catch {
+          /* ignore */
+        }
+        sheet.classList.add('is-dragging');
+      });
+      sheetHeader.addEventListener('pointermove', (e) => {
+        if (!dragState || e.pointerId !== dragState.pointerId) return;
+        const dy = e.clientY - dragState.startY;
+        if (!dragState.moved && Math.abs(dy) < 3) return;
+        dragState.moved = true;
+        const vpH = getViewportHeightPx();
+        const now = performance.now();
+        const dt = Math.max(1, now - dragState.lastTime);
+        dragState.velocityY = (e.clientY - dragState.lastY) / dt;
+        dragState.lastY = e.clientY;
+        dragState.lastTime = now;
+        const nextHeightPx = Math.max(140, Math.min(vpH, dragState.startHeight - dy));
+        const pct = (nextHeightPx / vpH) * 100;
+        sheet.style.height = `${Math.round(nextHeightPx)}px`;
+        sheet.setAttribute('data-at-top', String(pct >= 96));
+      });
+      const finishMobileDrag = (e) => {
+        if (!dragState || (e && e.pointerId !== dragState.pointerId)) return;
+        const st = dragState;
+        dragState = null;
+        try {
+          sheetHeader.releasePointerCapture(st.pointerId);
+        } catch {
+          /* ignore */
+        }
+        sheet.classList.remove('is-dragging');
+        if (!st.moved) {
+          const now = performance.now();
+          if (now - lastTapTime < 300) {
+            mobilePropsSheetHeightVh = mobilePropsSheetHeightVh >= 96 ? 72 : 100;
+            saveMobilePropsSheetVh(mobilePropsSheetHeightVh);
+            applyMobileSheetHeight(mobilePropsSheetHeightVh);
+            lastTapTime = 0;
+          } else {
+            lastTapTime = now;
+          }
+          return;
+        }
+        const vpH = getViewportHeightPx();
+        const currentPx = sheet.getBoundingClientRect().height;
+        const pct = (currentPx / vpH) * 100;
+        if (st.velocityY > 0.65 || pct < 28) {
+          closeSheet();
+          return;
+        }
+        if (st.velocityY < -0.55 || pct >= 82) {
+          mobilePropsSheetHeightVh = 100;
+        } else {
+          mobilePropsSheetHeightVh = clampMobilePropsVh(pct);
+        }
+        saveMobilePropsSheetVh(mobilePropsSheetHeightVh);
+        applyMobileSheetHeight(mobilePropsSheetHeightVh);
+      };
+      sheetHeader.addEventListener('pointerup', finishMobileDrag);
+      sheetHeader.addEventListener('pointercancel', finishMobileDrag);
+    }
+
+    sheet.appendChild(sheetHeader);
 
     const sheetBody = el('div', { className: 'mobile-sheet-body' });
     const doc = getActiveDoc();
@@ -4233,6 +4588,8 @@ function bootstrapStudio() {
       objectCutterConfig,
       objectCutterSession,
       liquidGlassRenderer: prefs.liquidGlassRenderer || 'auto',
+      renderQualityLevel: prefs.renderQualityLevel || 'balanced',
+      previewResolutionScale: prefs.previewResolutionScale ?? 1.0,
     });
     renderTopbar();
     syncSelectionDial();
@@ -4275,6 +4632,8 @@ function bootstrapStudio() {
       objectCutterConfig,
       objectCutterSession,
       liquidGlassRenderer: prefs.liquidGlassRenderer || 'auto',
+      renderQualityLevel: prefs.renderQualityLevel || 'balanced',
+      previewResolutionScale: prefs.previewResolutionScale ?? 1.0,
       waterDropShowHandles: prefs.waterDropShowHandles !== false,
       compassConfig,
     });

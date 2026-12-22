@@ -3,6 +3,10 @@ import {
   buildSceneGlassPlan,
   GlassObjectMaskCache,
 } from '../renderer/liquidGlassSharedBackdrop.js';
+import {
+  buildSceneDependencyGraph,
+  planExportTiles,
+} from '../renderer/renderCore.js';
 import { LiquidGlassWebGLRenderer } from '../renderer/liquidGlassWebGLRenderer.js';
 import { LiquidGlassCanvas2DRenderer } from '../renderer/liquidGlassCanvas2DRenderer.js';
 import { getVisibleLightsForArtboard } from '../renderer/lightingSvgComposer.js';
@@ -661,15 +665,33 @@ export async function exportArtboardToPngBlob(doc, artboard, options = {}) {
     checkAborted(signal);
   }
 
+  // Plan safe tiles for large mobile artboards preserving effect margins
+  const tilePlan = options.tilePlan || planExportTiles(targetW, targetH, {
+    maxTextureSize: Number(options.maxTextureSize) || MAX_GLASS_EXPORT_DIM * 2,
+    overlapPx: Number(options.overlapPx) || 64,
+  });
+
   // Hybrid GPU/Canvas2D path for artboards with Liquid Glass: linear O(N), zero filter-recursion freeze!
   if (options.renderer !== 'svg' && typeof document !== 'undefined') {
-    const plan = buildSceneGlassPlan(doc, [artboard]);
+    const graph = buildSceneDependencyGraph(doc, [artboard]);
+    const plan = graph?.plan || buildSceneGlassPlan(doc, [artboard]);
     if (plan?.hasGlass) {
+      if (onProgress && tilePlan.tiled) {
+        onProgress({
+          stage: 'tiles',
+          progress: 0.08,
+          label: `Exportando em ${tilePlan.tiles.length} blocos com margem de efeito...`,
+          tilePlan,
+        });
+      }
       try {
         return await exportArtboardWithGlassHybrid(doc, artboard, plan, targetW, targetH, {
           ...options,
           scale,
           chunkSize,
+          qualityLevel: 'export',
+          tilePlan,
+          dependencyGraph: graph,
         });
       } catch (err) {
         if (err?.name === 'AbortError') throw err;

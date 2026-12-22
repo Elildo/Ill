@@ -9,6 +9,7 @@ import {
   computeRefractedBackgroundLights,
   computeSpecularGradientEndpoints,
   formatSvgMatrix,
+  generateRainbowSpectrumStops,
   getCachedGlassLensNormalMapDataUrl,
   hasActiveLiquidGlass,
   invertAffineMatrix,
@@ -738,6 +739,16 @@ export function appendLiquidGlassDomNodes(hostG, obj, doc, context = {}) {
   ]);
   defs.appendChild(rimGrad);
 
+  const rainbowGradId = `lgrb_${obj.id}`;
+  if (cfg.rainbowEnabled && cfg.dispersion > 0.02) {
+    const rbStops = generateRainbowSpectrumStops(cfg);
+    const rbGrad = svgEl('linearGradient', {
+      id: rainbowGradId,
+      x1: '0%', y1: '0%', x2: '100%', y2: '100%',
+    }, rbStops.map((s) => svgEl('stop', { offset: `${(s.offset * 100).toFixed(2)}%`, 'stop-color': s.hex })));
+    defs.appendChild(rbGrad);
+  }
+
   const refractedLayer = buildRefractedLightLayerNodes(d.refractedLights, obj.id);
   refractedLayer.gradSpecs.forEach((gs) => defs.appendChild(domSpecNode(gs)));
 
@@ -965,28 +976,39 @@ export function appendLiquidGlassDomNodes(hostG, obj, doc, context = {}) {
       style: { mixBlendMode: 'screen', pointerEvents: 'none' },
     });
     geom.shapes.forEach((sh) => {
-      dispGroup.appendChild(renderShapeDom(sh, {
-        fill: 'none',
-        stroke: '#22D3EE',
-        'stroke-width': dispW,
-        'stroke-opacity': dispOpacityA,
-        transform: sh.transform ? `translate(${-dxRim}, ${-dyRim}) ${sh.transform}` : `translate(${-dxRim}, ${-dyRim})`,
-      }));
-      dispGroup.appendChild(renderShapeDom(sh, {
-        fill: 'none',
-        stroke: '#F43F5E',
-        'stroke-width': dispW,
-        'stroke-opacity': dispOpacityB,
-        transform: sh.transform ? `translate(${dxRim}, ${dyRim}) ${sh.transform}` : `translate(${dxRim}, ${dyRim})`,
-      }));
-      if (cfg.dispersion > 0.35) {
+      if (cfg.rainbowEnabled) {
+        const rbSpread = Math.max(0.2, Math.min(4.0, Number(cfg.rainbowSpread) || 1.8));
+        dispGroup.appendChild(renderShapeDom(sh, {
+          fill: `url(#${rainbowGradId})`,
+          'fill-opacity': Number(Math.min(0.42, (0.10 + rbSpread * 0.06) * cfg.dispersion).toFixed(3)),
+          stroke: `url(#${rainbowGradId})`,
+          'stroke-width': Number((dispW * (1.6 + rbSpread * 1.45)).toFixed(2)),
+          'stroke-opacity': Number(Math.min(0.92, (0.48 + rbSpread * 0.14) * cfg.dispersion).toFixed(3)),
+        }));
+      } else {
         dispGroup.appendChild(renderShapeDom(sh, {
           fill: 'none',
-          stroke: '#A855F7',
-          'stroke-width': Number((dispW * 0.88).toFixed(2)),
-          'stroke-opacity': dispOpacityC,
-          transform: sh.transform ? `translate(${-vxRim}, ${vyRim}) ${sh.transform}` : `translate(${-vxRim}, ${vyRim})`,
+          stroke: '#22D3EE',
+          'stroke-width': dispW,
+          'stroke-opacity': dispOpacityA,
+          transform: sh.transform ? `translate(${-dxRim}, ${-dyRim}) ${sh.transform}` : `translate(${-dxRim}, ${-dyRim})`,
         }));
+        dispGroup.appendChild(renderShapeDom(sh, {
+          fill: 'none',
+          stroke: '#F43F5E',
+          'stroke-width': dispW,
+          'stroke-opacity': dispOpacityB,
+          transform: sh.transform ? `translate(${dxRim}, ${dyRim}) ${sh.transform}` : `translate(${dxRim}, ${dyRim})`,
+        }));
+        if (cfg.dispersion > 0.35) {
+          dispGroup.appendChild(renderShapeDom(sh, {
+            fill: 'none',
+            stroke: '#A855F7',
+            'stroke-width': Number((dispW * 0.88).toFixed(2)),
+            'stroke-opacity': dispOpacityC,
+            transform: sh.transform ? `translate(${-vxRim}, ${vyRim}) ${sh.transform}` : `translate(${-vxRim}, ${vyRim})`,
+          }));
+        }
       }
     });
     clippedG.appendChild(dispGroup);
@@ -1556,30 +1578,47 @@ export function buildLiquidGlassExportSvg(obj, objOutId, doc, allocId, defs, con
     const dyRim = Number(Math.min(dispW * 0.38, 0.80 * rimScale).toFixed(2));
     const vxRim = Number(Math.min(dispW * 0.50, dxRim * 1.22).toFixed(2));
     const vyRim = Number(Math.min(dispW * 0.40, dyRim * 0.65).toFixed(2));
+    const rbExportGradId = `lgrb_${uniqueBase}`;
+    if (cfg.rainbowEnabled) {
+      const rbStops = generateRainbowSpectrumStops(cfg);
+      const stopsMarkup = rbStops.map((s) => `<stop offset="${(s.offset * 100).toFixed(2)}%" stop-color="${s.hex}"/>`).join('');
+      defs.push(`<linearGradient id="${rbExportGradId}" x1="0%" y1="0%" x2="100%" y2="100%">${stopsMarkup}</linearGradient>`);
+    }
     const dispStrokes = [];
     geom.shapes.forEach((sh) => {
-      dispStrokes.push(renderShapeMarkup(sh, {
-        fill: 'none',
-        stroke: '#22D3EE',
-        'stroke-width': dispW,
-        'stroke-opacity': dispOpacityA,
-        transform: sh.transform ? `translate(${-dxRim}, ${-dyRim}) ${sh.transform}` : `translate(${-dxRim}, ${-dyRim})`,
-      }));
-      dispStrokes.push(renderShapeMarkup(sh, {
-        fill: 'none',
-        stroke: '#F43F5E',
-        'stroke-width': dispW,
-        'stroke-opacity': dispOpacityB,
-        transform: sh.transform ? `translate(${dxRim}, ${dyRim}) ${sh.transform}` : `translate(${dxRim}, ${dyRim})`,
-      }));
-      if (cfg.dispersion > 0.35) {
+      if (cfg.rainbowEnabled) {
+        const rbSpread = Math.max(0.2, Math.min(4.0, Number(cfg.rainbowSpread) || 1.8));
+        dispStrokes.push(renderShapeMarkup(sh, {
+          fill: `url(#${rbExportGradId})`,
+          'fill-opacity': Number(Math.min(0.42, (0.10 + rbSpread * 0.06) * cfg.dispersion).toFixed(3)),
+          stroke: `url(#${rbExportGradId})`,
+          'stroke-width': Number((dispW * (1.6 + rbSpread * 1.45)).toFixed(2)),
+          'stroke-opacity': Number(Math.min(0.92, (0.48 + rbSpread * 0.14) * cfg.dispersion).toFixed(3)),
+        }));
+      } else {
         dispStrokes.push(renderShapeMarkup(sh, {
           fill: 'none',
-          stroke: '#A855F7',
-          'stroke-width': Number((dispW * 0.88).toFixed(2)),
-          'stroke-opacity': dispOpacityC,
-          transform: sh.transform ? `translate(${-vxRim}, ${vyRim}) ${sh.transform}` : `translate(${-vxRim}, ${vyRim})`,
+          stroke: '#22D3EE',
+          'stroke-width': dispW,
+          'stroke-opacity': dispOpacityA,
+          transform: sh.transform ? `translate(${-dxRim}, ${-dyRim}) ${sh.transform}` : `translate(${-dxRim}, ${-dyRim})`,
         }));
+        dispStrokes.push(renderShapeMarkup(sh, {
+          fill: 'none',
+          stroke: '#F43F5E',
+          'stroke-width': dispW,
+          'stroke-opacity': dispOpacityB,
+          transform: sh.transform ? `translate(${dxRim}, ${dyRim}) ${sh.transform}` : `translate(${dxRim}, ${dyRim})`,
+        }));
+        if (cfg.dispersion > 0.35) {
+          dispStrokes.push(renderShapeMarkup(sh, {
+            fill: 'none',
+            stroke: '#A855F7',
+            'stroke-width': Number((dispW * 0.88).toFixed(2)),
+            'stroke-opacity': dispOpacityC,
+            transform: sh.transform ? `translate(${-vxRim}, ${vyRim}) ${sh.transform}` : `translate(${-vxRim}, ${vyRim})`,
+          }));
+        }
       }
     });
     clippedInner.push(`<g filter="url(#${ids.dispFltId})" style="mix-blend-mode:screen">${dispStrokes.join('')}</g>`);

@@ -20,6 +20,7 @@ import {
 import { appendLiquidGlassDomNodes, appendLiquidGlassGpuHostDomNodes } from './liquidGlassSvgComposer.js';
 import { hasActiveWaterDrop } from '../geometry/waterDropEngine.js';
 import { appendWaterDropDomNodes } from './waterDropSvgComposer.js';
+import { buildAdgsMeshOverlaySvgNode, buildAdgsSvgPatternNode } from '../adgs/adgsRenderer.js';
 
 export function computeObjectTransformString(obj, offsetX = 0, offsetY = 0) {
   const relX = obj.transform.x - offsetX;
@@ -63,6 +64,7 @@ function buildPaintDefs(obj, doc, activeEffects, lowComplexity = false) {
   const effId = `eff_${obj.id}`;
   const rawFiltId = `rawflt_${obj.id}`;
   const defs = [];
+  let adgsRenderData = null;
 
   if (obj.fill?.type === 'linear') {
     const gc = obj.fill.gradientCoords;
@@ -100,6 +102,14 @@ function buildPaintDefs(obj, doc, activeEffects, lowComplexity = false) {
       rg.appendChild(svgEl('stop', { offset: `${s.offset * 100}%`, 'stop-color': s.color, 'stop-opacity': s.opacity }));
     });
     defs.push(rg);
+  } else if (obj.fill?.type === 'deformable') {
+    const adgsRes = buildAdgsSvgPatternNode(svgEl, fillId, obj, obj.fill.adgs, {
+      maxDim: lowComplexity ? 110 : undefined,
+    });
+    if (adgsRes?.node) {
+      defs.push(adgsRes.node);
+      adgsRenderData = adgsRes.data;
+    }
   } else if (obj.fill?.type === 'pattern') {
     const rawSvgPat = obj.fill.svgPatternId ? doc?.svgDefs?.patterns?.[obj.fill.svgPatternId] : null;
     const importedSvgPat = rawSvgPat ? parseSvgFragmentToNode(rawSvgPat, fillId) : null;
@@ -204,6 +214,7 @@ function buildPaintDefs(obj, doc, activeEffects, lowComplexity = false) {
     filterRefId: appliedFilterRef,
     startMarkerId: startMarkerRef,
     endMarkerId: endMarkerRef,
+    adgsRenderData,
   };
 }
 
@@ -497,7 +508,7 @@ export function buildSvgObjectNode(obj, doc, handlers = {}, options = {}) {
   if (obj.kind === 'group') styleObj.isolation = 'isolate';
   if (dimmed) styleObj.pointerEvents = 'none';
 
-  const { defsNode: paintDefs, filterRefId, startMarkerId, endMarkerId } = buildPaintDefs(obj, doc, activeEffects, lowComplexity);
+  const { defsNode: paintDefs, filterRefId, startMarkerId, endMarkerId, adgsRenderData } = buildPaintDefs(obj, doc, activeEffects, lowComplexity);
 
   const g = svgEl('g', {
     id: !isMaskClone && sceneNodeId ? sceneNodeId : undefined,
@@ -625,6 +636,10 @@ export function buildSvgObjectNode(obj, doc, handlers = {}, options = {}) {
       'marker-start': obj.stroke?.width > 0 && startMarkerId ? `url(#${startMarkerId})` : undefined,
       'marker-end': obj.stroke?.width > 0 && endMarkerId ? `url(#${endMarkerId})` : undefined,
     }));
+    if (!isMaskClone && !lowComplexity && obj.fill?.type === 'deformable' && obj.fill.adgs?.showMesh && adgsRenderData) {
+      const meshOverlay = buildAdgsMeshOverlaySvgNode(svgEl, adgsRenderData);
+      if (meshOverlay) g.appendChild(meshOverlay);
+    }
     return g;
   }
 

@@ -21,6 +21,7 @@ import {
 import { buildLiquidGlassExportSvg } from '../renderer/liquidGlassSvgComposer.js';
 import { hasActiveWaterDrop } from '../geometry/waterDropEngine.js';
 import { buildWaterDropExportSvg } from '../renderer/waterDropSvgComposer.js';
+import { buildAdgsSvgPatternMarkup } from '../adgs/adgsRenderer.js';
 import { computeLineHighlightRects, layoutTextBox, resolveStyledSegments } from '../typography/textRenderer.js';
 import { applyConvertedObjectsToDoc, vectorizeTextObject } from '../typography/textVectorizeEngine.js';
 
@@ -127,6 +128,12 @@ export function buildFillDef(id, fill, doc, varId, obj = null, precision = 2) {
       .join('');
     return {
       def: `<radialGradient id="${escapeXml(id)}" cx="${escapeXml(cx)}" cy="${escapeXml(cy)}" r="${escapeXml(r)}"${extraAttrs}>${stops}</radialGradient>`,
+      attr: `url(#${id})`,
+    };
+  }
+  if (fill.type === 'deformable' && obj) {
+    return {
+      def: buildAdgsSvgPatternMarkup(id, obj, fill.adgs, { forExport: true }),
       attr: `url(#${id})`,
     };
   }
@@ -1148,3 +1155,8 @@ export function validateSvgMarkup(svgString) {
     stats,
   };
 }
+
+export {
+  analyzeDocumentForSvgExport,
+  getExportCompatibilityReport,
+} from './svgCompatibilityAnalyzer.js';

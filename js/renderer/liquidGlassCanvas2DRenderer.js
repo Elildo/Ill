@@ -1,9 +1,16 @@
 import {
+  buildGlassLensNormalField,
+  computeBeerLambertTransmission,
   computeGlassThermalState,
   computeHarmonicLensScale,
   computeRefractedBackgroundLights,
   computeSnellGain,
+  generateRainbowSpectrumStops,
+  samplePhysicalSpectralLineRgb,
+  sampleRainbowSpectrumRgb,
+  traceTwoInterfaceSlabRefraction,
 } from '../geometry/liquidGlassEngine.js';
+import { parseColorString } from '../color/colorEngine.js';
 import { clamp } from '../geometry/math.js';
 import { boundsOverlap, isBoundsInViewport } from './liquidGlassSharedBackdrop.js';
 
@@ -21,6 +28,8 @@ export class LiquidGlassCanvas2DRenderer {
     this.workCtx = this.workCanvas ? this.workCanvas.getContext('2d') : null;
     this.backdropBuf = typeof document !== 'undefined' ? document.createElement('canvas') : null;
     this.backdropBufCtx = this.backdropBuf ? this.backdropBuf.getContext('2d') : null;
+    this.refractBuf = typeof document !== 'undefined' ? document.createElement('canvas') : null;
+    this.refractBufCtx = this.refractBuf ? this.refractBuf.getContext('2d') : null;
     this.lightCache = new Map();
   }
 
@@ -209,6 +218,116 @@ export class LiquidGlassCanvas2DRenderer {
       wctx.restore();
       if ('filter' in wctx) wctx.filter = 'none';
 
+      // 1b. Per-pixel physical Snell slab refraction using shape-based normal field (Canvas 2D parity)
+      const pixelCount = lw * lh;
+      if (!lowComplexity && cfg.refraction > 0.5 && pixelCount >= 16 && pixelCount <= 140000 && this.refractBufCtx) {
+        const field = buildGlassLensNormalField(entry.obj, doc, lb, {
+          maxGrid: Math.min(64, Math.max(40, Math.round(cfg.refractionMapRes || 64))),
+        });
+        if (field && field.rgba) {
+          if (this.refractBuf.width !== lw || this.refractBuf.height !== lh) {
+            this.refractBuf.width = lw;
+            this.refractBuf.height = lh;
+          }
+          const srcImg = wctx.getImageData(0, 0, lw, lh);
+          const src = srcImg.data;
+          const outImg = this.refractBufCtx.createImageData(lw, lh);
+          const dst = outImg.data;
+          const nRgba = field.rgba;
+          const fw = field.width;
+          const fh = field.height;
+          const thickBase = Math.max(0.25, (snellScale * resScale) * (0.38 + (cfg.thickness ?? 1.0) * 0.34));
+          const dispPx = clamp((cfg.dispersion ?? 0) * 3.8 * resScale, 0, 12.0);
+          const n1 = cfg.iorIncident ?? 1.0;
+          const n2 = cfg.ior ?? 1.52;
+          const tir = cfg.tirStrength ?? 1.0;
+          const absorb = cfg.absorption ?? 0.08;
+          const tParsed = parseColorString(cfg.tintColor || '#FFFFFF') || { r: 255, g: 255, b: 255 };
+          const tintNorm = [tParsed.r / 255, tParsed.g / 255, tParsed.b / 255];
+
+          // Precompute normalized spectral line weights (up to 12 lines in Canvas 2D for speed)
+          const specLines = dispPx > 0.35 ? Math.max(3, Math.min(12, Math.round(cfg.dispersionLines ?? 15))) : 1;
+          const lineOffsets = new Float32Array(specLines);
+          const lineWr = new Float32Array(specLines);
+          const lineWg = new Float32Array(specLines);
+          const lineWb = new Float32Array(specLines);
+          let sumWr = 0, sumWg = 0, sumWb = 0;
+          if (specLines > 1) {
+            const rainbowSpreadMult = cfg.rainbowEnabled ? (1.1 + clamp(cfg.rainbowSpread ?? 1.8, 0.2, 4.0) * 0.55) : 1.0;
+            for (let li = 0; li < specLines; li++) {
+              const t = li / (specLines - 1);
+              lineOffsets[li] = (t - 0.5) * dispPx * 2.0 * rainbowSpreadMult;
+              const wc = cfg.rainbowEnabled
+                ? sampleRainbowSpectrumRgb(t, cfg)
+                : samplePhysicalSpectralLineRgb(t);
+              const wr = Math.max(0.02, wc.r);
+              const wg = Math.max(0.02, wc.g);
+              const wb = Math.max(0.02, wc.b);
+              lineWr[li] = wr; lineWg[li] = wg; lineWb[li] = wb;
+              sumWr += wr; sumWg += wg; sumWb += wb;
+            }
+          }
+
+          for (let y = 0; y < lh; y++) {
+            const fy = Math.min(fh - 1, Math.floor((y / lh) * fh));
+            for (let x = 0; x < lw; x++) {
+              const fx = Math.min(fw - 1, Math.floor((x / lw) * fw));
+              const ni = (fy * fw + fx) * 4;
+              const nx = ((nRgba[ni] - 128) / 124) * 0.85;
+              const ny = ((nRgba[ni + 1] - 128) / 124) * 0.85;
+              const mh = nRgba[ni + 2] / 255;
+              const slabT = thickBase * (0.42 + 0.82 * mh);
+              const trace = traceTwoInterfaceSlabRefraction(nx, ny, slabT, n2, n1, tir);
+              const bx = x + trace.dx;
+              const by = y + trace.dy;
+
+              const sxG = clamp(Math.round(bx), 0, lw - 1);
+              const syG = clamp(Math.round(by), 0, lh - 1);
+              const di = (y * lw + x) * 4;
+              const siG = (syG * lw + sxG) * 4;
+
+              let r = src[siG];
+              let g = src[siG + 1];
+              let b = src[siG + 2];
+              const nSq = nx * nx + ny * ny;
+              if (specLines > 1 && nSq > 0.002) {
+                const nLen = Math.sqrt(nSq);
+                const ux = nx / nLen;
+                const uy = ny / nLen;
+                let accR = 0, accG = 0, accB = 0;
+                for (let li = 0; li < specLines; li++) {
+                  const off = lineOffsets[li];
+                  const sx = clamp(Math.round(bx + ux * off), 0, lw - 1);
+                  const sy = clamp(Math.round(by + uy * off), 0, lh - 1);
+                  const si = (sy * lw + sx) * 4;
+                  accR += src[si] * lineWr[li];
+                  accG += src[si + 1] * lineWg[li];
+                  accB += src[si + 2] * lineWb[li];
+                }
+                r = accR / sumWr;
+                g = accG / sumWg;
+                b = accB / sumWb;
+              }
+
+              if (absorb > 0.01) {
+                const tr = computeBeerLambertTransmission(tintNorm, Math.min(3, (0.4 + mh * 0.8) * (cfg.thickness ?? 1.0)), absorb);
+                r *= tr[0];
+                g *= tr[1];
+                b *= tr[2];
+              }
+
+              // Subtle Fresnel sheen boost at grazing normal angles
+              const fr = clamp(trace.fresnelR * 0.35 * (0.5 + (cfg.fresnel ?? 0.62) * 0.5), 0, 0.36);
+              dst[di] = Math.round(r * (1 - fr) + 245 * fr);
+              dst[di + 1] = Math.round(g * (1 - fr) + 248 * fr);
+              dst[di + 2] = Math.round(b * (1 - fr) + 255 * fr);
+              dst[di + 3] = src[siG + 3];
+            }
+          }
+          wctx.putImageData(outImg, 0, 0);
+        }
+      }
+
       // 2. Optional keepObjectFill (solid)
       if (cfg.keepObjectFill && entry.obj.fill?.type === 'solid') {
         wctx.save();
@@ -227,7 +346,7 @@ export class LiquidGlassCanvas2DRenderer {
         wctx.restore();
       }
 
-      // 4. Directional specular sheen + subtle Schlick Fresnel rim lift
+      // 4. Dual-light directional specular sheen + secondary rim light
       if (cfg.specularIntensity > 0.01) {
         const rad = ((cfg.specularAngle || -42) * Math.PI) / 180;
         const dx = Math.cos(rad) * lw * 0.5;
@@ -235,13 +354,45 @@ export class LiquidGlassCanvas2DRenderer {
         const grad = wctx.createLinearGradient(lw * 0.5 - dx, lh * 0.5 - dy, lw * 0.5 + dx, lh * 0.5 + dy);
         const si = cfg.specularIntensity;
         const snellLift = clamp(computeSnellGain(cfg.ior ?? 1.52), 0, 1.6);
-        grad.addColorStop(0, `rgba(255,255,255,${(0.48 * si * (0.8 + 0.2 * snellLift)).toFixed(3)})`);
+        grad.addColorStop(0, `rgba(255,255,255,${(0.50 * si * (0.8 + 0.2 * snellLift)).toFixed(3)})`);
         grad.addColorStop(0.28, `rgba(255,255,255,${(0.12 * si).toFixed(3)})`);
         grad.addColorStop(0.55, 'rgba(255,255,255,0)');
-        grad.addColorStop(1, `rgba(255,255,255,${(0.24 * si).toFixed(3)})`);
+        grad.addColorStop(1, `rgba(255,255,255,${(0.26 * si).toFixed(3)})`);
         wctx.save();
         wctx.globalCompositeOperation = 'screen';
         wctx.fillStyle = grad;
+        wctx.fillRect(0, 0, lw, lh);
+        wctx.restore();
+      }
+      if ((cfg.secondaryLightIntensity ?? 0.32) > 0.02) {
+        const rad2 = (((cfg.secondaryLightAngle ?? 138) * Math.PI) / 180);
+        const dx2 = Math.cos(rad2) * lw * 0.5;
+        const dy2 = Math.sin(rad2) * lh * 0.5;
+        const g2 = wctx.createLinearGradient(lw * 0.5 - dx2, lh * 0.5 - dy2, lw * 0.5 + dx2, lh * 0.5 + dy2);
+        const s2 = cfg.secondaryLightIntensity ?? 0.32;
+        g2.addColorStop(0, `rgba(220,240,255,${(0.32 * s2).toFixed(3)})`);
+        g2.addColorStop(0.42, 'rgba(220,240,255,0)');
+        wctx.save();
+        wctx.globalCompositeOperation = 'screen';
+        wctx.fillStyle = g2;
+        wctx.fillRect(0, 0, lw, lh);
+        wctx.restore();
+      }
+
+      // 4b. Optional rainbow refraction gamut gradient (3..100 color stops, wider band via rainbowSpread)
+      if (cfg.rainbowEnabled && cfg.dispersion > 0.02) {
+        const stops = generateRainbowSpectrumStops(cfg);
+        const spread = clamp(Number(cfg.rainbowSpread) || 1.8, 0.2, 4.0);
+        const rad = (((cfg.rainbowPhase || 0) - 42) * Math.PI) / 180;
+        const halfSpan = 0.38 + spread * 0.24;
+        const dx = Math.cos(rad) * lw * halfSpan;
+        const dy = Math.sin(rad) * lh * halfSpan;
+        const rg = wctx.createLinearGradient(lw * 0.5 - dx, lh * 0.5 - dy, lw * 0.5 + dx, lh * 0.5 + dy);
+        stops.forEach((s) => rg.addColorStop(s.offset, s.hex));
+        wctx.save();
+        wctx.globalCompositeOperation = 'screen';
+        wctx.globalAlpha = clamp(cfg.dispersion * (0.28 + spread * 0.14), 0.06, 0.78);
+        wctx.fillStyle = rg;
         wctx.fillRect(0, 0, lw, lh);
         wctx.restore();
       }

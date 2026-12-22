@@ -1836,14 +1836,92 @@ html.liquid-glass-heavy .xml-tok-val { color: #4ade80; }
   animation: fadeSlideUp 150ms cubic-bezier(0.16, 1, 0.3, 1);
 }
 
+.props-floating-panel.is-moved {
+  position: fixed;
+  z-index: 55;
+  right: auto;
+  bottom: auto;
+  max-width: calc(100vw - 12px);
+  max-height: 100vh;
+  max-height: 100dvh;
+  animation: none;
+}
+
+.props-floating-panel.is-dragging {
+  animation: none !important;
+  transition: none !important;
+}
+
+:is(html, html.liquid-glass, html.liquid-glass-heavy) .props-floating-panel.is-at-top,
+:is(html, html.liquid-glass, html.liquid-glass-heavy) .props-floating-panel.is-full-top {
+  border-top-left-radius: 0 !important;
+  border-top-right-radius: 0 !important;
+  border-top-color: transparent;
+}
+
+.props-floating-panel.is-full-top {
+  position: fixed;
+  z-index: 55;
+  top: 0 !important;
+  bottom: 0 !important;
+  height: 100vh !important;
+  height: 100dvh !important;
+  max-height: 100dvh !important;
+  border-bottom-left-radius: 0 !important;
+  border-bottom-right-radius: 0 !important;
+  border-bottom-color: transparent;
+  animation: none;
+}
+
 .props-floating-header {
+  position: relative;
   display: flex;
   align-items: center;
   justify-content: space-between;
   gap: 8px;
-  padding: 9px 12px;
+  padding: 13px 12px 9px;
   border-bottom: 1px solid var(--border-subtle);
   background: var(--bg-elevated);
+  flex-shrink: 0;
+  cursor: grab;
+  touch-action: none;
+  user-select: none;
+  -webkit-user-select: none;
+}
+
+.props-floating-panel.is-dragging .props-floating-header {
+  cursor: grabbing;
+}
+
+.props-floating-grip {
+  position: absolute;
+  top: 4px;
+  left: 50%;
+  transform: translateX(-50%);
+  width: 34px;
+  height: 3.5px;
+  border-radius: 999px;
+  background: var(--border-strong);
+  opacity: 0.75;
+  pointer-events: none;
+  transition: background-color 140ms ease, width 140ms ease, opacity 140ms ease;
+}
+
+.props-floating-header:hover .props-floating-grip {
+  opacity: 1;
+  width: 42px;
+}
+
+.props-floating-panel.is-dragging .props-floating-grip {
+  opacity: 1;
+  width: 48px;
+  background: var(--accent-primary);
+}
+
+.props-floating-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
   flex-shrink: 0;
 }
 

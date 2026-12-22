@@ -19,6 +19,7 @@ export const DEFAULT_LIQUID_GLASS_CONFIG = {
   tirStrength: 1.0,
   lightRefraction: 1.45,
   dispersion: 0.55,
+  dispersionLines: 15, // 3..32 distinct refracted spectral color lines
   saturation: 1.68,
   brightness: 1.12,
   tintColor: '#FFFFFF',
@@ -53,7 +54,56 @@ export const DEFAULT_LIQUID_GLASS_CONFIG = {
   fresnel: 0.62, // Fresnel edge reflection strength (0..2)
   innerShadowOpacity: 0.16, // inner ambient shadow (0..0.9)
   transparencyGradient: 0.42, // reflected-light transparency gradient (0..1)
+  // Rainbow spectral refraction gamut (3..100 colors)
+  rainbowEnabled: false,
+  rainbowColorCount: 7,
+  rainbowPreset: 'solar', // 'solar' | 'prism' | 'neon' | 'aurora' | 'pastel' | 'custom'
+  rainbowPhase: 0, // 0..360 deg
+  rainbowSaturation: 1.0, // 0..2.0
+  rainbowSpread: 1.8, // 0.2..4.0 — width/amplitude of chromatic gradient across refraction & bevels
+  rainbowCustomColors: ['#FF004C', '#FFD500', '#00E5FF'],
+  // Shape-derived refraction / normal map controls
+  refractionMapProfile: 'auto', // 'auto' | 'convex' | 'concave' | 'bevel' | 'pillow' | 'ripple' | 'flat'
+  refractionMapRes: 64, // 48..160 px base SDF grid resolution
+  refractionMapStrength: 1.0, // 0..2.5 deflection depth multiplier
 };
+
+export const REFRACTION_MAP_PROFILES = [
+  { id: 'auto', label: 'Auto (Menisco)', shortLabel: 'Auto' },
+  { id: 'convex', label: 'Convexa (Cúpula)', shortLabel: 'Convexa' },
+  { id: 'concave', label: 'Côncava (Rebaixada)', shortLabel: 'Côncava' },
+  { id: 'bevel', label: 'Bisel (Chanfro)', shortLabel: 'Bisel' },
+  { id: 'pillow', label: 'Almofada (Suave)', shortLabel: 'Almofada' },
+  { id: 'ripple', label: 'Ondulação (Líquida)', shortLabel: 'Ondulação' },
+  { id: 'flat', label: 'Plana (Borda)', shortLabel: 'Plana' },
+];
+
+export const RAINBOW_MIN_COLORS = 3;
+export const RAINBOW_MAX_COLORS = 100;
+export const DISPERSION_MIN_LINES = 3;
+export const DISPERSION_MAX_LINES = 32;
+
+/**
+ * Returns a crisp perceptual RGB color for a normalized spectral wavelength t in [0, 1]
+ * spanning red (700 nm) -> orange -> yellow -> green -> cyan -> blue -> indigo -> violet (380 nm).
+ */
+export function samplePhysicalSpectralLineRgb(tInput = 0.5) {
+  const t = clamp(Number(tInput) || 0, 0, 1);
+  // Piecewise Gaussian-like spectral bands tuned for distinct visible refracted lines
+  const r = clamp(Math.exp(-Math.pow((t - 0.10) / 0.16, 2)) + 0.62 * Math.exp(-Math.pow((t - 0.92) / 0.12, 2)) + 0.52 * Math.exp(-Math.pow((t - 0.28) / 0.13, 2)), 0, 1);
+  const g = clamp(Math.exp(-Math.pow((t - 0.44) / 0.18, 2)) + 0.72 * Math.exp(-Math.pow((t - 0.28) / 0.13, 2)) + 0.48 * Math.exp(-Math.pow((t - 0.58) / 0.11, 2)), 0, 1);
+  const b = clamp(Math.exp(-Math.pow((t - 0.74) / 0.17, 2)) + 0.85 * Math.exp(-Math.pow((t - 0.90) / 0.14, 2)) + 0.42 * Math.exp(-Math.pow((t - 0.58) / 0.11, 2)), 0, 1);
+  return { r, g, b };
+}
+
+export const RAINBOW_SPECTRUM_PRESETS = [
+  { id: 'solar', label: 'Solar', colors: ['#FF0033', '#FF7A00', '#FFE600', '#00E676', '#00E5FF', '#2979FF', '#9D00FF', '#FF00A8'] },
+  { id: 'prism', label: 'Prisma', colors: ['#22D3EE', '#38BDF8', '#6366F1', '#A855F7', '#EC4899', '#F43F5E', '#FBBF24'] },
+  { id: 'neon', label: 'Neon', colors: ['#FF00E5', '#8A2BE2', '#0066FF', '#00FFE0', '#7BFF00', '#FFF200'] },
+  { id: 'aurora', label: 'Aurora', colors: ['#10B981', '#14B8A6', '#06B6D4', '#3B82F6', '#8B5CF6', '#EC4899'] },
+  { id: 'pastel', label: 'Pastel', colors: ['#FF99C8', '#FCF6BD', '#D0F4DE', '#A9DEF9', '#E4C1F9'] },
+  { id: 'custom', label: 'Custom', colors: ['#FF004C', '#FFD500', '#00E5FF'] },
+];
 
 export const GLASS_MIN_TEMP_C = 0;
 export const GLASS_MAX_TEMP_C = 3000;
@@ -671,6 +721,7 @@ export function normalizeLiquidGlassConfig(raw) {
     tirStrength: num(src.tirStrength, base.tirStrength ?? 1.0, 0.0, 1.0),
     lightRefraction: num(src.lightRefraction, base.lightRefraction, 0, 2.5),
     dispersion: num(src.dispersion, base.dispersion, 0, 2.5),
+    dispersionLines: Math.round(num(src.dispersionLines, base.dispersionLines ?? 15, DISPERSION_MIN_LINES, DISPERSION_MAX_LINES)),
     saturation: num(src.saturation, base.saturation, 0.4, 3),
     brightness: num(src.brightness, base.brightness, 0.5, 1.8),
     tintColor: typeof src.tintColor === 'string' && src.tintColor.trim() ? src.tintColor.trim() : base.tintColor,
@@ -714,7 +765,142 @@ export function normalizeLiquidGlassConfig(raw) {
     fresnel: num(src.fresnel, base.fresnel, 0, 2),
     innerShadowOpacity: num(src.innerShadowOpacity, base.innerShadowOpacity, 0, 0.9),
     transparencyGradient: num(src.transparencyGradient, base.transparencyGradient, 0, 1),
+    rainbowEnabled: Boolean(src.rainbowEnabled),
+    rainbowColorCount: Math.round(num(src.rainbowColorCount, base.rainbowColorCount ?? 7, RAINBOW_MIN_COLORS, RAINBOW_MAX_COLORS)),
+    rainbowPreset: RAINBOW_SPECTRUM_PRESETS.some((p) => p.id === src.rainbowPreset)
+      ? src.rainbowPreset
+      : (base.rainbowPreset || 'solar'),
+    rainbowPhase: num(src.rainbowPhase, base.rainbowPhase ?? 0, 0, 360),
+    rainbowSaturation: num(src.rainbowSaturation, base.rainbowSaturation ?? 1.0, 0, 2.0),
+    rainbowSpread: num(src.rainbowSpread, base.rainbowSpread ?? 1.8, 0.2, 4.0),
+    rainbowCustomColors: normalizeRainbowCustomColors(src.rainbowCustomColors, base.rainbowCustomColors),
+    refractionMapProfile: REFRACTION_MAP_PROFILES.some((p) => p.id === src.refractionMapProfile)
+      ? src.refractionMapProfile
+      : (base.refractionMapProfile || 'auto'),
+    refractionMapRes: Math.round(num(src.refractionMapRes, base.refractionMapRes ?? 64, 48, 160)),
+    refractionMapStrength: num(src.refractionMapStrength, base.refractionMapStrength ?? 1.0, 0, 2.5),
   };
+}
+
+function normalizeRainbowCustomColors(raw, fallback = ['#FF004C', '#FFD500', '#00E5FF']) {
+  const arr = Array.isArray(raw) ? raw : fallback;
+  const cleaned = arr
+    .filter((c) => typeof c === 'string' && c.trim())
+    .slice(0, RAINBOW_MAX_COLORS)
+    .map((c) => {
+      const parsed = parseColorString(c.trim());
+      return parsed ? formatHex(parsed.r, parsed.g, parsed.b) : '#FFFFFF';
+    });
+  while (cleaned.length < RAINBOW_MIN_COLORS) {
+    cleaned.push(fallback[cleaned.length % fallback.length] || '#FFFFFF');
+  }
+  return cleaned;
+}
+
+function applySaturationToRgb01(r, g, b, sat = 1.0) {
+  const luma = 0.2126 * r + 0.7152 * g + 0.0722 * b;
+  return {
+    r: clamp(luma + (r - luma) * sat, 0, 1),
+    g: clamp(luma + (g - luma) * sat, 0, 1),
+    b: clamp(luma + (b - luma) * sat, 0, 1),
+  };
+}
+
+function resolveRainbowAnchors(cfg) {
+  const presetId = cfg?.rainbowPreset || 'solar';
+  const rawAnchors = presetId === 'custom'
+    ? normalizeRainbowCustomColors(cfg?.rainbowCustomColors)
+    : (RAINBOW_SPECTRUM_PRESETS.find((p) => p.id === presetId)?.colors || RAINBOW_SPECTRUM_PRESETS[0].colors);
+  return rawAnchors.map((hex) => {
+    const p = parseColorString(hex) || { r: 255, g: 255, b: 255 };
+    return { r: p.r / 255, g: p.g / 255, b: p.b / 255 };
+  });
+}
+
+function sampleAnchorsRgb(anchors, u) {
+  const n = anchors.length;
+  if (n === 0) return { r: 1, g: 1, b: 1 };
+  if (n === 1) return anchors[0];
+  const t = ((u % 1) + 1) % 1;
+  const scaled = t * (n - 1);
+  const idx = Math.min(n - 2, Math.floor(scaled));
+  const frac = scaled - idx;
+  const a = anchors[idx];
+  const b = anchors[idx + 1];
+  return {
+    r: a.r + (b.r - a.r) * frac,
+    g: a.g + (b.g - a.g) * frac,
+    b: a.b + (b.b - a.b) * frac,
+  };
+}
+
+/**
+ * Generates an exact array of 3..100 rainbow spectral gradient stops
+ * shared identically by WebGL2, Canvas 2D, SVG, and Properties UI.
+ */
+export function generateRainbowSpectrumStops(cfgInput = {}) {
+  const cfg = cfgInput || {};
+  const count = Math.round(clamp(Number(cfg.rainbowColorCount) || 7, RAINBOW_MIN_COLORS, RAINBOW_MAX_COLORS));
+  const phase = (Number(cfg.rainbowPhase) || 0) / 360;
+  const sat = clamp(Number.isFinite(Number(cfg.rainbowSaturation)) ? Number(cfg.rainbowSaturation) : 1.0, 0, 2.0);
+  const anchors = resolveRainbowAnchors(cfg);
+
+  const stops = new Array(count);
+  for (let i = 0; i < count; i++) {
+    const offset = count === 1 ? 0 : i / (count - 1);
+    const base = sampleAnchorsRgb(anchors, offset + phase);
+    const adj = sat === 1 ? base : applySaturationToRgb01(base.r, base.g, base.b, sat);
+    const r = Math.round(adj.r * 255);
+    const g = Math.round(adj.g * 255);
+    const b = Math.round(adj.b * 255);
+    stops[i] = {
+      offset: Number(offset.toFixed(4)),
+      r,
+      g,
+      b,
+      hex: formatHex(r, g, b),
+    };
+  }
+  return stops;
+}
+
+/**
+ * Samples the configured rainbow refraction spectrum at normalized t in [0..1].
+ */
+export function sampleRainbowSpectrumRgb(t, cfgInput = {}) {
+  const cfg = cfgInput || {};
+  const phase = (Number(cfg.rainbowPhase) || 0) / 360;
+  const sat = clamp(Number.isFinite(Number(cfg.rainbowSaturation)) ? Number(cfg.rainbowSaturation) : 1.0, 0, 2.0);
+  const anchors = resolveRainbowAnchors(cfg);
+  const count = Math.round(clamp(Number(cfg.rainbowColorCount) || 7, RAINBOW_MIN_COLORS, RAINBOW_MAX_COLORS));
+  // Quantize to the chosen stop count so 3 colors show crisp 3-step gradient while 100 is silk-smooth
+  const clampedT = clamp(Number(t) || 0, 0, 1);
+  const stepIdx = Math.round(clampedT * (count - 1));
+  const qT = count > 1 ? stepIdx / (count - 1) : 0;
+  const base = sampleAnchorsRgb(anchors, qT + phase);
+  return sat === 1 ? base : applySaturationToRgb01(base.r, base.g, base.b, sat);
+}
+
+/**
+ * Builds a CSS linear-gradient string representing the exact 3..100 rainbow stops.
+ */
+export function buildRainbowCssGradient(cfgInput = {}, angleDeg = 90) {
+  const stops = generateRainbowSpectrumStops(cfgInput);
+  const parts = stops.map((s) => `${s.hex} ${(s.offset * 100).toFixed(1)}%`);
+  return `linear-gradient(${angleDeg}deg, ${parts.join(', ')})`;
+}
+
+/**
+ * Returns a compact signature string uniquely identifying the rainbow LUT texture state.
+ */
+export function getRainbowSpectrumSignature(cfgInput = {}) {
+  const c = cfgInput || {};
+  const count = Math.round(clamp(Number(c.rainbowColorCount) || 7, RAINBOW_MIN_COLORS, RAINBOW_MAX_COLORS));
+  const preset = c.rainbowPreset || 'solar';
+  const phase = Math.round(Number(c.rainbowPhase) || 0);
+  const sat = (Number.isFinite(Number(c.rainbowSaturation)) ? Number(c.rainbowSaturation) : 1.0).toFixed(2);
+  const custom = preset === 'custom' ? (c.rainbowCustomColors || []).join(',') : '';
+  return `${preset}|${count}|${phase}|${sat}|${custom}`;
 }
 
 export function createLiquidGlassFromPreset(presetId = 'crystal', overrides = {}) {
@@ -1247,33 +1433,125 @@ export function computeGlassWorldMargin(cfg) {
   );
 }
 
-function buildLensNormalMapCacheMeta(obj, localBox, options = {}) {
+function hashPolysForCache(polyGroups) {
+  let h = 2166136261;
+  let ptCount = 0;
+  for (let gi = 0; gi < polyGroups.length; gi++) {
+    const grp = polyGroups[gi];
+    h = Math.imul(h ^ (gi + 1), 16777619);
+    for (let pi = 0; pi < grp.length; pi++) {
+      const pts = grp[pi].pts;
+      const closed = grp[pi].closed ? 1 : 0;
+      h = Math.imul(h ^ (pts.length * 3 + closed), 16777619);
+      const stride = Math.max(1, Math.floor(pts.length / 24));
+      for (let i = 0; i < pts.length; i += stride) {
+        const qx = Math.round(pts[i].x * 2);
+        const qy = Math.round(pts[i].y * 2);
+        h = Math.imul(h ^ qx, 16777619);
+        h = Math.imul(h ^ qy, 16777619);
+        ptCount++;
+      }
+    }
+  }
+  return `${(h >>> 0).toString(36)}_${ptCount}`;
+}
+
+function collectGroupPolyGroups(groupObj, doc, parentMatrix = [1, 0, 0, 1, 0, 0], out = [], depth = 0) {
+  if (!groupObj || !doc?.objects || !Array.isArray(groupObj.childIds) || depth > 8) return out;
+  const hasMask = (groupObj.hasClipMask || groupObj.hasOpacityMask) && groupObj.childIds.length > 1;
+  const idsToWalk = hasMask ? [groupObj.childIds[0]] : groupObj.childIds;
+  const ox = groupObj.transform?.x || 0;
+  const oy = groupObj.transform?.y || 0;
+
+  for (let i = 0; i < idsToWalk.length; i++) {
+    const child = doc.objects[idsToWalk[i]];
+    if (!child || child.visible === false) continue;
+    const localM = buildObjectLocalMatrix(child, ox, oy);
+    const mat = multiplyAffine(parentMatrix, localM);
+
+    if (child.kind === 'shape') {
+      const sh = shapeToAnchors(child);
+      const rawPts = flattenAnchorsToPolyline(sh.anchors || [], sh.closed !== false, 6);
+      if (rawPts.length >= 2) {
+        const pts = rawPts.map((pt) => applyAffineToPoint(mat, pt));
+        out.push([{ pts, closed: sh.closed !== false }]);
+      }
+    } else if (child.kind === 'path') {
+      const subs = getResolvedSubpaths(child);
+      const childPolys = [];
+      subs.forEach((sp) => {
+        const rawPts = flattenAnchorsToPolyline(sp.anchors || [], sp.closed !== false, 5);
+        if (rawPts.length >= 2) {
+          childPolys.push({ pts: rawPts.map((pt) => applyAffineToPoint(mat, pt)), closed: sp.closed !== false });
+        }
+      });
+      if (childPolys.length > 0) out.push(childPolys);
+    } else if (child.kind === 'group') {
+      collectGroupPolyGroups(child, doc, mat, out, depth + 1);
+    } else if (child.kind === 'image' || child.kind === 'text') {
+      const cw = Math.max(2, child.transform?.width || 0);
+      const ch = Math.max(2, child.transform?.height || 0);
+      const crop = child.kind === 'image' ? (child.crop || { x: 0, y: 0, width: 1, height: 1 }) : { x: 0, y: 0, width: 1, height: 1 };
+      const x0 = (crop.x || 0) * cw;
+      const y0 = (crop.y || 0) * ch;
+      const x1 = x0 + (crop.width ?? 1) * cw;
+      const y1 = y0 + (crop.height ?? 1) * ch;
+      out.push([{
+        pts: [
+          applyAffineToPoint(mat, { x: x0, y: y0 }),
+          applyAffineToPoint(mat, { x: x1, y: y0 }),
+          applyAffineToPoint(mat, { x: x1, y: y1 }),
+          applyAffineToPoint(mat, { x: x0, y: y1 }),
+        ],
+        closed: true,
+      }]);
+    }
+  }
+  return out;
+}
+
+function buildLensNormalMapCacheMeta(obj, localBox, options = {}, doc = null) {
+  const lgCfg = normalizeLiquidGlassConfig(obj.liquidGlass);
   const w = Math.max(8, localBox.width || 100);
   const h = Math.max(8, localBox.height || 100);
   const aspect = clamp(w / h, 0.25, 4);
-  const targetRes = options.maxGrid ? clamp(Math.round(options.maxGrid), 32, 128) : 64;
-  const gw = clamp(Math.round(targetRes * Math.sqrt(aspect)), 40, options.maxGrid ? 128 : 96);
-  const gh = clamp(Math.round(targetRes / Math.sqrt(aspect)), 40, options.maxGrid ? 128 : 96);
+  const targetRes = options.maxGrid
+    ? clamp(Math.round(options.maxGrid), 32, 160)
+    : clamp(Math.round(lgCfg.refractionMapRes ?? 64), 32, 160);
+  const dimCap = Math.min(200, Math.round(targetRes * 1.5));
+  const gw = clamp(Math.round(targetRes * Math.sqrt(aspect)), 32, dimCap);
+  const gh = clamp(Math.round(targetRes / Math.sqrt(aspect)), 32, dimCap);
 
   let geomSig = '';
   let polys = [];
+  let polyGroups = [];
   if (obj.kind === 'shape') {
     const sh = shapeToAnchors(obj);
     const pts = flattenAnchorsToPolyline(sh.anchors || [], sh.closed !== false, 6);
-    if (pts.length >= 2) polys.push({ pts, closed: sh.closed !== false });
-    geomSig = `sh:${obj.shapeKind}:${Math.round(w * 2)}:${Math.round(h * 2)}:${obj.cornerRadius ?? 0}:${obj.pointsCount ?? 0}:${obj.innerRadiusRatio ?? 0}`;
+    if (pts.length >= 2) {
+      const poly = { pts, closed: sh.closed !== false };
+      polys.push(poly);
+      polyGroups.push([poly]);
+    }
+    geomSig = `sh:${obj.shapeKind}:${Math.round(w * 2)}:${Math.round(h * 2)}:${obj.cornerRadius ?? 0}:${obj.pointsCount ?? 0}:${obj.innerRadiusRatio ?? 0}:${hashPolysForCache(polyGroups)}`;
   } else if (obj.kind === 'path') {
     const subs = getResolvedSubpaths(obj);
     subs.forEach((sp) => {
       const pts = flattenAnchorsToPolyline(sp.anchors || [], sp.closed !== false, 5);
       if (pts.length >= 2) polys.push({ pts, closed: sp.closed !== false });
     });
-    geomSig = `pa:${Math.round(localBox.minX)}:${Math.round(localBox.minY)}:${Math.round(w)}:${Math.round(h)}:${polys.map((p) => p.pts.slice(0, 6).map((q) => `${Math.round(q.x)},${Math.round(q.y)}`).join(';')).join('|')}`;
+    if (polys.length > 0) polyGroups.push(polys);
+    geomSig = `pa:${Math.round(localBox.minX)}:${Math.round(localBox.minY)}:${Math.round(w)}:${Math.round(h)}:${hashPolysForCache(polyGroups)}`;
+  } else if (obj.kind === 'group' && doc?.objects && Array.isArray(obj.childIds) && obj.childIds.length > 0) {
+    polyGroups = collectGroupPolyGroups(obj, doc);
+    polyGroups.forEach((grp) => grp.forEach((p) => polys.push(p)));
+    geomSig = polyGroups.length > 0
+      ? `grp:${Math.round(localBox.minX)}:${Math.round(localBox.minY)}:${Math.round(w)}:${Math.round(h)}:${polyGroups.length}:${hashPolysForCache(polyGroups)}`
+      : `box:group:${Math.round(w)}:${Math.round(h)}`;
   } else {
     geomSig = `box:${obj.kind}:${Math.round(w)}:${Math.round(h)}`;
   }
 
-  const lgCfg = normalizeLiquidGlassConfig(obj.liquidGlass);
   const edgeRefractParam = clamp(lgCfg.edgeRefraction ?? 1.6, 0.2, 4.0);
   const refractNorm = clamp((lgCfg.refraction ?? 34) / 50, 0, 1);
   const ior = clamp(lgCfg.ior ?? 1.52, 0.0, 8.0);
@@ -1283,6 +1561,15 @@ function buildLensNormalMapCacheMeta(obj, localBox, options = {}) {
   const snellGainScale = clamp(lgCfg.snellGainScale ?? 1.0, 0.0, 4.0);
   const fresnelPower = clamp(lgCfg.fresnelPower ?? 5.0, 0.5, 12.0);
   const tirStrength = clamp(lgCfg.tirStrength ?? 1.0, 0.0, 1.0);
+  const mapProfile = lgCfg.refractionMapProfile || 'auto';
+  const mapStrength = clamp(lgCfg.refractionMapStrength ?? 1.0, 0, 2.5);
+  const thickness = clamp(lgCfg.thickness ?? 1.0, 0.1, 4.0);
+  const bevel = clamp(lgCfg.bevel ?? 0.35, 0, 1);
+  const convexity = clamp(lgCfg.convexity ?? 0.55, 0, 1);
+  const concavity = clamp(lgCfg.concavity ?? 0.0, 0, 1);
+  const asymmetry = clamp(lgCfg.asymmetry ?? 0.0, -1, 1);
+  const curvature = clamp(lgCfg.curvature ?? 0.60, 0, 2);
+
   const thermalMaxTemp = (lgCfg.heatZones || []).reduce((mx, z) => Math.max(mx, z.temp || 0), lgCfg.temperature ?? 20);
   const thermalState = computeGlassThermalState(thermalMaxTemp);
   const meltQ = Math.round(thermalState.meltFactor * 40);
@@ -1291,7 +1578,11 @@ function buildLensNormalMapCacheMeta(obj, localBox, options = {}) {
     iorIncident !== 1.0 || snellMode !== 'snell' || snellGainScale !== 1.0 || tirStrength !== 1.0
       ? `:n1_${Math.round(iorIncident * 100)}_${snellMode[0]}_k${Math.round(snellGainScale * 100)}_t${Math.round(tirStrength * 100)}`
       : '';
-  const cacheKey = `${gw}x${gh}:${geomSig}:er${Math.round(edgeRefractParam * 100)}:rf${Math.round(refractNorm * 100)}:ior${Math.round(ior * 100)}${eqTag}${thermalTag}`;
+  const mapTag =
+    mapProfile !== 'auto' || Math.abs(mapStrength - 1.0) > 0.005 || Math.abs(thickness - 1.0) > 0.01 || Math.abs(bevel - 0.35) > 0.01 || Math.abs(convexity - 0.55) > 0.01 || concavity > 0.01 || Math.abs(asymmetry) > 0.01 || Math.abs(curvature - 0.60) > 0.01
+      ? `:mp_${mapProfile}_s${Math.round(mapStrength * 100)}_th${Math.round(thickness * 10)}_bv${Math.round(bevel * 100)}_cv${Math.round(convexity * 100)}_cc${Math.round(concavity * 100)}_as${Math.round(asymmetry * 100)}_cr${Math.round(curvature * 100)}`
+      : '';
+  const cacheKey = `${gw}x${gh}:${geomSig}:er${Math.round(edgeRefractParam * 100)}:rf${Math.round(refractNorm * 100)}:ior${Math.round(ior * 100)}${eqTag}${mapTag}${thermalTag}`;
 
   return {
     w,
@@ -1299,6 +1590,7 @@ function buildLensNormalMapCacheMeta(obj, localBox, options = {}) {
     gw,
     gh,
     polys,
+    polyGroups,
     edgeRefractParam,
     refractNorm,
     ior,
@@ -1308,6 +1600,14 @@ function buildLensNormalMapCacheMeta(obj, localBox, options = {}) {
     snellGainScale,
     fresnelPower,
     tirStrength,
+    mapProfile,
+    mapStrength,
+    thickness,
+    bevel,
+    convexity,
+    concavity,
+    asymmetry,
+    curvature,
     meltFactor: thermalState.meltFactor,
     cacheKey,
   };
@@ -1537,13 +1837,110 @@ export function solveSnellSurfaceRefraction(slopeX, slopeY, n2 = 1.52, n1 = 1.0,
 }
 
 /**
+ * Exact unpolarized dielectric Fresnel reflectance R = 0.5 * (Rs + Rp)
+ * with smooth Total Internal Reflection (TIR) handling when n2 < n1.
+ */
+export function computeExactFresnel(cosIInput, n1 = 1.0, n2 = 1.52, tirStrength = 1.0) {
+  const cosI = clamp(Number(cosIInput) || 0, 0, 1);
+  const safeN1 = Math.max(0.01, Number(n1) || 1.0);
+  const safeN2 = Math.max(0.01, Number(n2) || 1.52);
+  const eta = safeN1 / safeN2;
+  const sinISq = Math.max(0, 1 - cosI * cosI);
+  const sinTSq = eta * eta * sinISq;
+  if (sinTSq >= 1.0) {
+    const r0 = Math.pow((safeN1 - safeN2) / Math.max(0.02, safeN1 + safeN2), 2);
+    const k = clamp(Number.isFinite(Number(tirStrength)) ? Number(tirStrength) : 1.0, 0, 1);
+    const R = clamp(r0 + (1 - r0) * k, 0, 1);
+    return { R, T: 1 - R, cosT: 0, isTir: true };
+  }
+  const cosT = Math.sqrt(Math.max(0, 1 - sinTSq));
+  const rsDen = safeN1 * cosI + safeN2 * cosT;
+  const rpDen = safeN2 * cosI + safeN1 * cosT;
+  const rs = rsDen > 1e-6 ? Math.pow((safeN1 * cosI - safeN2 * cosT) / rsDen, 2) : 0;
+  const rp = rpDen > 1e-6 ? Math.pow((safeN2 * cosI - safeN1 * cosT) / rpDen, 2) : 0;
+  const R = clamp(0.5 * (rs + rp), 0, 1);
+  return { R, T: 1 - R, cosT, isTir: false };
+}
+
+/**
+ * Beer-Lambert spectral optical transmittance T = exp(-sigma * pathLen),
+ * where higher absorption and thicker optical paths saturate tint hues naturally.
+ */
+export function computeBeerLambertTransmission(rgbNorm = [1, 1, 1], pathLen = 1.0, absorption = 0.08) {
+  const absVal = clamp(Number(absorption) || 0, 0, 1);
+  const len = clamp(Number(pathLen) || 0, 0, 8);
+  const k = absVal * len * 1.45;
+  const r = clamp(Number(rgbNorm[0]) ?? 1, 0, 1);
+  const g = clamp(Number(rgbNorm[1]) ?? 1, 0, 1);
+  const b = clamp(Number(rgbNorm[2]) ?? 1, 0, 1);
+  return [
+    Math.exp(-(1 - r) * k),
+    Math.exp(-(1 - g) * k),
+    Math.exp(-(1 - b) * k),
+  ];
+}
+
+/**
+ * Two-interface optical slab ray trace (entry air->glass + optical thickness propagation)
+ * returning lateral displacement, refracted cosine, exact Fresnel R/T, and optical path length.
+ */
+export function traceTwoInterfaceSlabRefraction(nx, ny, thickness = 1.0, n2 = 1.52, n1 = 1.0, tirStrength = 1.0) {
+  const nLenSq = nx * nx + ny * ny;
+  const nClampSq = Math.min(0.96, nLenSq);
+  const scaleN = nLenSq > 0.96 ? Math.sqrt(0.96 / nLenSq) : 1;
+  const sx = nx * scaleN;
+  const sy = ny * scaleN;
+  const sz = Math.sqrt(Math.max(0.04, 1 - nClampSq));
+  // Incident ray I = (0, 0, -1), dot(-I, N) = sz
+  const fresnel = computeExactFresnel(sz, n1, n2, tirStrength);
+  const safeN1 = Math.max(0.01, Number(n1) || 1.0);
+  const safeN2 = Math.max(0.01, Number(n2) || 1.52);
+  const eta = safeN1 / safeN2;
+  const thick = Math.max(0.05, Number(thickness) || 1.0);
+
+  if (fresnel.isTir) {
+    // Total internal reflection bounces ray laterally inside the slab
+    const reflX = 2 * sz * sx;
+    const reflY = 2 * sz * sy;
+    const tirMag = 0.72 * clamp(Number(tirStrength) ?? 1.0, 0, 1);
+    return {
+      dx: -reflX * thick * tirMag,
+      dy: -reflY * thick * tirMag,
+      pathLen: thick * 2.1,
+      cosI: sz,
+      cosT: 0,
+      fresnelR: fresnel.R,
+      fresnelT: fresnel.T,
+      isTir: true,
+    };
+  }
+
+  // Exact GLSL-equivalent refract(I, N, eta) with I = (0, 0, -1)
+  const k = eta * sz - fresnel.cosT;
+  const tx = k * sx;
+  const ty = k * sy;
+  const tz = -eta + k * sz;
+  const invAbsTz = 1 / Math.max(0.18, -tz);
+  return {
+    dx: tx * invAbsTz * thick,
+    dy: ty * invAbsTz * thick,
+    pathLen: thick * invAbsTz,
+    cosI: sz,
+    cosT: fresnel.cosT,
+    fresnelR: fresnel.R,
+    fresnelT: fresnel.T,
+    isTir: false,
+  };
+}
+
+
+/**
  * Fast cache-only lookup for an object's curved lens normal-map PNG so procedural Frame 0
  * and live slider scrubs preserve curved optical refraction without CPU rebuilds or turbulence flicker.
  */
 export function getCachedGlassLensNormalMapDataUrl(obj, doc, localBox, allowFallbackById = true) {
   if (!obj || !localBox) return null;
-  void doc;
-  const { cacheKey } = buildLensNormalMapCacheMeta(obj, localBox);
+  const { cacheKey } = buildLensNormalMapCacheMeta(obj, localBox, {}, doc);
   const hit = lruGet(lensNormalMapCache, cacheKey);
   if (hit) return hit;
   if (allowFallbackById && obj.id && lastLensMapByObjId.has(obj.id)) {
@@ -1553,18 +1950,19 @@ export function getCachedGlassLensNormalMapDataUrl(obj, doc, localBox, allowFall
 }
 
 /**
- * Computes and caches a raw RGBA curved-lens normal field (`{ width, height, rgba, cacheKey }`)
+ * Computes and caches a raw RGBA curved-lens normal field (`{ width, height, rgba, edgeMask, cacheKey }`)
  * shared directly by WebGL2 GPU textures, Canvas 2D compositors, and SVG PNG export.
- * R/G encode normalized Snell refraction deflection around neutral 128; B encodes signed-distance inside mask.
+ * R/G encode normalized Snell refraction deflection around neutral 128; B encodes signed-distance elevation.
  */
 export function buildGlassLensNormalField(obj, doc, localBox, options = {}) {
   if (!obj || !localBox) return null;
-  void doc;
   const {
-    w, h, gw, gh, polys, edgeRefractParam, refractNorm, ior,
+    w, h, gw, gh, polys, polyGroups = [], edgeRefractParam, refractNorm, ior,
     iorIncident = 1.0, snellMode = 'snell', snellGainScale = 1.0, tirStrength = 1.0,
+    mapProfile = 'auto', mapStrength = 1.0,
+    thickness = 1.0, bevel = 0.35, convexity = 0.55, concavity = 0.0, asymmetry = 0.0, curvature = 0.60,
     meltFactor = 0, cacheKey,
-  } = buildLensNormalMapCacheMeta(obj, localBox, options);
+  } = buildLensNormalMapCacheMeta(obj, localBox, options, doc);
   const eqOpts = { mode: snellMode, gainScale: snellGainScale, tirStrength };
   const existing = lruGet(lensNormalFieldCache, cacheKey);
   if (existing) return existing;
@@ -1610,18 +2008,33 @@ export function buildGlassLensNormalField(obj, doc, localBox, options = {}) {
   const cx = localBox.minX + w * 0.5;
   const cy = localBox.minY + h * 0.5;
   const minDim = Math.min(w, h);
-  const bevelW = clamp(minDim * (0.34 + meltFactor * 0.14), 14, 96);
+  const bevelScale = mapProfile === 'auto' ? 1.0 : (0.65 + bevel * 1.1);
+  const bevelW = clamp(minDim * (0.34 + meltFactor * 0.14) * bevelScale, 10, Math.max(24, minDim * 0.72));
   const halfW = Math.max(4, w * 0.5);
   const halfH = Math.max(4, h * 0.5);
   const rr = clamp(minDim * 0.24, 4, 48);
+  const strengthGain = clamp(mapStrength, 0, 2.5);
+  const thicknessBoost = mapProfile === 'auto' ? 1.0 : clamp(0.6 + thickness * 0.4, 0.5, 2.2);
+  const curveBoost = mapProfile === 'auto' ? 1.0 : clamp(0.45 + curvature * 0.85, 0.35, 2.2);
+  const netConvex = clamp(convexity - concavity, -1, 1);
 
   // Smooth C2 spherical-meniscus profile: continuous from flat/domed interior to curved edge
   const edgeNorm = clamp((edgeRefractParam - 0.2) / 3.8, 0, 1);
   const kSoft = lerp(0.30, 0.06, edgeNorm);
-  const slopeGain = (0.76 + 0.66 * edgeRefractParam + 0.18 * Math.pow(Math.max(0, edgeRefractParam - 1.5), 1.35)) * (1 - meltFactor * 0.12);
-  const domeCurvature = 0.12 + 0.28 * Math.pow(refractNorm, 1.35) + meltFactor * 0.24;
+  const slopeGain = (0.76 + 0.66 * edgeRefractParam + 0.18 * Math.pow(Math.max(0, edgeRefractParam - 1.5), 1.35)) * (1 - meltFactor * 0.12) * strengthGain * thicknessBoost;
+  const domeCurvature = (0.12 + 0.28 * Math.pow(refractNorm, 1.35) + meltFactor * 0.24) * curveBoost;
   const edgeSnell = solveSnellSurfaceRefraction(slopeGain * 1.9, 0, ior, iorIncident, eqOpts);
   const edgeMaxRefract = Math.hypot(edgeSnell.rx, edgeSnell.ry) * (0.85 + 0.26 * edgeRefractParam);
+
+  const testInside = (px, py) => {
+    if (polyGroups.length > 1) {
+      for (let gi = 0; gi < polyGroups.length; gi++) {
+        if (pointInPolyEvenOddLocal(px, py, polyGroups[gi])) return true;
+      }
+      return false;
+    }
+    return pointInPolyEvenOddLocal(px, py, polys);
+  };
 
   const evalSdfSample = (px, py) => {
     let signedDist = 0;
@@ -1648,7 +2061,7 @@ export function buildGlassLensNormalField(obj, doc, localBox, options = {}) {
         }
       }
       const rawD = bestD;
-      const inside = pointInPolyEvenOddLocal(px, py, polys);
+      const inside = testInside(px, py);
       signedDist = inside ? rawD : -rawD;
       const vx = px - closestX;
       const vy = py - closestY;
@@ -1686,27 +2099,93 @@ export function buildGlassLensNormalField(obj, doc, localBox, options = {}) {
     if (signedDist >= 0) {
       const u = clamp(signedDist / bevelW, 0, 1);
       const t = 1 - u;
-      // Smooth circular-arc meniscus elevation (0 at edge -> 1 inside plateau)
-      meniscusH = Math.sqrt(Math.max(0, 1 - t * t));
-      thicknessNorm = 0.80 + 0.20 * meniscusH;
-      if (t > 1e-4) {
-        // Soft-clamped spherical meniscus derivative with C2 Hermite taper to zero at u = 1
-        const uEase = Math.pow(u, 1.18);
-        const c2Taper = u >= 1 ? 0 : (1 - uEase * uEase * (3 - 2 * uEase));
-        const arcSlope = t / Math.sqrt(Math.max(0.01, 1 + kSoft - t * t));
-        const bevelSlope = arcSlope * c2Taper * slopeGain;
-        sx += gx * bevelSlope;
-        sy += gy * bevelSlope;
-      }
-      // Subtle continuous magnifying dome curvature across the lens interior
       const dxC = (px - cx) / halfW;
       const dyC = (py - cy) / halfH;
-      sx -= dxC * domeCurvature;
-      sy -= dyC * domeCurvature;
+      const asymBias = mapProfile === 'auto' ? 0 : asymmetry * 0.45 * dxC;
+      const uBiased = clamp(u + asymBias * (1 - u), 0, 1);
+
+      if (mapProfile === 'convex') {
+        const uDeep = clamp(signedDist / Math.max(bevelW, minDim * 0.52), 0, 1);
+        const td = 1 - uDeep;
+        meniscusH = Math.sqrt(Math.max(0, 1 - td * td));
+        thicknessNorm = 0.72 + 0.28 * meniscusH;
+        const slope = (td / Math.sqrt(Math.max(0.05, 1 - td * td + 0.14))) * (1 - uDeep * uDeep * 0.35);
+        sx += gx * slope * slopeGain * 0.92;
+        sy += gy * slope * slopeGain * 0.92;
+        sx -= dxC * domeCurvature * 1.45;
+        sy -= dyC * domeCurvature * 1.45;
+      } else if (mapProfile === 'concave') {
+        const uDeep = clamp(signedDist / Math.max(bevelW, minDim * 0.52), 0, 1);
+        const td = 1 - uDeep;
+        meniscusH = clamp(1 - Math.sqrt(Math.max(0, 1 - td * td)) * 0.85, 0.08, 1);
+        thicknessNorm = 0.72 + 0.28 * (1 - meniscusH);
+        const slope = -(td / Math.sqrt(Math.max(0.05, 1 - td * td + 0.14)));
+        sx += gx * slope * slopeGain * 0.95;
+        sy += gy * slope * slopeGain * 0.95;
+        sx += dxC * domeCurvature * 1.5;
+        sy += dyC * domeCurvature * 1.5;
+      } else if (mapProfile === 'bevel') {
+        const bw = Math.max(8, bevelW * 0.78);
+        const ub = clamp(signedDist / bw, 0, 1);
+        meniscusH = ub;
+        thicknessNorm = 0.75 + 0.25 * ub;
+        if (ub < 1) {
+          const edgeRamp = ub < 0.86 ? 1.0 : (1 - (ub - 0.86) / 0.14);
+          const chamferSlope = edgeRamp * slopeGain * 1.22;
+          sx += gx * chamferSlope;
+          sy += gy * chamferSlope;
+        }
+      } else if (mapProfile === 'pillow') {
+        const uP = clamp(signedDist / Math.max(bevelW, minDim * 0.48), 0, 1);
+        const smooth = uP * uP * uP * (uP * (uP * 6 - 15) + 10);
+        const deriv = 30 * uP * uP * (1 - uP) * (1 - uP);
+        meniscusH = smooth;
+        thicknessNorm = 0.74 + 0.26 * smooth;
+        sx += gx * deriv * slopeGain * 0.62;
+        sy += gy * deriv * slopeGain * 0.62;
+        sx -= dxC * domeCurvature * (0.6 + 0.6 * Math.max(0, netConvex));
+        sy -= dyC * domeCurvature * (0.6 + 0.6 * Math.max(0, netConvex));
+      } else if (mapProfile === 'ripple') {
+        const waveFreq = (Math.PI * 2) / Math.max(10, minDim * (0.19 - Math.min(0.08, bevel * 0.06)));
+        const decay = Math.exp(-signedDist / Math.max(18, minDim * 0.42));
+        const waveH = 0.5 + 0.5 * Math.sin(signedDist * waveFreq - 0.6);
+        const waveSlope = Math.cos(signedDist * waveFreq - 0.6) * decay * 1.15;
+        meniscusH = clamp(0.18 + (1 - t) * 0.42 + (waveH - 0.5) * 0.55 * decay, 0, 1);
+        thicknessNorm = 0.78 + 0.22 * meniscusH;
+        const rimSlope = t * (1 - u) * 0.65;
+        sx += gx * (rimSlope + waveSlope) * slopeGain * 0.85;
+        sy += gy * (rimSlope + waveSlope) * slopeGain * 0.85;
+      } else if (mapProfile === 'flat') {
+        const rimW = Math.max(5, bevelW * 0.32);
+        const uf = clamp(signedDist / rimW, 0, 1);
+        const tf = 1 - uf;
+        meniscusH = uf >= 1 ? 1.0 : Math.sqrt(Math.max(0, 1 - tf * tf));
+        thicknessNorm = 0.90 + 0.10 * meniscusH;
+        if (tf > 1e-4) {
+          const rimSlope = tf * tf * slopeGain * 0.55;
+          sx += gx * rimSlope;
+          sy += gy * rimSlope;
+        }
+      } else {
+        // 'auto' — exact smooth C2 spherical meniscus (preserves full backward compatibility)
+        const tb = 1 - uBiased;
+        meniscusH = Math.sqrt(Math.max(0, 1 - tb * tb));
+        thicknessNorm = 0.80 + 0.20 * meniscusH;
+        if (tb > 1e-4) {
+          const uEase = Math.pow(uBiased, 1.18);
+          const c2Taper = uBiased >= 1 ? 0 : (1 - uEase * uEase * (3 - 2 * uEase));
+          const arcSlope = tb / Math.sqrt(Math.max(0.01, 1 + kSoft - tb * tb));
+          const bevelSlope = arcSlope * c2Taper * slopeGain;
+          sx += gx * bevelSlope;
+          sy += gy * bevelSlope;
+        }
+        sx -= dxC * domeCurvature * strengthGain;
+        sy -= dyC * domeCurvature * strengthGain;
+      }
     } else {
       meniscusH = 0;
       outsideFade = clamp(1 + signedDist / Math.max(2, bevelW * 0.16), 0, 1);
-      const rimFalloff = Math.exp(signedDist / (bevelW * 0.14)) * 0.52 * outsideFade;
+      const rimFalloff = Math.exp(signedDist / (bevelW * 0.14)) * 0.52 * outsideFade * strengthGain;
       const vx = gx * edgeMaxRefract * rimFalloff;
       const vy = gy * edgeMaxRefract * rimFalloff;
       const vLen = Math.hypot(vx, vy);
@@ -1774,6 +2253,7 @@ export function buildGlassLensNormalField(obj, doc, localBox, options = {}) {
     edgeMask,
     cacheKey,
     bevelW,
+    profile: mapProfile,
   };
   lruSet(lensNormalFieldCache, cacheKey, field);
   return field;
@@ -1783,17 +2263,16 @@ export function buildGlassLensNormalField(obj, doc, localBox, options = {}) {
  * Generates a curved 3D glass-lens normal-map PNG (`data:image/png;base64,...`) in `localBox`
  * encoding bevel & dome optical refraction gradients for `<feDisplacementMap>`.
  */
-export function buildGlassLensNormalMapDataUrl(obj, doc, localBox) {
+export function buildGlassLensNormalMapDataUrl(obj, doc, localBox, options = {}) {
   if (!obj || !localBox) return null;
-  void doc;
-  const { cacheKey } = buildLensNormalMapCacheMeta(obj, localBox);
+  const { cacheKey } = buildLensNormalMapCacheMeta(obj, localBox, options, doc);
   const cachedUrl = lruGet(lensNormalMapCache, cacheKey);
   if (cachedUrl) {
     if (obj.id) lruSet(lastLensMapByObjId, obj.id, cachedUrl);
     return cachedUrl;
   }
 
-  const field = buildGlassLensNormalField(obj, doc, localBox);
+  const field = buildGlassLensNormalField(obj, doc, localBox, options);
   if (!field) return null;
 
   const url = encodeRgbaToPngDataUrl(field.width, field.height, field.rgba);
@@ -1952,91 +2431,58 @@ export function buildLiquidGlassFilterSpec(cfg, localBox, lowComplexity = false,
     const primaryScale = lensMapUrl ? lensScale : rippleScale;
 
     if (dispMapId && doChromatic) {
-      // Snell + Cauchy wavelength dispersion (n(lambda) = ior + B/lambda^2: blue bends strictly further than red)
+      // Snell + Cauchy wavelength dispersion (n(lambda) = ior + B/lambda^2: blue/violet bend strictly further than red)
       const dispEase = computeHarmonicDispersion(c.dispersion);
       const cauchyB = clamp(c.cauchyB ?? 0, 0, 0.25);
       const absPrimary = Math.abs(primaryScale);
       const signPrimary = primaryScale < 0 ? -1 : 1;
-      const baseDeltaN = clamp(dispEase * Math.max(0.08, Math.abs(ior - iorIncident)) * 0.22, 0.012, 0.72);
+      const baseDeltaN = clamp(dispEase * Math.max(0.08, Math.abs(ior - iorIncident)) * 0.24, 0.015, 0.78);
       const cDeltaR = cauchyB > 0 ? cauchyB * (1 / (0.65 * 0.65) - 1 / (0.55 * 0.55)) : 0; // negative
       const cDeltaB = cauchyB > 0 ? cauchyB * (1 / (0.45 * 0.45) - 1 / (0.55 * 0.55)) : 0; // positive
-      const nR = Math.max(0.05, ior - baseDeltaN * 0.45 + cDeltaR * 1.4);
-      const nB = Math.min(8.0, ior + baseDeltaN * 0.80 + cDeltaB * 1.4);
+      const nR = Math.max(0.05, ior - baseDeltaN * 0.50 + cDeltaR * 1.45);
+      const nB = Math.min(8.0, ior + baseDeltaN * 0.86 + cDeltaB * 1.45);
       const sfG = Math.max(1e-4, Math.abs(computeSnellDeviation(ior, iorIncident, (eqOpts.snellThetaDeg * Math.PI) / 180, eqOpts)));
       const cauchyRatioR = Math.abs(computeSnellDeviation(nR, iorIncident, (eqOpts.snellThetaDeg * Math.PI) / 180, eqOpts)) / sfG;
       const cauchyRatioB = Math.abs(computeSnellDeviation(nB, iorIncident, (eqOpts.snellThetaDeg * Math.PI) / 180, eqOpts)) / sfG;
-      const effDisp = dispEase + cauchyB * 4.0;
-      const spread = clamp(absPrimary * effDisp * (0.28 + 0.08 * edgeRefract), 1.2, 68);
-      const rawRedShift = Math.max(spread * 0.62, absPrimary * Math.max(0, 1 - cauchyRatioR) + spread * 0.28);
-      const rawBlueShift = Math.max(rawRedShift * 1.42, absPrimary * Math.max(0, cauchyRatioB - 1) + spread * 0.56);
+      const effDisp = dispEase + cauchyB * 4.2;
+      const spread = clamp(absPrimary * effDisp * (0.34 + 0.10 * edgeRefract), 1.6, 76);
+      const rawRedShift = Math.max(spread * 0.68, absPrimary * Math.max(0, 1 - cauchyRatioR) + spread * 0.30);
+      const rawBlueShift = Math.max(rawRedShift * 1.42, absPrimary * Math.max(0, cauchyRatioB - 1) + spread * 0.60);
       const scaleG = Number((absPrimary * signPrimary).toFixed(2));
       const scaleR = Number((Math.max(0.05, absPrimary - rawRedShift) * signPrimary).toFixed(2));
       const scaleB = Number(((absPrimary + Math.max(rawBlueShift, (absPrimary - Math.abs(scaleR)) * 1.35)) * signPrimary).toFixed(2));
+      const useMultiLineSvg = !lowComplexity && (c.dispersionLines ?? 15) >= 5;
 
-      // Green channel (optical center reference)
+      // Primary R/G/B anchor passes (preserved for exact Cauchy ordering parity)
+      const rW = useMultiLineSvg ? 0.54 : 1.0;
+      const gW = useMultiLineSvg ? 0.48 : 1.0;
+      const bW = useMultiLineSvg ? 0.52 : 1.0;
+
       primitives.push({
         tag: 'feDisplacementMap',
-        attrs: {
-          in: lastResult,
-          in2: dispMapId,
-          scale: scaleG,
-          xChannelSelector: 'R',
-          yChannelSelector: 'G',
-          result: 'lg_disp_g_full',
-        },
+        attrs: { in: lastResult, in2: dispMapId, scale: scaleG, xChannelSelector: 'R', yChannelSelector: 'G', result: 'lg_disp_g_full' },
       });
       primitives.push({
         tag: 'feColorMatrix',
-        attrs: {
-          in: 'lg_disp_g_full',
-          type: 'matrix',
-          values: '0 0 0 0 0  0 1 0 0 0  0 0 0 0 0  0 0 0 1 0',
-          result: 'lg_ch_g',
-        },
+        attrs: { in: 'lg_disp_g_full', type: 'matrix', values: `0 0 0 0 0  0 ${gW} 0 0 0  0 0 0 0 0  0 0 0 1 0`, result: 'lg_ch_g' },
       });
 
-      // Red channel (bent less)
       primitives.push({
         tag: 'feDisplacementMap',
-        attrs: {
-          in: lastResult,
-          in2: dispMapId,
-          scale: scaleR,
-          xChannelSelector: 'R',
-          yChannelSelector: 'G',
-          result: 'lg_disp_r_full',
-        },
+        attrs: { in: lastResult, in2: dispMapId, scale: scaleR, xChannelSelector: 'R', yChannelSelector: 'G', result: 'lg_disp_r_full' },
       });
       primitives.push({
         tag: 'feColorMatrix',
-        attrs: {
-          in: 'lg_disp_r_full',
-          type: 'matrix',
-          values: '1 0 0 0 0  0 0 0 0 0  0 0 0 0 0  0 0 0 1 0',
-          result: 'lg_ch_r',
-        },
+        attrs: { in: 'lg_disp_r_full', type: 'matrix', values: `${rW} 0 0 0 0  0 0 0 0 0  0 0 0 0 0  0 0 0 1 0`, result: 'lg_ch_r' },
       });
 
-      // Blue channel (bent more)
       primitives.push({
         tag: 'feDisplacementMap',
-        attrs: {
-          in: lastResult,
-          in2: dispMapId,
-          scale: scaleB,
-          xChannelSelector: 'R',
-          yChannelSelector: 'G',
-          result: 'lg_disp_b_full',
-        },
+        attrs: { in: lastResult, in2: dispMapId, scale: scaleB, xChannelSelector: 'R', yChannelSelector: 'G', result: 'lg_disp_b_full' },
       });
       primitives.push({
         tag: 'feColorMatrix',
-        attrs: {
-          in: 'lg_disp_b_full',
-          type: 'matrix',
-          values: '0 0 0 0 0  0 0 0 0 0  0 0 1 0 0  0 0 0 1 0',
-          result: 'lg_ch_b',
-        },
+        attrs: { in: 'lg_disp_b_full', type: 'matrix', values: `0 0 0 0 0  0 0 0 0 0  0 0 ${bW} 0 0  0 0 0 1 0`, result: 'lg_ch_b' },
       });
 
       primitives.push({
@@ -2047,9 +2493,39 @@ export function buildLiquidGlassFilterSpec(cfg, localBox, lowComplexity = false,
         tag: 'feBlend',
         attrs: { in: 'lg_ch_rg', in2: 'lg_ch_b', mode: 'screen', result: 'lg_ch_rgb' },
       });
+
+      let blendResult = 'lg_ch_rgb';
+      if (useMultiLineSvg) {
+        // 4 additional refracted spectral lines: Orange, Yellow, Cyan, Violet (7 total crisp bands in SVG)
+        const extraBands = [
+          { id: 'o', scale: Number((scaleR + (scaleG - scaleR) * 0.36).toFixed(2)), m: '0.32 0 0 0 0  0.14 0.14 0 0 0  0 0 0 0 0  0 0 0 1 0' },
+          { id: 'y', scale: Number((scaleR + (scaleG - scaleR) * 0.68).toFixed(2)), m: '0.26 0 0 0 0  0.26 0.24 0 0 0  0 0 0 0 0  0 0 0 1 0' },
+          { id: 'c', scale: Number((scaleG + (scaleB - scaleG) * 0.45).toFixed(2)), m: '0 0 0 0 0  0 0.24 0.24 0 0  0 0.26 0.26 0 0  0 0 0 1 0' },
+          { id: 'v', scale: Number((scaleB + (scaleB - scaleG) * 0.34).toFixed(2)), m: '0.20 0 0 0 0  0 0 0 0 0  0 0 0.34 0 0  0 0 0 1 0' },
+        ];
+        for (const band of extraBands) {
+          const dispId = `lg_disp_${band.id}_full`;
+          const chId = `lg_ch_${band.id}`;
+          const nextBlend = `lg_ch_mix_${band.id}`;
+          primitives.push({
+            tag: 'feDisplacementMap',
+            attrs: { in: lastResult, in2: dispMapId, scale: band.scale, xChannelSelector: 'R', yChannelSelector: 'G', result: dispId },
+          });
+          primitives.push({
+            tag: 'feColorMatrix',
+            attrs: { in: dispId, type: 'matrix', values: band.m, result: chId },
+          });
+          primitives.push({
+            tag: 'feBlend',
+            attrs: { in: blendResult, in2: chId, mode: 'screen', result: nextBlend },
+          });
+          blendResult = nextBlend;
+        }
+      }
+
       primitives.push({
         tag: 'feComposite',
-        attrs: { in: 'lg_ch_rgb', in2: 'lg_disp_g_full', operator: 'in', result: 'lg_disp_primary' },
+        attrs: { in: blendResult, in2: 'lg_disp_g_full', operator: 'in', result: 'lg_disp_primary' },
       });
       lastResult = 'lg_disp_primary';
     } else if (dispMapId) {

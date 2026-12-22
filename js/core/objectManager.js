@@ -645,6 +645,9 @@ export function collectUsedColors(doc) {
     if (obj.fill?.type === 'linear' || obj.fill?.type === 'radial') {
       obj.fill.gradientStops.forEach((s) => colors.add(s.color.toUpperCase()));
     }
+    if (obj.fill?.type === 'deformable' && Array.isArray(obj.fill.adgs?.stops)) {
+      obj.fill.adgs.stops.forEach((s) => s?.color && colors.add(s.color.toUpperCase()));
+    }
     if (obj.fill?.type === 'pattern' && obj.fill.patternId) {
       const pat = doc.patterns?.[obj.fill.patternId];
       if (pat) {

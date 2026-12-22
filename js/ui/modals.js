@@ -16,6 +16,8 @@ import { loadColorStore, saveColorStore } from '../color/colorEngine.js';
 import { studioDB } from '../storage/indexedDB.js';
 import { DEFAULT_PREFERENCES } from '../storage/localStorage.js';
 import { LIQUID_GLASS_RENDERER_OPTIONS } from '../renderer/liquidGlassRendererManager.js';
+import { RENDER_QUALITY_LEVELS, normalizeRenderQualityLevel } from '../renderer/renderCore.js';
+import { probeGpuCapabilities } from '../renderer/rendererBackend.js';
 import { PERFORMANCE_LEVELS, normalizePerformanceLevel } from '../core/performanceManager.js';
 import { THEME_OPTIONS, normalizeThemeId } from './themeManager.js';
 import { icon } from './icons.js';
@@ -1988,7 +1990,7 @@ export function openGuidesSnapModal({ getDoc, onCommitDoc }) {
   render();
 }
 
-export function openPreferencesModal({ getPrefs, onUpdatePrefs, onClearColorHistory }) {
+export function openPreferencesModal({ getPrefs, onUpdatePrefs, onClearColorHistory, getRenderDiagnostics }) {
   const backdrop = el('div', { className: 'modal-backdrop' });
   const dialog = el('div', { className: 'modal-dialog sm studio-card' });
   const body = el('div', { className: 'modal-body' });
@@ -2074,17 +2076,103 @@ export function openPreferencesModal({ getPrefs, onUpdatePrefs, onClearColorHist
     );
     dockPosSel.value = prefs.layersDockPosition || 'bottom';
 
+    const diag = typeof getRenderDiagnostics === 'function' ? getRenderDiagnostics() : null;
+    const gpuCaps = diag?.gpu || probeGpuCapabilities();
+
     const lgRendererSel = el(
       'select',
       {
         className: 'studio-input',
         onChange: (e) => { onUpdatePrefs({ ...prefs, liquidGlassRenderer: e.target.value }); render(); },
       },
-      LIQUID_GLASS_RENDERER_OPTIONS.map((opt) => el('option', { value: opt.id }, opt.label))
+      LIQUID_GLASS_RENDERER_OPTIONS.map((opt) => {
+        const isDisabled =
+          (opt.id === 'webgl2' && !gpuCaps.webgl2.available) ||
+          (opt.id === 'canvas2d' && !gpuCaps.canvas2d.available);
+        const reason =
+          opt.id === 'webgl2' ? gpuCaps.webgl2.reason :
+          opt.id === 'canvas2d' ? gpuCaps.canvas2d.reason : '';
+        return el(
+          'option',
+          {
+            value: opt.id,
+            disabled: isDisabled || undefined,
+            title: isDisabled ? reason : opt.label,
+          },
+          isDisabled ? `${opt.label} (Indisponível)` : opt.label
+        );
+      })
     );
     lgRendererSel.value = ['auto', 'webgl2', 'canvas2d', 'svg'].includes(prefs.liquidGlassRenderer)
       ? prefs.liquidGlassRenderer
       : 'auto';
+
+    const editorQualityLevels = RENDER_QUALITY_LEVELS.filter((q) => q.id !== 'export');
+    const qualitySel = el(
+      'select',
+      {
+        className: 'studio-input',
+        onChange: (e) => {
+          const nextQ = normalizeRenderQualityLevel(e.target.value);
+          onUpdatePrefs({ ...prefs, renderQualityLevel: nextQ });
+          render();
+        },
+      },
+      editorQualityLevels.map((q) => el('option', { value: q.id, title: q.description }, q.label))
+    );
+    qualitySel.value = normalizeRenderQualityLevel(prefs.renderQualityLevel);
+    if (qualitySel.value === 'export') qualitySel.value = 'high';
+
+    const previewResSel = el(
+      'select',
+      {
+        className: 'studio-input',
+        onChange: (e) => {
+          const val = Number(e.target.value);
+          onUpdatePrefs({ ...prefs, previewResolutionScale: Number.isFinite(val) ? val : 1.0 });
+          render();
+        },
+      },
+      [
+        el('option', { value: '1' }, '100% (Nativa)'),
+        el('option', { value: '0.85' }, '85% (Equilibrada)'),
+        el('option', { value: '0.75' }, '75% (Fluida)'),
+        el('option', { value: '0.6' }, '60% (Econômica)'),
+      ]
+    );
+    previewResSel.value = String(prefs.previewResolutionScale ?? 1.0);
+
+    const diagItems = [
+      ['Backend ativo', diag ? diag.activeBackend.toUpperCase() : (gpuCaps.webgl2.available ? 'WEBGL2' : (gpuCaps.canvas2d.available ? 'CANVAS2D' : 'SVG'))],
+      ['WebGL2', gpuCaps.webgl2.available ? `Disponível (máx. ${gpuCaps.webgl2.maxTextureSize}px)` : `Indisponível`],
+      ['WebGPU (futuro)', gpuCaps.webgpu.apiDetected ? 'API detectada (experimental)' : 'Não suportado'],
+      ['Memória est.', diag?.estimatedMemoryMB != null ? `${diag.estimatedMemoryMB} MB` : '—'],
+      ['FPS / Frame', diag ? `${diag.fps || '—'} fps · ${diag.avgFrameMs || 0} ms` : '—'],
+      ['Cache vidro/fundo', diag ? `${diag.maskCacheEntries} másc. · ${diag.backdropCacheEntries} fundos` : '—'],
+    ];
+
+    const gpuLabel = gpuCaps.webgl2.rendererName || (gpuCaps.platform.isMobile ? 'GPU Mobile' : 'Padrão do navegador');
+
+    const diagCard = el('div', {
+      className: 'studio-card',
+      style: { padding: '10px 12px', display: 'flex', flexDirection: 'column', gap: '6px', marginTop: '4px' },
+    }, [
+      el('div', { style: { display: 'flex', justifyContent: 'space-between', alignItems: 'center', fontSize: '12px', fontWeight: '600' } }, [
+        el('span', {}, 'Diagnóstico Gráfico'),
+        el('span', { style: { fontSize: '11px', opacity: '0.7', maxWidth: '180px', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }, title: gpuLabel }, gpuLabel),
+      ]),
+      el('div', { style: { display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '4px 12px', fontSize: '11px', opacity: '0.88' } },
+        diagItems.map(([k, v]) =>
+          el('div', { style: { display: 'flex', justifyContent: 'space-between', gap: '6px' } }, [
+            el('span', { style: { opacity: '0.7' } }, k),
+            el('span', { style: { fontVariantNumeric: 'tabular-nums', textAlign: 'right' } }, v),
+          ])
+        )
+      ),
+      diag?.contextLost
+        ? el('div', { style: { fontSize: '11px', color: 'var(--danger, #f87171)' } }, 'Contexto WebGL2 perdido — fallback automático ativo.')
+        : null,
+    ].filter(Boolean));
 
     body.append(
       el('div', { className: 'grid-2' }, [
@@ -2105,6 +2193,17 @@ export function openPreferencesModal({ getPrefs, onUpdatePrefs, onClearColorHist
           lgRendererSel,
         ]),
       ]),
+      el('div', { className: 'grid-2' }, [
+        el('label', { className: 'field-label' }, [
+          'Qualidade de Renderização',
+          qualitySel,
+        ]),
+        el('label', { className: 'field-label' }, [
+          'Resolução da Prévia',
+          previewResSel,
+        ]),
+      ]),
+      diagCard,
       el('label', { className: 'checkbox-row', style: { justifyContent: 'space-between' } }, [
         'Qualidade adaptativa automática (FPS / interação)',
         el('input', {

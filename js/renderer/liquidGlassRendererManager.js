@@ -6,6 +6,14 @@ import {
 } from './liquidGlassSharedBackdrop.js';
 import { LiquidGlassWebGLRenderer } from './liquidGlassWebGLRenderer.js';
 import { LiquidGlassCanvas2DRenderer } from './liquidGlassCanvas2DRenderer.js';
+import {
+  buildSceneDependencyGraph,
+  computeAffectedObjectIds,
+  estimateDocumentGpuMemoryBytes,
+  normalizeRenderQualityLevel,
+  resolveRenderQualityConfig,
+} from './renderCore.js';
+import { probeGpuCapabilities } from './rendererBackend.js';
 
 export const LIQUID_GLASS_RENDERER_OPTIONS = [
   { id: 'auto', label: 'Automático (WebGL2 GPU)', shortLabel: 'Auto GPU' },
@@ -37,6 +45,35 @@ export function resolveLiquidGlassBackend(requestedMode = 'auto', webgl2Availabl
 }
 
 /**
+ * Computes effective backing resolution (DPR) for GPU/Canvas2D Liquid Glass compositing.
+ * Downscales smoothly on mobile or high-glass-count scenes during active pan/zoom/drag
+ * to dramatically reduce fill-rate pressure, then snaps back to crisp resolution when settled.
+ */
+export function computeEffectiveGlassDpr({
+  rawDpr = 1,
+  viewportW = 1280,
+  viewportH = 720,
+  lowComplexity = false,
+  glassCount = 0,
+} = {}) {
+  const safeDpr = Math.max(0.5, Number.isFinite(Number(rawDpr)) ? Number(rawDpr) : 1);
+  const isMobileViewport = Math.min(viewportW, viewportH) <= 768;
+  const count = Math.max(0, Number(glassCount) || 0);
+
+  if (isMobileViewport) {
+    if (lowComplexity) {
+      return count >= 35 ? Math.min(safeDpr, 0.625) : Math.min(safeDpr, 0.75);
+    }
+    return count >= 40 ? Math.min(safeDpr, 1.25) : Math.min(safeDpr, 1.5);
+  }
+
+  if (lowComplexity && count >= 20) {
+    return count >= 60 ? Math.min(safeDpr, 1.0) : Math.min(safeDpr, 1.5);
+  }
+  return Math.min(2, safeDpr);
+}
+
+/**
  * Unified Multi-Backend Orchestrator for Liquid Glass rendering.
  * Seamlessly manages WebGL2 GPU, Canvas 2D fallback, and SVG Linear modes,
  * sharing one backdrop raster cache and one object mask cache across backends.
@@ -55,6 +92,19 @@ export class LiquidGlassRendererManager {
     this.lastLightSig = '';
     this._rafScheduled = false;
     this._activeCanvasKind = null; // 'webgl2' | 'canvas2d' | null
+    this.qualityLevel = 'balanced';
+    this.previewResolutionScale = 1.0;
+    this.suspended = false;
+    this.lastGraph = null;
+    this._gpuCaps = null;
+    this._frameStats = {
+      lastFrameMs: 0,
+      avgFrameMs: 0,
+      frameCount: 0,
+      lastTimestamp: 0,
+      fps: 0,
+      contextLossCount: 0,
+    };
 
     this._initPreferredCanvasBackend('auto');
   }
@@ -121,6 +171,78 @@ export class LiquidGlassRendererManager {
     return prevBackend !== this.activeBackend || normalized !== this.requestedMode;
   }
 
+  setQualityLevel(level) {
+    const norm = normalizeRenderQualityLevel(level);
+    if (norm === this.qualityLevel) return false;
+    this.qualityLevel = norm;
+    return true;
+  }
+
+  getQualityLevel() {
+    return this.qualityLevel;
+  }
+
+  setPreviewResolutionScale(scale) {
+    const num = Number(scale);
+    const clamped = Number.isFinite(num) ? Math.max(0.5, Math.min(1.0, num)) : 1.0;
+    if (Math.abs(clamped - this.previewResolutionScale) < 0.001) return false;
+    this.previewResolutionScale = clamped;
+    return true;
+  }
+
+  setSuspended(flag) {
+    this.suspended = Boolean(flag);
+  }
+
+  getGpuCapabilities() {
+    if (!this._gpuCaps) {
+      this._gpuCaps = probeGpuCapabilities();
+    }
+    return this._gpuCaps;
+  }
+
+  getAffectedIds(changedIds) {
+    if (!this.lastGraph || !changedIds) return new Set(changedIds || []);
+    return computeAffectedObjectIds(this.lastGraph, changedIds);
+  }
+
+  getDiagnostics(doc = null, viewportW = 1280, viewportH = 720) {
+    const caps = this.getGpuCapabilities();
+    const rawDpr = typeof window !== 'undefined' ? (window.devicePixelRatio || 1) : 1;
+    const mem = doc
+      ? estimateDocumentGpuMemoryBytes(doc, this.qualityLevel, viewportW, viewportH, rawDpr)
+      : null;
+    const glassCount = this.lastPlan?.glassEntries?.length || 0;
+    const qualityCfg = resolveRenderQualityConfig(this.qualityLevel, {
+      viewportW,
+      viewportH,
+      rawDpr,
+      glassCount,
+      previewResolutionScale: this.previewResolutionScale,
+      maxTextureSize: caps.webgl2.maxTextureSize || 4096,
+    });
+    return {
+      requestedMode: this.requestedMode,
+      activeBackend: this.activeBackend,
+      qualityLevel: this.qualityLevel,
+      effectiveDpr: qualityCfg.effectiveDpr,
+      previewResolutionScale: this.previewResolutionScale,
+      suspended: this.suspended,
+      contextLost: Boolean(this.webglRenderer?.contextLost),
+      contextLossCount: this._frameStats.contextLossCount,
+      lastFrameMs: Number(this._frameStats.lastFrameMs.toFixed(2)),
+      avgFrameMs: Number(this._frameStats.avgFrameMs.toFixed(2)),
+      fps: this._frameStats.fps,
+      frameCount: this._frameStats.frameCount,
+      glassCount,
+      maskCacheEntries: this.maskCache?.cache?.size || 0,
+      backdropCacheEntries: this.backdropCache?.entries?.size || 0,
+      dependencyEdges: this.lastGraph?.stats?.dependencyEdges || 0,
+      estimatedMemoryMB: mem ? mem.totalMB : null,
+      gpu: caps,
+    };
+  }
+
   getActiveBackend() {
     return this.activeBackend;
   }
@@ -138,7 +260,9 @@ export class LiquidGlassRendererManager {
    * ONLY when non-glass backdrop content or artboards change (never on pan, zoom, or glass drag).
    */
   syncScene({ doc, artboards, layersG, lightingG, lightSig = '' }) {
-    const plan = buildSceneGlassPlan(doc, artboards);
+    const graph = buildSceneDependencyGraph(doc, artboards);
+    const plan = graph.plan;
+    this.lastGraph = graph;
     this.lastPlan = plan;
     this.lastLightSig = lightSig;
 
@@ -208,10 +332,22 @@ export class LiquidGlassRendererManager {
    * Called freely at 60 FPS on pan, zoom, live dragging, and async backdrop readiness!
    */
   drawFrame({ doc, viewportW, viewportH, pan, zoom, lowComplexity = false, canvasBgColor = '#0C0E14' }) {
-    if (!this.isGpuOrCanvasActive() || !this.lastPlan?.hasGlass) {
+    if (this.suspended || !this.isGpuOrCanvasActive() || !this.lastPlan?.hasGlass) {
       return false;
     }
-    const dpr = Math.min(2, typeof window !== 'undefined' ? (window.devicePixelRatio || 1) : 1);
+    const t0 = typeof performance !== 'undefined' ? performance.now() : Date.now();
+    const rawDpr = typeof window !== 'undefined' ? (window.devicePixelRatio || 1) : 1;
+    const caps = this.getGpuCapabilities();
+    const qCfg = resolveRenderQualityConfig(this.qualityLevel, {
+      rawDpr,
+      viewportW,
+      viewportH,
+      lowComplexity,
+      glassCount: this.lastPlan?.glassEntries?.length || 0,
+      previewResolutionScale: this.previewResolutionScale,
+      maxTextureSize: caps.webgl2.maxTextureSize || 4096,
+    });
+    const dpr = Math.max(0.5, qCfg.effectiveDpr * (lowComplexity ? 1 : qCfg.effectivePreviewScale));
     const args = {
       doc,
       plan: this.lastPlan,
@@ -224,23 +360,45 @@ export class LiquidGlassRendererManager {
       bandEntries: this._bandEntries,
       maskCache: this.maskCache,
       canvasBgColor,
-      lowComplexity,
+      lowComplexity: lowComplexity || this.qualityLevel === 'performance',
       lightSig: this.lastLightSig,
+      qualityLevel: this.qualityLevel,
     };
 
+    let drawn = false;
     if (this.activeBackend === 'webgl2' && this.webglRenderer?.isAvailable()) {
       const ok = this.webglRenderer.render(args);
-      if (ok) return true;
-      // Runtime context loss fallback -> Canvas 2D
-      this._initPreferredCanvasBackend('canvas2d');
-      return this.canvas2dRenderer?.render(args) || false;
+      if (ok) {
+        drawn = true;
+      } else {
+        // Runtime context loss fallback -> Canvas 2D
+        this._frameStats.contextLossCount++;
+        this._initPreferredCanvasBackend('canvas2d');
+        drawn = this.canvas2dRenderer?.render(args) || false;
+      }
+    } else if (this.activeBackend === 'canvas2d' && this.canvas2dRenderer?.isAvailable()) {
+      drawn = this.canvas2dRenderer.render(args);
     }
 
-    if (this.activeBackend === 'canvas2d' && this.canvas2dRenderer?.isAvailable()) {
-      return this.canvas2dRenderer.render(args);
+    if (drawn) {
+      const now = typeof performance !== 'undefined' ? performance.now() : Date.now();
+      const dt = Math.max(0, now - t0);
+      this._frameStats.lastFrameMs = dt;
+      this._frameStats.frameCount++;
+      this._frameStats.avgFrameMs = this._frameStats.frameCount === 1
+        ? dt
+        : this._frameStats.avgFrameMs * 0.85 + dt * 0.15;
+      if (this._frameStats.lastTimestamp > 0) {
+        const frameGap = now - this._frameStats.lastTimestamp;
+        if (frameGap > 0 && frameGap < 2000) {
+          const instFps = Math.min(120, 1000 / frameGap);
+          this._frameStats.fps = Math.round(this._frameStats.fps ? this._frameStats.fps * 0.8 + instFps * 0.2 : instFps);
+        }
+      }
+      this._frameStats.lastTimestamp = now;
     }
 
-    return false;
+    return drawn;
   }
 
   /**
