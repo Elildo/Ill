@@ -11,10 +11,14 @@ import {
   computeExactFresnel,
   computeGlassWorldMargin,
   createLiquidGlassFromPreset,
+  exportCustomLiquidGlassPresetsJson,
   generateRainbowSpectrumStops,
   getLiquidGlassCacheStats,
+  importCustomLiquidGlassPresets,
+  loadCustomLiquidGlassPresets,
   normalizeLiquidGlassConfig,
   samplePhysicalSpectralLineRgb,
+  saveCustomLiquidGlassPreset,
   traceTwoInterfaceSlabRefraction,
 } from '../geometry/liquidGlassEngine.js';
 import { computeEffectiveGlassDpr, resolveLiquidGlassBackend } from './liquidGlassRendererManager.js';
@@ -455,10 +459,12 @@ test('Exact Fresnel, Beer-Lambert absorption, and two-interface slab refraction 
   assert.equal(tirSlab.isTir, true);
 });
 
-test('Multi-line chromatic dispersion clamps 3..32 lines, samples full visible spectrum, and emits 7 SVG passes', () => {
+test('Multi-line chromatic dispersion clamps 3..256 lines, samples full visible spectrum, and emits 7 SVG passes', () => {
   assert.equal(normalizeLiquidGlassConfig({}).dispersionLines, 15);
   assert.equal(normalizeLiquidGlassConfig({ dispersionLines: 1 }).dispersionLines, 3);
-  assert.equal(normalizeLiquidGlassConfig({ dispersionLines: 99 }).dispersionLines, 32);
+  assert.equal(normalizeLiquidGlassConfig({ dispersionLines: 99 }).dispersionLines, 99);
+  assert.equal(normalizeLiquidGlassConfig({ dispersionLines: 256 }).dispersionLines, 256);
+  assert.equal(normalizeLiquidGlassConfig({ dispersionLines: 999 }).dispersionLines, 256);
 
   // Verify spectrum progression: red dominates at t=0.05, green at t=0.45, blue/violet at t=0.80..0.95
   const cRed = samplePhysicalSpectralLineRgb(0.05);
@@ -497,6 +503,55 @@ test('Multi-line chromatic dispersion clamps 3..32 lines, samples full visible s
   const vS = dispMaps.find((d) => d.attrs.result === 'lg_disp_v_full').attrs.scale;
   assert.ok(rS < oS && oS < yS && yS < gS && gS < cS && cS < bS && bS < vS,
     `Expected monotonic spectral dispersion R<O<Y<G<C<B<V, got ${[rS, oS, yS, gS, cS, bS, vS].join(', ')}`);
+});
+
+test('Export and import saved Liquid Glass presets round-trips cleanly with validation', () => {
+  const store = new Map();
+  const prevStorage = globalThis.localStorage;
+  globalThis.localStorage = {
+    getItem: (k) => (store.has(k) ? store.get(k) : null),
+    setItem: (k, v) => { store.set(k, String(v)); },
+    removeItem: (k) => { store.delete(k); },
+  };
+  try {
+    const saved = saveCustomLiquidGlassPreset('Prisma 256', {
+      ior: 1.72,
+      dispersion: 1.4,
+      dispersionLines: 256,
+      tintColor: '#38BDF8',
+    });
+    assert.ok(saved && saved.id.startsWith('custom_'));
+
+    const json = exportCustomLiquidGlassPresetsJson();
+    const parsed = JSON.parse(json);
+    assert.equal(parsed.format, 'illustra-liquid-glass-presets');
+    assert.equal(parsed.presets.length, 1);
+    assert.equal(parsed.presets[0].name, 'Prisma 256');
+    assert.equal(parsed.presets[0].config.dispersionLines, 256);
+
+    // Clear storage and re-import
+    store.clear();
+    assert.equal(loadCustomLiquidGlassPresets().length, 0);
+    const imp = importCustomLiquidGlassPresets(json);
+    assert.equal(imp.ok, true);
+    assert.equal(imp.importedCount, 1);
+    assert.equal(imp.updatedCount, 0);
+    assert.equal(loadCustomLiquidGlassPresets()[0].config.dispersionLines, 256);
+
+    // Re-importing same export updates in place without duplicating
+    const reimp = importCustomLiquidGlassPresets(json);
+    assert.equal(reimp.ok, true);
+    assert.equal(reimp.importedCount, 0);
+    assert.equal(reimp.updatedCount, 1);
+    assert.equal(loadCustomLiquidGlassPresets().length, 1);
+
+    // Invalid JSON rejected cleanly
+    const bad = importCustomLiquidGlassPresets('{invalid');
+    assert.equal(bad.ok, false);
+    assert.ok(bad.error);
+  } finally {
+    globalThis.localStorage = prevStorage;
+  }
 });
 
 

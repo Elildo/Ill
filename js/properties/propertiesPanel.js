@@ -34,6 +34,8 @@ import {
 } from '../geometry/pathfinderEngine.js';
 import { canObjectBeConverted3d } from '../geometry/convert3dEngine.js';
 import {
+  DISPERSION_MAX_LINES,
+  DISPERSION_MIN_LINES,
   GLASS_MAX_TEMP_C,
   GLASS_MIN_TEMP_C,
   GLASS_THERMAL_PRESETS,
@@ -53,6 +55,8 @@ import {
   createLiquidGlassFromPreset,
   deleteCustomLiquidGlassPreset,
   evaluateOpticalEquation,
+  exportCustomLiquidGlassPresetsJson,
+  importCustomLiquidGlassPresets,
   loadCustomLiquidGlassPresets,
   normalizeLiquidGlassConfig,
   saveCustomLiquidGlassPreset,
@@ -4066,7 +4070,8 @@ export function createPropertiesPanel(callbacks) {
 
         // Conteúdo por aba (mantendo controles acessíveis e organizados)
         if (lgActiveTab === 'presets') {
-          const allPresets = [...LIQUID_GLASS_PRESETS, ...loadCustomLiquidGlassPresets()];
+          const customPresets = loadCustomLiquidGlassPresets();
+          const allPresets = [...LIQUID_GLASS_PRESETS, ...customPresets];
           const presetGrid = el('div', { className: 'lg-obj-preset-grid' });
           allPresets.forEach((p) => {
             const isCurrent = lgCfg.enabled && lgCfg.presetId === p.id;
@@ -4134,6 +4139,89 @@ export function createPropertiesPanel(callbacks) {
               ),
             ])
           );
+
+          // Exportar / Importar presets salvos em JSON
+          const lgPresetFileInput = el('input', {
+            type: 'file',
+            accept: '.json,.illg,application/json',
+            style: { display: 'none' },
+            onChange: (e) => {
+              const file = e.target.files?.[0];
+              if (!file) return;
+              const reader = new FileReader();
+              reader.onload = () => {
+                const res = importCustomLiquidGlassPresets(String(reader.result || ''));
+                if (!res.ok) {
+                  callbacks.onNotify?.(res.error || 'Falha ao importar presets Liquid Glass.', 'error');
+                  return;
+                }
+                const parts = [];
+                if (res.importedCount > 0) parts.push(`${res.importedCount} importado${res.importedCount > 1 ? 's' : ''}`);
+                if (res.updatedCount > 0) parts.push(`${res.updatedCount} atualizado${res.updatedCount > 1 ? 's' : ''}`);
+                callbacks.onNotify?.(`Presets Liquid Glass: ${parts.join(', ')}.`, 'success');
+                render();
+              };
+              reader.onerror = () => {
+                callbacks.onNotify?.('Erro ao ler o arquivo selecionado.', 'error');
+              };
+              reader.readAsText(file);
+              lgPresetFileInput.value = '';
+            },
+          });
+
+          lgCard.appendChild(
+            el('div', { className: 'lg-custom-preset-actions' }, [
+              lgPresetFileInput,
+              el(
+                'button',
+                {
+                  type: 'button',
+                  className: 'studio-btn outline',
+                  'data-lg-preset-action': 'import',
+                  title: 'Importar presets Liquid Glass salvos (.json)',
+                  onClick: () => lgPresetFileInput.click(),
+                },
+                [icon('upload', 12), 'Importar']
+              ),
+              el(
+                'button',
+                {
+                  type: 'button',
+                  className: 'studio-btn outline',
+                  'data-lg-preset-action': 'export',
+                  title: customPresets.length > 0
+                    ? `Exportar ${customPresets.length} preset(s) salvo(s) em JSON`
+                    : 'Nenhum preset salvo para exportar',
+                  onClick: () => {
+                    if (customPresets.length === 0) {
+                      callbacks.onNotify?.('Nenhum preset personalizado salvo para exportar.', 'warning');
+                      return;
+                    }
+                    const json = exportCustomLiquidGlassPresetsJson();
+                    const blob = new Blob([json], { type: 'application/json' });
+                    const url = URL.createObjectURL(blob);
+                    const a = document.createElement('a');
+                    a.href = url;
+                    a.download = 'liquid-glass-presets.json';
+                    a.click();
+                    URL.revokeObjectURL(url);
+                    callbacks.onNotify?.(`${customPresets.length} preset${customPresets.length > 1 ? 's' : ''} Liquid Glass exportado${customPresets.length > 1 ? 's' : ''}!`, 'success');
+                  },
+                },
+                [icon('download', 12), customPresets.length > 0 ? `Exportar (${customPresets.length})` : 'Exportar']
+              ),
+            ])
+          );
+
+          if (customPresets.length > 0) {
+            lgCard.appendChild(
+              el(
+                'div',
+                { style: { fontSize: '9.5px', color: 'var(--text-muted)', marginTop: '4px', textAlign: 'center' } },
+                `${customPresets.length} preset${customPresets.length > 1 ? 's' : ''} salvo${customPresets.length > 1 ? 's' : ''} • Alt+clique para remover`
+              )
+            );
+          }
         } else if (!lgCfg.enabled) {
           lgCard.appendChild(
             el('div', { style: { fontSize: '11px', color: 'var(--text-muted)', padding: '6px 2px', textAlign: 'center' } }, 'Ative o Liquid Glass ou escolha um preset na aba Presets.')
@@ -4177,7 +4265,7 @@ export function createPropertiesPanel(callbacks) {
               makeLgSlider({ propKey: 'refraction', label: 'Intensidade da Refração', min: 0, max: 50, step: 1, value: Math.round(lgCfg.refraction), displayFn: (v) => `${Math.round(v)}`, commitLabel: 'Liquid Glass: Refração' }),
               makeLgSlider({ propKey: 'distortion', label: 'Distorção Óptica', min: 0, max: 250, step: 5, value: Math.round((lgCfg.distortion ?? 0.35) * 100), displayFn: (v) => `${Math.round(v)}%`, parseFn: (v) => v / 100, commitLabel: 'Liquid Glass: Distorção' }),
               makeLgSlider({ propKey: 'dispersion', label: 'Dispersão Cromática', min: 0, max: 250, step: 5, value: Math.round(lgCfg.dispersion * 100), displayFn: (v) => `${Math.round(v)}%`, parseFn: (v) => v / 100, commitLabel: 'Liquid Glass: Dispersão' }),
-              makeLgSlider({ propKey: 'dispersionLines', label: 'Linhas Espectrais', min: 3, max: 32, step: 1, value: Math.round(lgCfg.dispersionLines ?? 15), displayFn: (v) => `${Math.round(v)} linhas`, commitLabel: 'Liquid Glass: Linhas Espectrais' }),
+              makeLgSlider({ propKey: 'dispersionLines', label: 'Linhas Espectrais', min: DISPERSION_MIN_LINES, max: DISPERSION_MAX_LINES, step: 1, value: Math.round(lgCfg.dispersionLines ?? 15), displayFn: (v) => `${Math.round(v)} linhas`, commitLabel: 'Liquid Glass: Linhas Espectrais' }),
               (() => {
                 const rbEnabled = Boolean(lgCfg.rainbowEnabled);
                 const rbCount = Math.round(lgCfg.rainbowColorCount ?? 7);

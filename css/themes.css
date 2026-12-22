@@ -327,6 +327,21 @@ html[data-interacting="true"] :is(.studio-inspector, .studio-dock, .studio-topba
   padding: 0 7px;
 }
 
+.lg-custom-preset-actions {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 4px;
+  margin-top: 5px;
+}
+
+.lg-custom-preset-actions .studio-btn {
+  height: 26px;
+  padding: 0 7px;
+  font-size: 10.5px;
+  justify-content: center;
+  gap: 4px;
+}
+
 /* Melhorias responsivas para telas ~6.7" mobile */
 @media (max-width: 767px) {
   .lg-tab-btn {

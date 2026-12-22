@@ -154,7 +154,7 @@ uniform float u_fresnelPower;  // 0.5..12.0
 uniform float u_tirStrength;   // 0.0..1.0
 uniform float u_edgeRefract;   // 0.2..4.0
 uniform float u_dispersion;    // 0..2.5
-uniform int u_dispersionLines; // 3..32 distinct refracted spectral color lines
+uniform int u_dispersionLines; // 3..256 distinct refracted spectral color lines
 uniform int u_rainbowEnabled;  // 0=physical Cauchy, 1=rainbow LUT (3..100 colors)
 uniform float u_rainbowSpread; // 0.2..4.0 gradient width across refraction & bevels
 uniform sampler2D u_rainbowTex;// 1D LUT RGBA texture encoding exact 3..100 color stops
@@ -248,7 +248,7 @@ vec3 sampleBlurredBackdropFast(vec2 worldPt, float blurPx) {
   );
 }
 
-// Ultra-light 3-tap kernel for high-line-count (up to 32 bands) chromatic dispersion on mobile GPUs
+// Ultra-light 3-tap kernel for high-line-count (up to 256 bands) chromatic dispersion on mobile GPUs
 vec3 sampleBlurredBackdropChroma(vec2 worldPt, float blurPx) {
   if (blurPx < 0.45) return sampleBackdrop(worldPt);
   float r = blurPx * 0.48;
@@ -473,10 +473,11 @@ void main() {
     float nR = max(0.05, u_ior - deltaN * 0.52 + cDeltaR * 1.45);
     float nB = min(8.0, u_ior + deltaN * 0.88 + cDeltaB * 1.45);
 
-    int lines = clamp(u_dispersionLines, 3, 32);
+    int lines = clamp(u_dispersionLines, 3, 256);
     float denom = float(max(1, lines - 1));
+    bool fastSingleTap = lines > 48;
     if (u_rainbowEnabled == 1) {
-      // Wide multi-line physical spectral fan across the 3..100-color rainbow LUT (up to 32 refracted lines)
+      // Wide multi-line physical spectral fan across the 3..100-color rainbow LUT (up to 256 refracted lines)
       float wideFactor = 1.35 + u_rainbowSpread * 1.45;
       float nLo = mix(u_ior, nR, wideFactor);
       float nHi = mix(u_ior, nB, wideFactor);
@@ -487,13 +488,24 @@ void main() {
 
       vec3 acc = vec3(0.0);
       vec3 wSum = vec3(0.0);
-      for (int bi = 0; bi < 32; bi++) {
+      for (int bi = 0; bi < 256; bi++) {
         if (bi >= lines) break;
         float bt = float(bi) / denom;
         float nLam = mix(nLo, nHi, bt);
         vec2 rLam = traceOpticalRay(N, safeN1, nLam, slabThickPx * max(0.0, u_snellGainScale), u_tirStrength);
         vec2 offLam = mix(primaryDisp + dispSpan * (bt - 0.5) * 1.65, rLam + lensRadialDist + dispSpan * (bt - 0.5) * 0.90, 0.58) + shimmer + grainOff;
-        vec3 sCol = sampleBlurredBackdropChroma(v_worldPos + offLam, blurWorld);
+        vec3 sCol;
+        if (fastSingleTap) {
+          vec2 blurJ = vec2(0.0);
+          if (blurWorld >= 0.45) {
+            float ja = float(bi) * 2.39996323;
+            float jr = sqrt(fract(float(bi) * 0.61803399)) * blurWorld * 0.72;
+            blurJ = vec2(cos(ja), sin(ja)) * jr;
+          }
+          sCol = sampleBackdrop(v_worldPos + offLam + blurJ);
+        } else {
+          sCol = sampleBlurredBackdropChroma(v_worldPos + offLam, blurWorld);
+        }
         vec3 lutCol = texture(u_rainbowTex, vec2(bt, 0.5)).rgb;
         vec3 w = max(vec3(0.03), lutCol);
         acc += sCol * w;
@@ -501,20 +513,31 @@ void main() {
       }
       col = acc / max(vec3(0.001), wSum);
     } else {
-      // Multi-line perceptual Cauchy spectral refraction (up to 32 distinct color lines)
+      // Multi-line perceptual Cauchy spectral refraction (up to 256 distinct color lines)
       vec3 acc = vec3(0.0);
       vec3 wSum = vec3(0.0);
       vec2 dispDir = nMag > 0.01 ? normalize(slope2d) : vec2(cos(u_specAngleRad), sin(u_specAngleRad));
       float minChroma = clamp(dispEase * (1.4 + u_edgeRefract * 0.65) * (2.6 + u_cauchyB * 28.0) * (0.42 + nMag * 1.05), 1.5, 42.0);
       float nLo = max(0.05, u_ior - deltaN * 0.65 + cDeltaR * 1.6);
       float nHi = min(8.0, u_ior + deltaN * 1.05 + cDeltaB * 1.6);
-      for (int bi = 0; bi < 32; bi++) {
+      for (int bi = 0; bi < 256; bi++) {
         if (bi >= lines) break;
         float bt = float(bi) / denom;
         float nLam = mix(nLo, nHi, bt);
         vec2 rLam = traceOpticalRay(N, safeN1, nLam, slabThickPx * max(0.0, u_snellGainScale), u_tirStrength);
         vec2 offLam = mix(primaryDisp, rLam + lensRadialDist, 0.72) + dispDir * (bt - 0.5) * minChroma + shimmer + grainOff;
-        vec3 sCol = sampleBlurredBackdropChroma(v_worldPos + offLam, blurWorld);
+        vec3 sCol;
+        if (fastSingleTap) {
+          vec2 blurJ = vec2(0.0);
+          if (blurWorld >= 0.45) {
+            float ja = float(bi) * 2.39996323;
+            float jr = sqrt(fract(float(bi) * 0.61803399)) * blurWorld * 0.72;
+            blurJ = vec2(cos(ja), sin(ja)) * jr;
+          }
+          sCol = sampleBackdrop(v_worldPos + offLam + blurJ);
+        } else {
+          sCol = sampleBlurredBackdropChroma(v_worldPos + offLam, blurWorld);
+        }
         vec3 w = spectralLineRgb(bt);
         acc += sCol * w;
         wSum += w;
@@ -1367,7 +1390,7 @@ export class LiquidGlassWebGLRenderer {
       gl.uniform1f(this.glassLoc.u_dispersion, lowComplexity ? cfg.dispersion * 0.35 : cfg.dispersion);
       const dispLines = lowComplexity
         ? Math.max(5, Math.min(9, Math.round(cfg.dispersionLines ?? 15)))
-        : Math.max(3, Math.min(32, Math.round(cfg.dispersionLines ?? 15)));
+        : Math.max(3, Math.min(256, Math.round(cfg.dispersionLines ?? 15)));
       gl.uniform1i(this.glassLoc.u_dispersionLines, dispLines);
       gl.uniform1i(this.glassLoc.u_rainbowEnabled, cfg.rainbowEnabled ? 1 : 0);
       gl.uniform1f(this.glassLoc.u_rainbowSpread, cfg.rainbowSpread ?? 1.8);
