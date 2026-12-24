@@ -171,7 +171,7 @@ export function buildFillDef(id, fill, doc, varId, obj = null, precision = 2, op
     inner = `<rect width="${s}" height="${s}" fill="${fill.patternBg}"/><rect width="${h}" height="${h}" fill="${fill.patternColor}"/><rect x="${h}" y="${h}" width="${h}" height="${h}" fill="${fill.patternColor}"/>`;
   }
   return {
-    def: `<pattern id="${escapeXml(id)}" width="${s}" height="${s}" patternUnits="userSpaceOnUse" patternTransform="rotate(45)">${inner}</pattern>`,
+    def: `<pattern id="${escapeXml(id)}" width="${s}" height="${s}" patternUnits="userSpaceOnUse" patternTransform="rotate(${Number(fill.patternRotation ?? 45)})">${inner}</pattern>`,
     attr: `url(#${id})`,
   };
 }
@@ -926,6 +926,20 @@ export function exportArtboardToSvg(doc, artboard, options = {}) {
   const xmlnsStr = Object.entries(xmlnsMap).map(([k, v]) => `${k}="${escapeXml(v)}"`).join(' ');
 
   const rootOpen = `<svg ${xmlnsStr} width="${outW}" height="${outH}" viewBox="0 0 ${fmtNum(artboard.width, precision)} ${fmtNum(artboard.height, precision)}">`;
+
+  const lpGroups = doc?.livePaintGroups ? Object.values(doc.livePaintGroups) : [];
+  if (lpGroups.length > 0) {
+    const lpPaths = [];
+    lpGroups.forEach((lp) => {
+      (lp?.cells || []).forEach((cell) => {
+        if (!cell?.d || !cell?.fill || cell.fill.type === 'none') return;
+        lpPaths.push(`<path d="${escapeXml(cell.d)}" fill="${escapeXml(cell.fill.color || '#38BDF8')}" fill-opacity="${cell.fill.opacity ?? 1}" fill-rule="evenodd" stroke="none"/>`);
+      });
+    });
+    if (lpPaths.length > 0) {
+      bodies.push(`<g data-live-paint-groups="true">${lpPaths.join('')}</g>`);
+    }
+  }
 
   if (minify) {
     return `<?xml version="1.0" encoding="UTF-8"?>${rootOpen}${extraMetadata}${extraStyles}${defsBlock}${bg}${bodies.join('')}</svg>`;

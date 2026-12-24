@@ -7,7 +7,7 @@ import {
 } from '../geometry/blendEngine.js';
 import { icon } from '../ui/icons.js';
 
-let blendOptionsOpen = false;
+let blendPopoverMode = null; // null | 'positions' | 'options'
 
 /**
  * Contextual Blend / Interpolate Bar (Desktop top strip + Mobile 2-row thumb dock)
@@ -21,9 +21,13 @@ export function buildBlendContextBar(ctx) {
     config,
     previewCount = 0,
     selectedCount = 0,
+    sourceObjects = [],
     isMobile = false,
     onUpdateConfig,
     onResetConfig,
+    onMoveSource,
+    onAlignSources,
+    onSwapSourcePositions,
     onApply,
     onCancel,
   } = ctx;
@@ -135,13 +139,25 @@ export function buildBlendContextBar(ctx) {
     onClick: () => onUpdateConfig?.({ colorSpace: cfg.colorSpace === 'hsl' ? 'rgb' : 'hsl' }),
   }, cfg.colorSpace === 'hsl' ? 'HSL' : 'RGB');
 
-  // Quick Reverse Order (1->2 <=> 2->1)
+  // Quick Reverse Order (A->B <=> B->A)
   const reverseBtn = el('button', {
     className: `node-ctx-btn ${isMobile ? 'touch-target' : ''}`,
     'data-active': String(Boolean(cfg.reverseOrder)),
-    title: 'Inverter direção da transição (1 → 2 ⇄ 2 → 1)',
+    title: 'Inverter direção da transição (A → B ⇄ B → A)',
     onClick: () => onUpdateConfig?.({ reverseOrder: !cfg.reverseOrder }),
   }, [icon('rotateCcw', 13), el('span', {}, 'Inverter')]);
+
+  // Adjust A / B positions popover toggle
+  const positionsBtn = el('button', {
+    className: `node-ctx-btn ${isMobile ? 'touch-target' : ''}`,
+    disabled: sourceObjects.length < 2,
+    'data-active': String(blendPopoverMode === 'positions'),
+    title: 'Ajustar posição exata de Objeto A e B antes de aplicar (ou arraste no canvas)',
+    onClick: () => {
+      blendPopoverMode = blendPopoverMode === 'positions' ? null : 'positions';
+      onUpdateConfig?.({});
+    },
+  }, [icon('select', 13), el('span', {}, isMobile ? 'A/B' : 'Posição A/B')]);
 
   // Quick Orient to Path toggle
   const orientBtn = el('button', {
@@ -154,10 +170,10 @@ export function buildBlendContextBar(ctx) {
   // Expandable options button
   const optionsBtn = el('button', {
     className: `node-ctx-btn ${isMobile ? 'touch-target' : ''}`,
-    'data-active': String(blendOptionsOpen),
+    'data-active': String(blendPopoverMode === 'options'),
     title: 'Abrir opções avançadas de transição (Arco, Giro, Escala, Pilha, Curvas)',
     onClick: () => {
-      blendOptionsOpen = !blendOptionsOpen;
+      blendPopoverMode = blendPopoverMode === 'options' ? null : 'options';
       onUpdateConfig?.({});
     },
   }, [icon('sliders', 13), el('span', {}, isMobile ? 'Mais' : 'Opções')]);
@@ -173,7 +189,7 @@ export function buildBlendContextBar(ctx) {
     'data-active': String(previewCount > 0),
     title: 'Criar formas intermediárias da mescla (Enter)',
     onClick: () => {
-      blendOptionsOpen = false;
+      blendPopoverMode = null;
       onApply?.();
     },
   }, [icon('check', 14), el('span', {}, 'Aplicar')]);
@@ -183,7 +199,7 @@ export function buildBlendContextBar(ctx) {
     title: 'Cancelar e voltar para Seleção (Esc)',
     'aria-label': 'Cancelar transição',
     onClick: () => {
-      blendOptionsOpen = false;
+      blendPopoverMode = null;
       onCancel?.();
     },
   }, [icon('close', 14)]);
@@ -194,9 +210,10 @@ export function buildBlendContextBar(ctx) {
       modeSel,
       ...countControls,
       el('span', { className: 'node-ctx-sep' }),
+      positionsBtn,
+      reverseBtn,
       easeSel,
       colorSpaceBtn,
-      reverseBtn,
       orientBtn,
     ]);
     const actionsRow = el('div', { className: 'blend-ctx-row is-actions' }, [
@@ -212,6 +229,7 @@ export function buildBlendContextBar(ctx) {
       easeSel,
       colorSpaceBtn,
       reverseBtn,
+      positionsBtn,
       orientBtn,
       optionsBtn,
       el('span', { className: 'node-ctx-sep' }),
@@ -223,8 +241,138 @@ export function buildBlendContextBar(ctx) {
 
   wrap.appendChild(bar);
 
+  const buildPositionsSection = () => {
+    if (sourceObjects.length < 2) {
+      return el('div', { style: { fontSize: '11px', color: 'var(--text-secondary)' } }, 'Selecione pelo menos 2 objetos vetoriais para ajustar as posições de A e B.');
+    }
+    const items = sourceObjects.map((src, idx) => {
+      const label = idx < 26 ? String.fromCharCode(65 + idx) : String(idx + 1);
+      const badgeColor = idx === 0 ? '#8B5CF6' : idx === 1 ? '#0EA5E9' : '#A78BFA';
+      const coordInput = (axis) => {
+        const curVal = Math.round(Number(src[axis]) || 0);
+        const inp = el('input', {
+          type: 'number',
+          step: 1,
+          value: String(curVal),
+          className: 'studio-input font-mono-num blend-num-input',
+          title: `Posição ${axis.toUpperCase()} do Objeto ${label}`,
+          style: { width: '58px', padding: '3px 5px', fontSize: '11.5px', textAlign: 'right' },
+          onInput: (e) => {
+            const v = Number(e.target.value);
+            if (!Number.isFinite(v)) return;
+            const nx = axis === 'x' ? v : src.x;
+            const ny = axis === 'y' ? v : src.y;
+            onMoveSource?.(src.id, nx, ny, { commit: false });
+          },
+          onChange: (e) => {
+            const v = Number(e.target.value);
+            if (!Number.isFinite(v)) return;
+            const nx = axis === 'x' ? v : src.x;
+            const ny = axis === 'y' ? v : src.y;
+            onMoveSource?.(src.id, nx, ny, { commit: true });
+          },
+        });
+        return el('label', { style: { display: 'inline-flex', alignItems: 'center', gap: '4px', fontSize: '10.5px', color: 'var(--text-secondary)' } }, [
+          el('span', { style: { fontWeight: '700' } }, axis.toUpperCase()),
+          inp,
+        ]);
+      };
+      return el('div', {
+        style: {
+          display: 'flex',
+          alignItems: 'center',
+          justifyContent: 'space-between',
+          gap: '8px',
+          padding: '5px 7px',
+          borderRadius: '8px',
+          background: 'rgba(255, 255, 255, 0.03)',
+          border: '1px solid var(--border-subtle)',
+        },
+      }, [
+        el('div', { style: { display: 'inline-flex', alignItems: 'center', gap: '6px', minWidth: '0', flex: '1' } }, [
+          el('span', {
+            style: {
+              width: '20px',
+              height: '20px',
+              borderRadius: '999px',
+              background: '#0F172A',
+              border: `2px solid ${badgeColor}`,
+              color: '#FFFFFF',
+              display: 'inline-flex',
+              alignItems: 'center',
+              justifyContent: 'center',
+              fontSize: '10.5px',
+              fontWeight: '700',
+              flexShrink: '0',
+            },
+          }, label),
+          el('span', {
+            style: {
+              fontSize: '11px',
+              color: 'var(--text-primary)',
+              overflow: 'hidden',
+              textOverflow: 'ellipsis',
+              whiteSpace: 'nowrap',
+            },
+          }, src.name || `Objeto ${label}`),
+        ]),
+        el('div', { style: { display: 'inline-flex', alignItems: 'center', gap: '6px', flexShrink: '0' } }, [
+          coordInput('x'),
+          coordInput('y'),
+        ]),
+      ]);
+    });
+
+    const actions = el('div', { style: { display: 'flex', flexWrap: 'wrap', gap: '5px', paddingTop: '2px' } }, [
+      el('button', {
+        className: `node-ctx-btn ${isMobile ? 'touch-target' : ''}`,
+        style: { fontSize: '11px', padding: '4px 8px' },
+        title: 'Alinhar centros horizontalmente (mesmo X)',
+        onClick: () => onAlignSources?.('x'),
+      }, 'Alinhar X'),
+      el('button', {
+        className: `node-ctx-btn ${isMobile ? 'touch-target' : ''}`,
+        style: { fontSize: '11px', padding: '4px 8px' },
+        title: 'Alinhar centros verticalmente (mesmo Y)',
+        onClick: () => onAlignSources?.('y'),
+      }, 'Alinhar Y'),
+      el('button', {
+        className: `node-ctx-btn ${isMobile ? 'touch-target' : ''}`,
+        style: { fontSize: '11px', padding: '4px 8px' },
+        title: 'Trocar fisicamente a posição de A e B',
+        onClick: () => onSwapSourcePositions?.(),
+      }, 'Trocar pos. A⇄B'),
+    ]);
+
+    return el('div', { style: { display: 'flex', flexDirection: 'column', gap: '6px' } }, [
+      ...items,
+      actions,
+    ]);
+  };
+
   // Advanced floating popover rendered OUTSIDE the scrollable bar so it is never clipped
-  if (blendOptionsOpen) {
+  if (blendPopoverMode === 'positions') {
+    const popover = el('div', {
+      className: isMobile ? 'blend-ctx-popover is-mobile' : 'blend-ctx-popover is-desktop',
+      onPointerDown: (e) => e.stopPropagation(),
+    }, [
+      el('div', { style: { display: 'flex', alignItems: 'center', justifyContent: 'space-between' } }, [
+        el('strong', { style: { fontSize: '11.5px', letterSpacing: '0.02em' } }, 'Posição de A e B'),
+        el('button', {
+          className: 'node-ctx-btn',
+          style: { fontSize: '10.5px', padding: '2px 6px' },
+          title: 'Fechar posições',
+          onClick: () => {
+            blendPopoverMode = null;
+            onUpdateConfig?.({});
+          },
+        }, [icon('close', 12)]),
+      ]),
+      el('div', { style: { fontSize: '10.5px', color: 'var(--text-secondary)', marginTop: '-4px' } }, 'Arraste os objetos A e B (ou seus marcadores) no canvas — segure Shift para travar eixo.'),
+      buildPositionsSection(),
+    ]);
+    wrap.appendChild(popover);
+  } else if (blendPopoverMode === 'options') {
     const rowStyle = {
       display: 'flex',
       alignItems: 'center',
@@ -313,13 +461,15 @@ export function buildBlendContextBar(ctx) {
             style: { fontSize: '10.5px', padding: '2px 6px' },
             title: 'Fechar opções',
             onClick: () => {
-              blendOptionsOpen = false;
+              blendPopoverMode = null;
               onUpdateConfig?.({});
             },
           }, [icon('close', 12)]),
         ]),
       ]),
-      el('div', { style: { fontSize: '10.5px', color: 'var(--text-secondary)', marginTop: '-4px' } }, 'Dica: arraste o ponto azul no meio da linha tracejada no canvas para curvar o arco.'),
+      el('div', { style: { fontSize: '10.5px', color: 'var(--text-secondary)', marginTop: '-4px' } }, 'Dica: arraste os objetos A e B (ou seus marcadores) para reposicionar e o ponto azul para curvar o arco.'),
+
+      ...(sourceObjects.length >= 2 ? [buildPositionsSection()] : []),
 
       sliderRow(
         'Arco',

@@ -132,7 +132,7 @@ function buildPaintDefs(obj, doc, activeEffects, lowComplexity = false) {
           width: s,
           height: s,
           patternUnits: 'userSpaceOnUse',
-          patternTransform: 'rotate(45)',
+          patternTransform: `rotate(${Number(obj.fill.patternRotation ?? 45)})`,
         });
         pat.appendChild(svgEl('rect', { width: s, height: s, fill: obj.fill.patternBg }));
         if (obj.fill.patternType === 'stripes') {

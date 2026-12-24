@@ -1,5 +1,5 @@
 import { el } from '../core/dom.js';
-import { cloneDeep } from '../core/objectManager.js';
+import { cloneDeep, createDefaultFill, createDefaultStroke, createShapeObject } from '../core/objectManager.js';
 import { createDefaultPattern } from '../pattern/patternEngine.js';
 import { icon } from '../ui/icons.js';
 
@@ -106,6 +106,42 @@ export function buildLivePatternContextBar(ctx) {
   return bar;
 }
 
+function buildLivePatternTileElements(shape, tileSize, dotColor) {
+  const s = tileSize;
+  const elements = [];
+  if (shape === 'dots') {
+    const d = s * 0.44;
+    const dot = createShapeObject('circle', 'pat_art', 'pat_lyr', (s - d) / 2, (s - d) / 2, d, d, 'Ponto');
+    dot.fill = createDefaultFill(dotColor, 'solid');
+    dot.stroke = createDefaultStroke(dotColor, 0);
+    elements.push(dot);
+  } else if (shape === 'grid') {
+    const lineH = createShapeObject('rect', 'pat_art', 'pat_lyr', 0, 0, s, Math.max(2, s * 0.08), 'Linha H');
+    lineH.fill = createDefaultFill(dotColor, 'solid');
+    lineH.stroke = createDefaultStroke(dotColor, 0);
+    const lineV = createShapeObject('rect', 'pat_art', 'pat_lyr', 0, 0, Math.max(2, s * 0.08), s, 'Linha V');
+    lineV.fill = createDefaultFill(dotColor, 'solid');
+    lineV.stroke = createDefaultStroke(dotColor, 0);
+    elements.push(lineH, lineV);
+  } else if (shape === 'stripes') {
+    const bar = createShapeObject('rect', 'pat_art', 'pat_lyr', 0, 0, s * 0.45, s, 'Listra');
+    bar.fill = createDefaultFill(dotColor, 'solid');
+    bar.stroke = createDefaultStroke(dotColor, 0);
+    elements.push(bar);
+  } else {
+    // checker
+    const h = s / 2;
+    const q1 = createShapeObject('rect', 'pat_art', 'pat_lyr', 0, 0, h, h, 'Xadrez 1');
+    q1.fill = createDefaultFill(dotColor, 'solid');
+    q1.stroke = createDefaultStroke(dotColor, 0);
+    const q2 = createShapeObject('rect', 'pat_art', 'pat_lyr', h, h, h, h, 'Xadrez 2');
+    q2.fill = createDefaultFill(dotColor, 'solid');
+    q2.stroke = createDefaultStroke(dotColor, 0);
+    elements.push(q1, q2);
+  }
+  return elements;
+}
+
 /**
  * Helper connecting live pattern settings directly to patternEngine.js objects inside doc.
  */
@@ -123,13 +159,15 @@ export function applyLivePatternToSelection(doc, selectedIds, settings = {}) {
   const patId = settings.patternId || 'live_pattern_active';
   const basePat = createDefaultPattern({
     id: patId,
-    name: 'Live Pattern',
+    name: `Live Pattern (${shape})`,
     type: 'grid',
+    skipDefaultElement: true,
     tile: {
       width: tileSize,
       height: tileSize,
       background: bgColor,
     },
+    elements: buildLivePatternTileElements(shape, tileSize, dotColor),
   });
   basePat.repeat.spacingX = spacing;
   basePat.repeat.spacingY = spacing;
@@ -144,6 +182,7 @@ export function applyLivePatternToSelection(doc, selectedIds, settings = {}) {
       ...(obj.fill || {}),
       type: 'pattern',
       patternId: patId,
+      patternSnapshot: cloneDeep(basePat),
       patternType: shape,
       patternScale: Math.max(8, Math.round(tileSize * scale)),
       patternColor: dotColor,

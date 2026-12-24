@@ -38,6 +38,7 @@ import {
 import {
   BLEND_DEFAULT_CONFIG,
   canObjectBeBlended,
+  computeBlendPreview,
   projectPointOntoSpineArc,
 } from '../geometry/blendEngine.js';
 import {
@@ -231,6 +232,9 @@ export function createSvgCanvas(callbacks) {
     'line',
     'compass',
     'artboard',
+    'pathEraser',
+    'livePaint',
+    'widthTool',
   ]);
 
   let drag = { kind: 'none' };
@@ -243,6 +247,9 @@ export function createSvgCanvas(callbacks) {
   let hoverSegmentInfo = null;
   let hoverEmitterCandidateId = null;
   let glassHeatCursor = null; // { worldPt, hoverObjId, currentTemp }
+  let pathEraserOverlay = null; // { cursorPt, points, radius, hardness, mode, affectedIds, isDragging }
+  let livePaintPreviewCells = []; // [{ id, d, fill, cx, cy }]
+  let widthToolOverlay = null; // { spineD, handles, hoverPoint, selectedIndex, activeIndex, dragKind, readOut }
   let compassHoverPart = null;
   let compassSweepPreview = null;
   let endpointDragPreview = null;
@@ -315,6 +322,7 @@ export function createSvgCanvas(callbacks) {
   const worldG = svgEl('g');
   const artboardsG = svgEl('g');
   const layersG = svgEl('g');
+  const livePaintG = svgEl('g', { 'data-live-paint-root': 'true', style: { pointerEvents: 'none' } });
   const lightingG = svgEl('g', { 'data-lighting-root': 'true', style: { pointerEvents: 'none' } });
 
   // Multi-backend Liquid Glass GPU/Canvas2D compositing layer (transparent outside glass shapes)
@@ -804,7 +812,7 @@ export function createSvgCanvas(callbacks) {
     },
   });
 
-  worldG.append(artboardsG, layersG, lightingG);
+  worldG.append(artboardsG, layersG, livePaintG, lightingG);
   svg.appendChild(worldG);
   overlayWorldG.append(gridG, symmetryG, guidesG, snapG, previewG, overlayG);
   overlaySvg.appendChild(overlayWorldG);
@@ -2479,6 +2487,8 @@ export function createSvgCanvas(callbacks) {
         callbacks.onCommitDoc(next, 'Criar texto no caminho');
         callbacks.onSelectIds([txtObj.id]);
         callbacks.onNotify('Texto associado ao caminho!', 'success');
+      } else {
+        callbacks.onNotify?.('Clique em um caminho ou forma vetorial para associar o texto.', 'info');
       }
       return;
     }
@@ -2622,6 +2632,27 @@ export function createSvgCanvas(callbacks) {
         renderPreviewAndOverlays();
         return;
       }
+      const sourceCenters = state.blendPreview?.ok ? (state.blendPreview.sourceCenters || []) : [];
+      const hitCenter = sourceCenters.find((sc) => Math.hypot(world.x - sc.x, world.y - sc.y) <= hitRad);
+      if (hitCenter) {
+        const badgeObj = doc.objects[hitCenter.id];
+        if (badgeObj && isObjectCanvasSelectable(doc, hitCenter.id)) {
+          capturePointer(e);
+          drag = {
+            kind: 'blendMove',
+            objectId: hitCenter.id,
+            sourceIndex: hitCenter.index,
+            baseDoc: doc,
+            startWorld: world,
+            origTransform: { ...badgeObj.transform },
+            moved: false,
+            fromBadge: true,
+          };
+          svg.style.cursor = 'grabbing';
+          renderPreviewAndOverlays();
+          return;
+        }
+      }
       const pickedId = resolveSelectableId(rawId);
       const targetObj = doc.objects[pickedId];
       if (!targetObj || !canObjectBeBlended(targetObj)) {
@@ -2632,16 +2663,26 @@ export function createSvgCanvas(callbacks) {
         callbacks.onNotify?.('Objeto bloqueado ou protegido.', 'warning');
         return;
       }
-      if (e.shiftKey) {
-        const nextIds = state.selectedIds.includes(pickedId)
-          ? state.selectedIds.filter((id) => id !== pickedId)
-          : [...state.selectedIds, pickedId];
-        callbacks.onSelectIds?.(nextIds);
-      } else if (state.selectedIds.includes(pickedId)) {
-        callbacks.onSelectIds?.(state.selectedIds.filter((id) => id !== pickedId));
-      } else {
-        callbacks.onSelectIds?.([...state.selectedIds, pickedId]);
+      if (state.selectedIds.includes(pickedId)) {
+        // Allow dragging already-selected A/B objects directly on canvas to adjust positions before applying;
+        // a clean click without dragging still toggles/deselects it on pointerup.
+        capturePointer(e);
+        const srcIdx = Math.max(1, state.selectedIds.indexOf(pickedId) + 1);
+        drag = {
+          kind: 'blendMove',
+          objectId: pickedId,
+          sourceIndex: srcIdx,
+          baseDoc: doc,
+          startWorld: world,
+          origTransform: { ...targetObj.transform },
+          moved: false,
+          fromBadge: false,
+        };
+        svg.style.cursor = 'grabbing';
+        renderPreviewAndOverlays();
+        return;
       }
+      callbacks.onSelectIds?.([...state.selectedIds, pickedId]);
       return;
     }
 
@@ -2846,6 +2887,9 @@ export function createSvgCanvas(callbacks) {
     }
     if (active.baseDoc) {
       restoreDomFromBaseDoc(active.baseDoc);
+      if (active.kind === 'blendMove' && state.activeTool === 'blend') {
+        state.blendPreview = computeBlendPreview(active.baseDoc, state.selectedIds, state.blendConfig);
+      }
     }
     renderSnapGuides();
     renderPreviewAndOverlays();
@@ -2881,6 +2925,13 @@ export function createSvgCanvas(callbacks) {
 
   svg.addEventListener('pointerdown', (e) => {
     if (activePointers.size >= 2 || ignoreSinglePointerUntilZero) return;
+    if (
+      (state.activeTool === 'pathEraser' || state.activeTool === 'livePaint' || state.activeTool === 'widthTool') &&
+      e.button !== 1 &&
+      !spacePressed
+    ) {
+      return;
+    }
 
     capturePointer(e);
 
@@ -2943,6 +2994,26 @@ export function createSvgCanvas(callbacks) {
         svg.style.cursor = 'grabbing';
         renderPreviewAndOverlays();
         return;
+      }
+      const sourceCenters = state.blendPreview.sourceCenters || [];
+      const hitCenter = sourceCenters.find((sc) => Math.hypot(world.x - sc.x, world.y - sc.y) <= hitRad);
+      if (hitCenter) {
+        const badgeObj = state.doc?.objects?.[hitCenter.id];
+        if (badgeObj && isObjectCanvasSelectable(state.doc, hitCenter.id)) {
+          drag = {
+            kind: 'blendMove',
+            objectId: hitCenter.id,
+            sourceIndex: hitCenter.index,
+            baseDoc: state.doc,
+            startWorld: world,
+            origTransform: { ...badgeObj.transform },
+            moved: false,
+            fromBadge: true,
+          };
+          svg.style.cursor = 'grabbing';
+          renderPreviewAndOverlays();
+          return;
+        }
       }
     }
 
@@ -3354,8 +3425,9 @@ export function createSvgCanvas(callbacks) {
   function resolveGlassHeatTargetAtWorld(doc, worldPt) {
     if (!doc) return null;
     const hit = findTopObjectAtWorldPoint(doc, worldPt, { getEffectiveObj });
-    if (hit?.obj && canObjectUseLiquidGlass(hit.obj) && !getEffectiveObjectLock(doc, hit.obj.id)) {
-      return hit.obj;
+    if (hit?.obj && canObjectUseLiquidGlass(hit.obj)) {
+      const lock = getEffectiveObjectLock(doc, hit.obj.id);
+      if (!lock?.locked && !lock?.lockContent) return hit.obj;
     }
     return null;
   }
@@ -3687,6 +3759,34 @@ export function createSvgCanvas(callbacks) {
         drag.lastArc = nextArc;
         callbacks.onBlendConfigChange?.({ arcCurve: nextArc });
       }
+      return;
+    }
+
+    if (drag.kind === 'blendMove') {
+      let dx = world.x - drag.startWorld.x;
+      let dy = world.y - drag.startWorld.y;
+      if (Math.hypot(dx, dy) > 1.5 / Math.max(0.25, state.zoom || 1)) {
+        drag.moved = true;
+      }
+      if (ev?.shiftKey) {
+        if (Math.abs(dx) >= Math.abs(dy)) dy = 0;
+        else dx = 0;
+      }
+      const nextX = drag.origTransform.x + dx;
+      const nextY = drag.origTransform.y + dy;
+      drag.currentPos = { x: nextX, y: nextY };
+      liveTransforms.set(drag.objectId, {
+        ...drag.origTransform,
+        x: nextX,
+        y: nextY,
+      });
+      const blendBaseDoc = drag.baseDoc || state.doc;
+      const docProxy = buildLiveDocProxy(blendBaseDoc);
+      applyLiveNodeTransform(drag.objectId, blendBaseDoc, docProxy);
+      if (state.selectedIds.length >= 2) {
+        state.blendPreview = computeBlendPreview(docProxy, state.selectedIds, state.blendConfig);
+      }
+      renderPreviewAndOverlays();
       return;
     }
 
@@ -5366,6 +5466,18 @@ export function createSvgCanvas(callbacks) {
     } else if (finishedDrag.kind === 'blendSpine') {
       svg.style.cursor = '';
       renderPreviewAndOverlays();
+    } else if (finishedDrag.kind === 'blendMove') {
+      svg.style.cursor = '';
+      if (finishedDrag.moved && liveTransforms.size > 0) {
+        const next = commitLiveToDoc(doc);
+        callbacks.onCommitDoc(next, 'Reposicionar objeto da mescla');
+      } else {
+        liveTransforms.clear();
+        if (!finishedDrag.fromBadge && state.selectedIds.includes(finishedDrag.objectId)) {
+          callbacks.onSelectIds?.(state.selectedIds.filter((id) => id !== finishedDrag.objectId));
+        }
+        renderPreviewAndOverlays();
+      }
     } else if (finishedDrag.kind === 'envelopeHandle') {
       svg.style.cursor = '';
       renderPreviewAndOverlays();
@@ -6096,9 +6208,28 @@ export function createSvgCanvas(callbacks) {
     proceduralRafId = window.requestAnimationFrame(() => processProceduralStep(gen));
   }
 
+  function renderLivePaintGroups(doc) {
+    livePaintG.innerHTML = '';
+    const groups = doc?.livePaintGroups ? Object.values(doc.livePaintGroups) : [];
+    if (groups.length === 0) return;
+    groups.forEach((lp) => {
+      (lp?.cells || []).forEach((cell) => {
+        if (!cell?.d || !cell?.fill || cell.fill.type === 'none') return;
+        livePaintG.appendChild(svgEl('path', {
+          d: cell.d,
+          fill: cell.fill.color || '#38BDF8',
+          'fill-opacity': cell.fill.opacity ?? 1,
+          'fill-rule': 'evenodd',
+          stroke: 'none',
+        }));
+      });
+    });
+  }
+
   function renderLayersSelective(lowComplexity = false) {
     cancelProceduralRefinement();
     const doc = state.activeTool === 'objectCutter' ? buildLiveDocProxy(state.doc) : state.doc;
+    renderLivePaintGroups(doc);
     const seenIds = new Set();
     const layersFrag = document.createDocumentFragment();
 
@@ -8730,6 +8861,266 @@ export function createSvgCanvas(callbacks) {
       renderKnifeOverlay(zoom);
     }
 
+    if (state.activeTool === 'pathEraser' && pathEraserOverlay) {
+      const eg = svgEl('g', { 'pointer-events': 'none' });
+      const radius = Math.max(2, Number(pathEraserOverlay.radius) || 18);
+      const isSoft = pathEraserOverlay.hardness === 'soft';
+      const effRadius = isSoft ? radius * 1.1 : radius;
+      const mode = pathEraserOverlay.mode || 'auto';
+      const strokeColor = mode === 'segment' ? '#F59E0B' : '#F43F5E';
+      const trailColor = mode === 'segment' ? 'rgba(245, 158, 11, 0.24)' : 'rgba(244, 63, 94, 0.22)';
+      const outlineColor = mode === 'segment' ? '#F59E0B' : '#FB7185';
+
+      // Highlight objects currently intersected by the eraser stroke
+      (pathEraserOverlay.affectedIds || []).forEach((oid) => {
+        const obj = state.doc.objects[oid];
+        if (!obj) return;
+        const d = pathObjectToSvgPath(obj);
+        if (!d) return;
+        eg.appendChild(svgEl('path', {
+          d,
+          transform: computeObjectTransformString(obj),
+          fill: mode === 'segment' ? 'none' : 'rgba(244, 63, 94, 0.08)',
+          stroke: outlineColor,
+          'stroke-width': 1.8 / zoom,
+          'stroke-dasharray': `${5 / zoom} ${3 / zoom}`,
+          opacity: 0.92,
+        }));
+      });
+
+      // Live swept eraser stroke trail while dragging
+      const pts = pathEraserOverlay.points || [];
+      if (pts.length >= 2) {
+        const polyStr = pts.map((p) => `${p.x},${p.y}`).join(' ');
+        eg.appendChild(svgEl('polyline', {
+          points: polyStr,
+          fill: 'none',
+          stroke: trailColor,
+          'stroke-width': effRadius * 2,
+          'stroke-linecap': 'round',
+          'stroke-linejoin': 'round',
+        }));
+        eg.appendChild(svgEl('polyline', {
+          points: polyStr,
+          fill: 'none',
+          stroke: strokeColor,
+          'stroke-width': 1.4 / zoom,
+          'stroke-dasharray': `${4 / zoom} ${3 / zoom}`,
+          'stroke-linecap': 'round',
+          'stroke-linejoin': 'round',
+          opacity: 0.85,
+        }));
+      } else if (pts.length === 1 && pathEraserOverlay.isDragging) {
+        eg.appendChild(svgEl('circle', {
+          cx: pts[0].x,
+          cy: pts[0].y,
+          r: effRadius,
+          fill: trailColor,
+        }));
+      }
+
+      // Live brush cursor ring
+      const cur = pathEraserOverlay.cursorPt;
+      if (cur && Number.isFinite(cur.x) && Number.isFinite(cur.y)) {
+        eg.appendChild(svgEl('circle', {
+          cx: cur.x,
+          cy: cur.y,
+          r: effRadius,
+          fill: pathEraserOverlay.isDragging ? 'rgba(244, 63, 94, 0.14)' : 'rgba(255, 255, 255, 0.06)',
+          stroke: '#FFFFFF',
+          'stroke-width': 2.6 / zoom,
+          opacity: 0.85,
+        }));
+        eg.appendChild(svgEl('circle', {
+          cx: cur.x,
+          cy: cur.y,
+          r: effRadius,
+          fill: 'none',
+          stroke: strokeColor,
+          'stroke-width': 1.5 / zoom,
+          'stroke-dasharray': mode === 'segment' ? `${4 / zoom} ${3 / zoom}` : 'none',
+        }));
+        if (isSoft) {
+          eg.appendChild(svgEl('circle', {
+            cx: cur.x,
+            cy: cur.y,
+            r: radius * 0.72,
+            fill: 'none',
+            stroke: strokeColor,
+            'stroke-width': 1 / zoom,
+            'stroke-dasharray': `${2 / zoom} ${3 / zoom}`,
+            opacity: 0.65,
+          }));
+        }
+        // Center crosshair dot
+        const arm = Math.min(effRadius * 0.35, 6 / zoom);
+        eg.appendChild(svgEl('line', {
+          x1: cur.x - arm,
+          y1: cur.y,
+          x2: cur.x + arm,
+          y2: cur.y,
+          stroke: strokeColor,
+          'stroke-width': 1.2 / zoom,
+          opacity: 0.9,
+        }));
+        eg.appendChild(svgEl('line', {
+          x1: cur.x,
+          y1: cur.y - arm,
+          x2: cur.x,
+          y2: cur.y + arm,
+          stroke: strokeColor,
+          'stroke-width': 1.2 / zoom,
+          opacity: 0.9,
+        }));
+      }
+
+      previewG.appendChild(eg);
+    }
+
+    if (state.activeTool === 'livePaint' && livePaintPreviewCells.length > 0) {
+      const lpg = svgEl('g', { 'pointer-events': 'none' });
+      livePaintPreviewCells.forEach((cell) => {
+        if (!cell?.d) return;
+        lpg.appendChild(svgEl('path', {
+          d: cell.d,
+          fill: cell.fill?.color || 'rgba(56, 189, 248, 0.08)',
+          'fill-opacity': cell.fill?.color ? 0.25 : 1,
+          'fill-rule': 'evenodd',
+          stroke: '#38BDF8',
+          'stroke-width': 1.25 / zoom,
+          'stroke-dasharray': `${4 / zoom} ${3 / zoom}`,
+          opacity: 0.9,
+        }));
+      });
+      previewG.appendChild(lpg);
+    }
+
+    if (state.activeTool === 'widthTool' && widthToolOverlay) {
+      const wg = svgEl('g', { 'pointer-events': 'none' });
+      const { spineD, handles = [], hoverPoint = null, selectedIndex = -1, activeIndex = -1, dragKind = null, readOut = null } = widthToolOverlay;
+
+      if (spineD) {
+        wg.appendChild(svgEl('path', {
+          d: spineD,
+          fill: 'none',
+          stroke: 'rgba(167, 139, 250, 0.85)',
+          'stroke-width': 1.25 / zoom,
+          'stroke-dasharray': `${4 / zoom} ${3 / zoom}`,
+        }));
+      }
+
+      if (hoverPoint && !dragKind) {
+        wg.appendChild(svgEl('line', {
+          x1: hoverPoint.leftPt.x,
+          y1: hoverPoint.leftPt.y,
+          x2: hoverPoint.rightPt.x,
+          y2: hoverPoint.rightPt.y,
+          stroke: 'rgba(56, 189, 248, 0.72)',
+          'stroke-width': 1.2 / zoom,
+          'stroke-dasharray': `${2.5 / zoom} ${2 / zoom}`,
+        }));
+        wg.appendChild(svgEl('circle', {
+          cx: hoverPoint.center.x,
+          cy: hoverPoint.center.y,
+          r: 4 / zoom,
+          fill: 'rgba(56, 189, 248, 0.25)',
+          stroke: '#38BDF8',
+          'stroke-width': 1.4 / zoom,
+        }));
+        wg.appendChild(svgEl('circle', {
+          cx: hoverPoint.leftPt.x,
+          cy: hoverPoint.leftPt.y,
+          r: 3.1 / zoom,
+          fill: '#0F172A',
+          stroke: '#38BDF8',
+          'stroke-width': 1.2 / zoom,
+          opacity: 0.85,
+        }));
+        wg.appendChild(svgEl('circle', {
+          cx: hoverPoint.rightPt.x,
+          cy: hoverPoint.rightPt.y,
+          r: 3.1 / zoom,
+          fill: '#0F172A',
+          stroke: '#38BDF8',
+          'stroke-width': 1.2 / zoom,
+          opacity: 0.85,
+        }));
+      }
+
+      handles.forEach((h) => {
+        const isSel = h.index === selectedIndex;
+        const isActive = h.index === activeIndex;
+        const lineCol = isActive ? '#38BDF8' : isSel ? '#A78BFA' : 'rgba(226, 232, 240, 0.78)';
+        wg.appendChild(svgEl('line', {
+          x1: h.leftPt.x,
+          y1: h.leftPt.y,
+          x2: h.rightPt.x,
+          y2: h.rightPt.y,
+          stroke: lineCol,
+          'stroke-width': (isActive || isSel ? 1.8 : 1.15) / zoom,
+        }));
+
+        const sideR = (isActive ? 5.2 : isSel ? 4.6 : 3.8) / zoom;
+        if (isActive || isSel) {
+          wg.appendChild(svgEl('circle', {
+            cx: h.leftPt.x,
+            cy: h.leftPt.y,
+            r: (isActive ? 9 : 7.5) / zoom,
+            fill: isActive ? 'rgba(56, 189, 248, 0.22)' : 'rgba(167, 139, 250, 0.16)',
+          }));
+          wg.appendChild(svgEl('circle', {
+            cx: h.rightPt.x,
+            cy: h.rightPt.y,
+            r: (isActive ? 9 : 7.5) / zoom,
+            fill: isActive ? 'rgba(56, 189, 248, 0.22)' : 'rgba(167, 139, 250, 0.16)',
+          }));
+        }
+        wg.appendChild(svgEl('circle', {
+          cx: h.leftPt.x,
+          cy: h.leftPt.y,
+          r: sideR,
+          fill: isActive && dragKind === 'left' ? '#38BDF8' : '#0F172A',
+          stroke: isActive ? '#38BDF8' : isSel ? '#A78BFA' : '#E2E8F0',
+          'stroke-width': 1.6 / zoom,
+        }));
+        wg.appendChild(svgEl('circle', {
+          cx: h.rightPt.x,
+          cy: h.rightPt.y,
+          r: sideR,
+          fill: isActive && dragKind === 'right' ? '#38BDF8' : '#0F172A',
+          stroke: isActive ? '#38BDF8' : isSel ? '#A78BFA' : '#E2E8F0',
+          'stroke-width': 1.6 / zoom,
+        }));
+        wg.appendChild(svgEl('circle', {
+          cx: h.center.x,
+          cy: h.center.y,
+          r: (isActive || isSel ? 4.8 : 3.9) / zoom,
+          fill: isActive ? '#38BDF8' : isSel ? '#8B5CF6' : '#FFFFFF',
+          stroke: '#0F172A',
+          'stroke-width': 1.5 / zoom,
+        }));
+      });
+
+      if (readOut && readOut.pt && readOut.text) {
+        const lbl = svgEl('text', {
+          x: readOut.pt.x,
+          y: readOut.pt.y - 14 / zoom,
+          'text-anchor': 'middle',
+          fill: '#FFFFFF',
+          'font-family': 'JetBrains Mono, monospace',
+          'font-size': 10.5 / zoom,
+          'font-weight': '700',
+          stroke: 'rgba(15, 23, 42, 0.9)',
+          'stroke-width': 3.2 / zoom,
+          'paint-order': 'stroke',
+        });
+        lbl.textContent = readOut.text;
+        wg.appendChild(lbl);
+      }
+
+      previewG.appendChild(wg);
+    }
+
     if (state.activeTool === 'objectCutter' && state.objectCutterSession?.cutterId && !state.objectCutterSession.pickMode) {
       const ocg = svgEl('g', { 'pointer-events': 'none' });
       const analysis = objectCutterLastAnalysis;
@@ -9182,17 +9573,33 @@ export function createSvgCanvas(callbacks) {
           blG.appendChild(arcLbl);
         }
       });
-      // Numbered source order badges (1, 2, 3...)
+      // Draggable A / B source position badges
+      const isDraggingBlendMove = drag.kind === 'blendMove';
       (state.blendPreview.sourceCenters || []).forEach((sc) => {
+        const isActiveSrc = isDraggingBlendMove && drag.objectId === sc.id;
+        const badgeLabel = sc.index <= 26 ? String.fromCharCode(64 + sc.index) : String(sc.index);
+        const badgeColor = sc.index === 1 ? '#8B5CF6' : sc.index === 2 ? '#0EA5E9' : '#A78BFA';
         blG.appendChild(
           svgEl('circle', {
             cx: sc.x,
             cy: sc.y,
-            r: 9.5 / zoom,
+            r: (isActiveSrc ? 15 : 13) / zoom,
+            fill: isActiveSrc ? 'rgba(139, 92, 246, 0.28)' : 'rgba(15, 23, 42, 0.14)',
+            stroke: badgeColor,
+            'stroke-width': 1 / zoom,
+            'stroke-dasharray': isActiveSrc ? 'none' : `${2.5 / zoom} ${2.5 / zoom}`,
+            opacity: isActiveSrc ? 0.95 : 0.72,
+          })
+        );
+        blG.appendChild(
+          svgEl('circle', {
+            cx: sc.x,
+            cy: sc.y,
+            r: (isActiveSrc ? 10.5 : 9.5) / zoom,
             fill: '#0F172A',
-            stroke: '#A78BFA',
-            'stroke-width': 1.8 / zoom,
-            opacity: 0.92,
+            stroke: badgeColor,
+            'stroke-width': (isActiveSrc ? 2.4 : 1.9) / zoom,
+            opacity: 0.96,
           })
         );
         const idxTxt = svgEl('text', {
@@ -9204,8 +9611,24 @@ export function createSvgCanvas(callbacks) {
           'font-size': 10 / zoom,
           'font-weight': '700',
         });
-        idxTxt.textContent = String(sc.index);
+        idxTxt.textContent = badgeLabel;
         blG.appendChild(idxTxt);
+        if (isActiveSrc && drag.currentPos) {
+          const coordTxt = svgEl('text', {
+            x: sc.x,
+            y: sc.y - 18 / zoom,
+            'text-anchor': 'middle',
+            fill: '#FFFFFF',
+            'font-family': 'JetBrains Mono, monospace',
+            'font-size': 10 / zoom,
+            'font-weight': '700',
+            stroke: 'rgba(15, 23, 42, 0.88)',
+            'stroke-width': 3 / zoom,
+            'paint-order': 'stroke',
+          });
+          coordTxt.textContent = `${badgeLabel}: ${Math.round(drag.currentPos.x)}, ${Math.round(drag.currentPos.y)}`;
+          blG.appendChild(coordTxt);
+        }
       });
       previewG.appendChild(blG);
     }
@@ -9663,6 +10086,20 @@ export function createSvgCanvas(callbacks) {
     focusTextInput,
     flushTypingCommit,
     getViewportSize,
+    clientToWorld,
+    worldToClient,
+    setPathEraserOverlay: (nextOverlay) => {
+      pathEraserOverlay = nextOverlay || null;
+      renderPreviewAndOverlays();
+    },
+    setLivePaintPreviewCells: (cells) => {
+      livePaintPreviewCells = Array.isArray(cells) ? cells : [];
+      renderPreviewAndOverlays();
+    },
+    setWidthToolOverlay: (nextOverlay) => {
+      widthToolOverlay = nextOverlay || null;
+      renderPreviewAndOverlays();
+    },
     getCompositeSampler: () => compositeSampler,
     getLiquidGlassBackend: () => lgRendererManager.getActiveBackend(),
     getRenderDiagnostics: () => {

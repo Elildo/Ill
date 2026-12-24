@@ -148,7 +148,12 @@ import {
   openGraphicStylesModal,
   openNamedVersionsModal,
 } from './ui/studioExtrasModals.js';
-import { PATH_ERASER_DEFAULT_CONFIG, applyPathEraserToDoc } from './geometry/pathEraserEngine.js';
+import {
+  PATH_ERASER_DEFAULT_CONFIG,
+  applyPathEraserToDoc,
+  findEraserAffectedIds,
+  snapEraserLinePoint,
+} from './geometry/pathEraserEngine.js';
 import { buildPathEraserContextBar } from './tools/pathEraserBar.js';
 import {
   LIVE_PAINT_DEFAULT_CONFIG,
@@ -161,8 +166,19 @@ import { buildLivePaintContextBar } from './tools/livePaintBar.js';
 import { openRecolorArtworkModal } from './color/recolorModal.js';
 import {
   applyWidthProfilePreset,
+  duplicateWidthProfilePoint,
+  ensureWidthProfilePoints,
+  findClosestStrokeObjectAtWorld,
+  flipWidthProfile,
+  getWidthProfileHandlesWorld,
   hasActiveWidthProfile,
+  moveWidthProfilePoint,
   projectPointOntoPathStroke,
+  projectWorldPointOntoStroke,
+  removeWidthProfilePoint,
+  reverseWidthProfile,
+  sampleObjectSpineWorld,
+  updateWidthProfilePointAtIndex,
   upsertWidthProfilePoint,
 } from './geometry/widthProfileEngine.js';
 import { worldToLocal } from './geometry/nodeEngine.js';
@@ -321,6 +337,8 @@ function bootstrapStudio() {
   let livePaintConfig = { ...LIVE_PAINT_DEFAULT_CONFIG };
   let livePaintCells = [];
   let widthToolConfig = { side: 'both' };
+  let widthToolSelectedPointIdx = -1;
+  let widthToolHoverPt = null;
   let livePatternState = { tileSize: 48, scale: 1, rotation: 0, spacing: 0, dotColor: '#A78BFA', bgColor: '#1E2438', shape: 'dots' };
   let waterDropClipboard = null;
   let lastCapturedSample = null;
@@ -506,6 +524,95 @@ function bootstrapStudio() {
       toastEl.classList.add('hidden');
     }, 2800);
     eventBus.emit('toast:show', { message, kind });
+  }
+
+  const toolToastEl = el('div', { className: 'tool-selection-toast hidden', role: 'status', 'aria-live': 'polite' });
+  let toolToastTimer = null;
+  let toolToastRaf = null;
+  let lastSeenActiveTool = activeTool;
+
+  function showSelectedToolToast(toolId) {
+    const toolMeta = STUDIO_TOOLS.find((t) => t.id === toolId);
+    if (!toolMeta) return;
+    if (toolToastRaf !== null) {
+      window.cancelAnimationFrame(toolToastRaf);
+      toolToastRaf = null;
+    }
+    if (toolToastTimer) {
+      window.clearTimeout(toolToastTimer);
+      toolToastTimer = null;
+    }
+
+    toolToastEl.innerHTML = '';
+    toolToastEl.appendChild(el('span', {}, toolMeta.label));
+    if (toolMeta.shortcut) {
+      toolToastEl.appendChild(el('span', { className: 'tool-toast-kbd' }, toolMeta.shortcut));
+    }
+
+    toolToastEl.classList.remove('hidden');
+    // Restart entrance animation cleanly when switching tools quickly
+    toolToastEl.style.animation = 'none';
+    // Force reflow so animation replays
+    void toolToastEl.offsetWidth;
+    toolToastEl.style.animation = '';
+
+    toolToastRaf = window.requestAnimationFrame(() => {
+      toolToastRaf = null;
+      const vw = window.innerWidth;
+      const vh = window.innerHeight;
+      const margin = 8;
+      const toastRect = toolToastEl.getBoundingClientRect();
+      const activeBtn = railHost.querySelector('.studio-tool-btn[data-active="true"]');
+      const railRect = railHost.getBoundingClientRect();
+
+      let placed = false;
+      if (activeBtn) {
+        const btnRect = activeBtn.getBoundingClientRect();
+        const isVisibleInRail = btnRect.width > 0
+          && btnRect.height > 0
+          && btnRect.bottom > railRect.top + 4
+          && btnRect.top < railRect.bottom - 4;
+
+        if (isVisibleInRail) {
+          const btnCenterX = btnRect.left + btnRect.width * 0.5;
+          let left = btnCenterX - toastRect.width * 0.5;
+          left = Math.max(margin, Math.min(vw - toastRect.width - margin, left));
+          const arrowX = Math.max(12, Math.min(toastRect.width - 12, btnCenterX - left));
+          toolToastEl.style.setProperty('--toast-arrow-x', `${arrowX}px`);
+
+          const aboveTop = btnRect.top - toastRect.height - 9;
+          const belowTop = btnRect.bottom + 9;
+          if (aboveTop >= margin) {
+            toolToastEl.dataset.placement = 'above';
+            toolToastEl.style.left = `${left}px`;
+            toolToastEl.style.top = `${aboveTop}px`;
+          } else if (belowTop + toastRect.height <= vh - margin) {
+            toolToastEl.dataset.placement = 'below';
+            toolToastEl.style.left = `${left}px`;
+            toolToastEl.style.top = `${belowTop}px`;
+          } else {
+            toolToastEl.dataset.placement = 'side';
+            toolToastEl.style.left = `${Math.min(vw - toastRect.width - margin, btnRect.right + 10)}px`;
+            toolToastEl.style.top = `${Math.max(margin, Math.min(vh - toastRect.height - margin, btnRect.top + (btnRect.height - toastRect.height) * 0.5))}px`;
+          }
+          placed = true;
+        }
+      }
+
+      if (!placed) {
+        // Fallback if the active button is scrolled out of view in the rail
+        toolToastEl.dataset.placement = 'side';
+        const left = Math.max(margin, (vw - toastRect.width) * 0.5);
+        const top = device === 'mobile' ? Math.max(margin, vh - 126) : 56;
+        toolToastEl.style.left = `${left}px`;
+        toolToastEl.style.top = `${Math.min(vh - toastRect.height - margin, top)}px`;
+      }
+    });
+
+    toolToastTimer = window.setTimeout(() => {
+      toolToastEl.classList.add('hidden');
+      toolToastTimer = null;
+    }, 1800);
   }
 
   function scheduleAutosave() {
@@ -3405,7 +3512,7 @@ function bootstrapStudio() {
           'div',
           {
             className: 'menu-dropdown',
-            style: { top: 'calc(54px + var(--safe-top))', left: '8px', width: '240px' },
+            style: { top: 'calc(54px + var(--safe-top))', left: '8px' },
             onClick: (e) => e.stopPropagation(),
           },
           [
@@ -3511,6 +3618,7 @@ function bootstrapStudio() {
               activeTool = 'livePaint';
               const res = computeLivePaintCells(getActiveDoc(), selectedIds, livePaintConfig);
               livePaintCells = res.ok ? res.cells : [];
+              svgCanvas.setLivePaintPreviewCells(livePaintCells);
               notify(res.message, res.ok ? 'success' : 'info');
               openMenu = null;
               syncAllViews();
@@ -3858,11 +3966,12 @@ function bootstrapStudio() {
               },
               onNotify: notify,
             })),
-            buildMenuItem('Borracha de Caminho', () => { activeTool = 'pathEraser'; openMenu = null; syncAllViews(); }),
+            buildMenuItem('Borracha (Shift+E)', () => { activeTool = 'pathEraser'; openMenu = null; syncAllViews(); }),
             buildMenuItem('Live Paint (Balde de Regiões)', () => {
               activeTool = 'livePaint';
               const res = computeLivePaintCells(getActiveDoc(), selectedIds, livePaintConfig);
               livePaintCells = res.ok ? res.cells : [];
+              svgCanvas.setLivePaintPreviewCells(livePaintCells);
               notify(res.message, res.ok ? 'success' : 'info');
               openMenu = null;
               syncAllViews();
@@ -4351,8 +4460,24 @@ function bootstrapStudio() {
               envelopeSelKey = '';
               envelopeDocRef = null;
             }
+            if (activeTool === 'pathEraser' && t.id !== 'pathEraser') {
+              eraserLastCursorPt = null;
+              svgCanvas.setPathEraserOverlay(null);
+            }
+            if (activeTool === 'livePaint' && t.id !== 'livePaint') {
+              svgCanvas.setLivePaintPreviewCells([]);
+            }
+            if (activeTool === 'widthTool' && t.id !== 'widthTool') {
+              widthToolHoverPt = null;
+              widthToolSelectedPointIdx = -1;
+              svgCanvas.setWidthToolOverlay(null);
+            }
             activeTool = t.id;
-            if (t.id === 'shapeBuilder') {
+            if (t.id === 'livePaint') {
+              const res = computeLivePaintCells(getActiveDoc(), selectedIds, livePaintConfig);
+              livePaintCells = res.ok ? res.cells : [];
+              svgCanvas.setLivePaintPreviewCells(livePaintCells);
+            } else if (t.id === 'shapeBuilder') {
               refreshShapeBuilderAnalysis(true);
             } else if (t.id === 'blend') {
               refreshBlendPreview(true);
@@ -4361,6 +4486,7 @@ function bootstrapStudio() {
             }
             renderToolRail();
             syncCanvasAndPanels();
+            showSelectedToolToast(t.id);
           },
         },
         icon(t.id, 16)
@@ -4787,6 +4913,22 @@ function bootstrapStudio() {
             config: blendConfig,
             previewCount: blendPreview?.ok ? (blendPreview.items?.length || 0) : 0,
             selectedCount: selectedIds.length,
+            sourceObjects: (() => {
+              const curDoc = getActiveDoc();
+              if (!curDoc) return [];
+              let list = selectedIds
+                .map((id) => curDoc.objects?.[id])
+                .filter((o) => o && (o.kind === 'shape' || o.kind === 'path') && o.visible !== false);
+              if (blendConfig.reverseOrder && list.length >= 2) list = [...list].reverse();
+              return list.map((o) => ({
+                id: o.id,
+                name: o.name || '',
+                x: o.transform?.x ?? 0,
+                y: o.transform?.y ?? 0,
+                width: o.transform?.width ?? 0,
+                height: o.transform?.height ?? 0,
+              }));
+            })(),
             isMobile: device === 'mobile',
             onUpdateConfig: (patch) => {
               blendConfig = { ...blendConfig, ...patch };
@@ -4800,6 +4942,66 @@ function bootstrapStudio() {
               syncCanvasAndPanels();
               renderNodeContextBar();
               notify('Opções de transição redefinidas.', 'info');
+            },
+            onMoveSource: (objId, nextX, nextY, { commit = true } = {}) => {
+              const curDoc = getActiveDoc();
+              if (!curDoc?.objects?.[objId]) return;
+              const nextDoc = cloneDeep(curDoc);
+              const target = nextDoc.objects[objId];
+              target.transform = {
+                ...target.transform,
+                x: nextX,
+                y: nextY,
+              };
+              if (commit) {
+                commitDoc(nextDoc, 'Reposicionar objeto da mescla');
+              } else {
+                liveDoc(nextDoc);
+                refreshBlendPreview(true);
+                svgCanvas.update({ blendConfig, blendPreview });
+              }
+            },
+            onAlignSources: (axis) => {
+              const curDoc = getActiveDoc();
+              if (!curDoc) return;
+              const ids = selectedIds.filter((id) => curDoc.objects?.[id]);
+              if (ids.length < 2) return;
+              const nextDoc = cloneDeep(curDoc);
+              const centers = ids.map((id) => {
+                const t = nextDoc.objects[id].transform || {};
+                return (axis === 'x' ? (t.x || 0) + (t.width || 0) * 0.5 : (t.y || 0) + (t.height || 0) * 0.5);
+              });
+              const avg = centers.reduce((a, b) => a + b, 0) / centers.length;
+              ids.forEach((id) => {
+                const obj = nextDoc.objects[id];
+                const t = obj.transform || {};
+                if (axis === 'x') {
+                  obj.transform = { ...t, x: avg - (t.width || 0) * 0.5 };
+                } else {
+                  obj.transform = { ...t, y: avg - (t.height || 0) * 0.5 };
+                }
+              });
+              commitDoc(nextDoc, axis === 'x' ? 'Alinhar A e B em X' : 'Alinhar A e B em Y');
+            },
+            onSwapSourcePositions: () => {
+              const curDoc = getActiveDoc();
+              if (!curDoc) return;
+              const objs = selectedIds
+                .map((id) => curDoc.objects?.[id])
+                .filter((o) => o && (o.kind === 'shape' || o.kind === 'path') && o.visible !== false);
+              if (objs.length < 2) return;
+              const first = objs[0];
+              const last = objs[objs.length - 1];
+              const nextDoc = cloneDeep(curDoc);
+              const a = nextDoc.objects[first.id];
+              const b = nextDoc.objects[last.id];
+              const aCx = (a.transform.x || 0) + (a.transform.width || 0) * 0.5;
+              const aCy = (a.transform.y || 0) + (a.transform.height || 0) * 0.5;
+              const bCx = (b.transform.x || 0) + (b.transform.width || 0) * 0.5;
+              const bCy = (b.transform.y || 0) + (b.transform.height || 0) * 0.5;
+              a.transform = { ...a.transform, x: bCx - (a.transform.width || 0) * 0.5, y: bCy - (a.transform.height || 0) * 0.5 };
+              b.transform = { ...b.transform, x: aCx - (b.transform.width || 0) * 0.5, y: aCy - (b.transform.height || 0) * 0.5 };
+              commitDoc(nextDoc, 'Trocar posições de A e B');
             },
             onApply: applyBlendAction,
             onCancel: () => {
@@ -4856,8 +5058,26 @@ function bootstrapStudio() {
             onUpdateConfig: (patch) => {
               pathEraserConfig = { ...pathEraserConfig, ...patch };
               renderNodeContextBar();
+              if (eraserLastCursorPt) {
+                svgCanvas.setPathEraserOverlay({
+                  cursorPt: eraserLastCursorPt,
+                  points: toolGesture?.kind === 'pathEraser' ? toolGesture.points : [],
+                  radius: pathEraserConfig.radius,
+                  hardness: pathEraserConfig.hardness,
+                  mode: pathEraserConfig.mode,
+                  affectedIds: toolGesture?.kind === 'pathEraser'
+                    ? findEraserAffectedIds(getActiveDoc(), selectedIds, toolGesture.points, pathEraserConfig)
+                    : [],
+                  isDragging: toolGesture?.kind === 'pathEraser',
+                });
+              }
             },
-            onExit: () => { activeTool = 'select'; syncAllViews(); },
+            onExit: () => {
+              eraserLastCursorPt = null;
+              svgCanvas.setPathEraserOverlay(null);
+              activeTool = 'select';
+              syncAllViews();
+            },
           })
         : activeTool === 'livePaint'
         ? buildLivePaintContextBar({
@@ -4873,51 +5093,155 @@ function bootstrapStudio() {
             onRefreshCells: () => {
               const res = computeLivePaintCells(getActiveDoc(), selectedIds, livePaintConfig);
               livePaintCells = res.ok ? res.cells : [];
+              svgCanvas.setLivePaintPreviewCells(livePaintCells);
               notify(res.message, res.ok ? 'success' : 'info');
               renderNodeContextBar();
             },
-            onExit: () => { activeTool = 'select'; syncAllViews(); },
+            onExit: () => {
+              svgCanvas.setLivePaintPreviewCells([]);
+              activeTool = 'select';
+              syncAllViews();
+            },
           })
         : activeTool === 'widthTool'
-        ? buildWidthToolContextBar({
-            activeTool,
-            config: widthToolConfig,
-            hasSelection: selectedIds.length > 0,
-            hasProfile: selectedIds.some((id) => hasActiveWidthProfile(getActiveDoc()?.objects?.[id])),
-            isMobile: device === 'mobile',
-            onUpdateConfig: (patch) => {
-              widthToolConfig = { ...widthToolConfig, ...patch };
-              renderNodeContextBar();
-            },
-            onApplyPreset: (presetId) => {
-              const next = cloneDeep(getActiveDoc());
-              selectedIds.forEach((id) => {
-                const o = next.objects[id];
-                if (!o || (o.kind !== 'path' && o.kind !== 'shape')) return;
-                if (!o.stroke || o.stroke.width <= 0) o.stroke = { ...(o.stroke || {}), width: 8, color: '#E2E8F0', opacity: 1 };
-                const prof = applyWidthProfilePreset(o, presetId);
-                if (prof) o.widthProfile = prof;
-                else delete o.widthProfile;
-              });
-              commitDoc(next, 'Aplicar perfil de largura');
-            },
-            onResetProfile: () => {
-              const next = cloneDeep(getActiveDoc());
-              selectedIds.forEach((id) => {
-                if (next.objects[id]) delete next.objects[id].widthProfile;
-              });
-              commitDoc(next, 'Remover perfil de largura');
-            },
-            onOutlineStroke: () => {
-              const res = applyStrokeToPathInDoc(getActiveDoc(), selectedIds);
-              if (res?.ok && res.nextDoc) {
-                selectedIds = res.selectedIds || selectedIds;
-                commitDoc(res.nextDoc, 'Expandir traço variável');
-                notify('Perfil de largura convertido em geometria real.', 'success');
-              }
-            },
-            onExit: () => { activeTool = 'select'; syncAllViews(); },
-          })
+        ? (() => {
+            const wtDoc = getActiveDoc();
+            const wtTargetId = getWidthToolTargetId(wtDoc);
+            const wtObj = wtTargetId ? wtDoc?.objects?.[wtTargetId] : null;
+            const wtHasProfile = Boolean(wtObj && hasActiveWidthProfile(wtObj));
+            const wtPoints = wtObj ? ensureWidthProfilePoints(wtObj) : [];
+            if (wtPoints.length === 0) {
+              widthToolSelectedPointIdx = -1;
+            } else if (widthToolSelectedPointIdx >= wtPoints.length) {
+              widthToolSelectedPointIdx = wtPoints.length - 1;
+            }
+            return buildWidthToolContextBar({
+              activeTool,
+              config: widthToolConfig,
+              hasSelection: Boolean(wtObj),
+              hasProfile: wtHasProfile,
+              points: wtPoints,
+              selectedPointIndex: widthToolSelectedPointIdx,
+              isMobile: device === 'mobile',
+              onUpdateConfig: (patch) => {
+                widthToolConfig = { ...widthToolConfig, ...patch };
+                syncWidthToolOverlay();
+                renderNodeContextBar();
+              },
+              onApplyPreset: (presetId) => {
+                const next = cloneDeep(getActiveDoc());
+                const targets = selectedIds.filter((id) => {
+                  const o = next.objects[id];
+                  return o && (o.kind === 'path' || o.kind === 'shape');
+                });
+                targets.forEach((id) => {
+                  const o = next.objects[id];
+                  if (!o.stroke || o.stroke.width <= 0) o.stroke = { ...(o.stroke || {}), width: 8, color: '#E2E8F0', opacity: 1 };
+                  const prof = applyWidthProfilePreset(o, presetId);
+                  if (prof) o.widthProfile = prof;
+                  else delete o.widthProfile;
+                });
+                widthToolSelectedPointIdx = presetId === 'uniform' ? -1 : 0;
+                commitDoc(next, 'Aplicar perfil de largura');
+              },
+              onSelectPoint: (idx) => {
+                widthToolSelectedPointIdx = idx;
+                syncWidthToolOverlay();
+                renderNodeContextBar();
+              },
+              onUpdatePoint: (idx, patch, commit = true) => {
+                const curDoc = getActiveDoc();
+                const tid = getWidthToolTargetId(curDoc);
+                if (!tid) return;
+                const next = cloneDeep(curDoc);
+                const o = next.objects[tid];
+                if (!o.stroke || o.stroke.width <= 0) o.stroke = { ...(o.stroke || {}), width: 4, color: '#E2E8F0', opacity: 1 };
+                const res = updateWidthProfilePointAtIndex(o, idx, patch);
+                o.widthProfile = res.profile;
+                widthToolSelectedPointIdx = res.index;
+                if (commit) {
+                  commitDoc(next, 'Editar ponto de largura');
+                } else {
+                  liveDoc(next);
+                  syncWidthToolOverlay();
+                }
+              },
+              onDuplicatePoint: (idx) => {
+                const curDoc = getActiveDoc();
+                const tid = getWidthToolTargetId(curDoc);
+                if (!tid) return;
+                const next = cloneDeep(curDoc);
+                const o = next.objects[tid];
+                const res = duplicateWidthProfilePoint(o, idx);
+                o.widthProfile = res.profile;
+                widthToolSelectedPointIdx = res.index;
+                commitDoc(next, 'Duplicar ponto de largura');
+              },
+              onRemovePoint: (idx) => {
+                const curDoc = getActiveDoc();
+                const tid = getWidthToolTargetId(curDoc);
+                if (!tid) return;
+                const next = cloneDeep(curDoc);
+                const o = next.objects[tid];
+                const res = removeWidthProfilePoint(o, idx);
+                if (res) {
+                  o.widthProfile = res;
+                  widthToolSelectedPointIdx = Math.min(idx, res.length - 1);
+                } else {
+                  delete o.widthProfile;
+                  widthToolSelectedPointIdx = -1;
+                }
+                commitDoc(next, 'Remover ponto de largura');
+              },
+              onFlipProfile: () => {
+                const curDoc = getActiveDoc();
+                const tid = getWidthToolTargetId(curDoc);
+                if (!tid) return;
+                const next = cloneDeep(curDoc);
+                const o = next.objects[tid];
+                if (!o?.widthProfile) return;
+                o.widthProfile = flipWidthProfile(o.widthProfile);
+                commitDoc(next, 'Espelhar perfil de largura');
+              },
+              onReverseProfile: () => {
+                const curDoc = getActiveDoc();
+                const tid = getWidthToolTargetId(curDoc);
+                if (!tid) return;
+                const next = cloneDeep(curDoc);
+                const o = next.objects[tid];
+                if (!o?.widthProfile) return;
+                o.widthProfile = reverseWidthProfile(o.widthProfile);
+                widthToolSelectedPointIdx = widthToolSelectedPointIdx >= 0
+                  ? Math.max(0, o.widthProfile.length - 1 - widthToolSelectedPointIdx)
+                  : -1;
+                commitDoc(next, 'Inverter perfil de largura');
+              },
+              onResetProfile: () => {
+                const next = cloneDeep(getActiveDoc());
+                selectedIds.forEach((id) => {
+                  if (next.objects[id]) delete next.objects[id].widthProfile;
+                });
+                widthToolSelectedPointIdx = -1;
+                commitDoc(next, 'Remover perfil de largura');
+              },
+              onOutlineStroke: () => {
+                const res = applyStrokeToPathInDoc(getActiveDoc(), selectedIds);
+                if (res?.ok && res.nextDoc) {
+                  selectedIds = res.selectedIds || selectedIds;
+                  widthToolSelectedPointIdx = -1;
+                  commitDoc(res.nextDoc, 'Expandir traço variável');
+                  notify('Perfil de largura convertido em geometria real.', 'success');
+                }
+              },
+              onExit: () => {
+                widthToolHoverPt = null;
+                widthToolSelectedPointIdx = -1;
+                svgCanvas.setWidthToolOverlay(null);
+                activeTool = 'select';
+                syncAllViews();
+              },
+            });
+          })()
         : activeTool === 'livePattern'
         ? buildLivePatternContextBar({
             activeTool,
@@ -5705,6 +6029,16 @@ function bootstrapStudio() {
     syncSelectionDial();
     renderMobileTextPill();
     renderPropertiesFloating();
+    if (activeTool === 'widthTool') {
+      syncWidthToolOverlay();
+    } else {
+      widthToolHoverPt = null;
+      svgCanvas.setWidthToolOverlay(null);
+    }
+    if (activeTool !== lastSeenActiveTool) {
+      lastSeenActiveTool = activeTool;
+      showSelectedToolToast(activeTool);
+    }
   }
 
   function syncAllViews() {
@@ -5756,7 +6090,7 @@ function bootstrapStudio() {
   canvasHost.append(svgCanvas.el, ocPanelHost, pfPanelHost, selectionDialCtrl.el, mobileTextPillHost, propsFloatingHost);
   centerCol.append(canvasHost, resizerY, dockHost);
   workspace.append(railHost, leftLayersHost, centerCol, resizerX, inspectorHost);
-  shell.append(svgInput, imgInput, vidInput, topbarHost, workspace, mobileBarHost, mobileSheetHost, toastEl);
+  shell.append(svgInput, imgInput, vidInput, topbarHost, workspace, mobileBarHost, mobileSheetHost, toastEl, toolToastEl);
   mount.innerHTML = '';
   mount.appendChild(shell);
 
@@ -5768,133 +6102,516 @@ function bootstrapStudio() {
     }
   });
 
-  // Helper: convert client pointer position to document world coords
+  // Helper: convert client pointer position to document world coords using live canvas CTM
   const clientToWorld = (clientX, clientY) => {
+    if (typeof svgCanvas.clientToWorld === 'function') {
+      return svgCanvas.clientToWorld(clientX, clientY);
+    }
     const svgNode = svgCanvas.el.querySelector('svg');
     const rect = (svgNode || svgCanvas.el).getBoundingClientRect();
-    const curDoc = getActiveDoc();
-    const vp = curDoc?.viewport || { zoom: 1, panX: 0, panY: 0 };
-    const z = Math.max(0.05, Number(vp.zoom) || 1);
+    const z = Math.max(0.05, Number(zoom) || 1);
     return {
-      x: (clientX - rect.left - (vp.panX || 0)) / z,
-      y: (clientY - rect.top - (vp.panY || 0)) / z,
+      x: (clientX - rect.left - (pan?.x || 0)) / z,
+      y: (clientY - rect.top - (pan?.y || 0)) / z,
     };
   };
 
   // Interactive handlers for Path Eraser, Live Paint, and Width Tool
+  // Automatic multi-touch recognition: tracks all simultaneous active pointers
+  // so 2+ finger gestures immediately abort tool drawing and hand off to native pinch-to-zoom/pan.
+  const activeToolPointers = new Map(); // pointerId -> { x, y, type }
+  let pinchBlockedUntilZero = false;
   let toolGesture = null;
+  let eraserLastCursorPt = null;
+  const syncEraserOverlay = (cursorPt, points = [], isDragging = false) => {
+    const affectedIds = (isDragging && points.length > 0)
+      ? findEraserAffectedIds(getActiveDoc(), selectedIds, points, pathEraserConfig)
+      : [];
+    svgCanvas.setPathEraserOverlay({
+      cursorPt,
+      points,
+      radius: pathEraserConfig.radius,
+      hardness: pathEraserConfig.hardness,
+      mode: pathEraserConfig.mode,
+      affectedIds,
+      isDragging,
+    });
+  };
+
+  const releaseToolPointerCapture = (pointerId) => {
+    if (pointerId == null) return;
+    try { svgCanvas.el.releasePointerCapture(pointerId); } catch {}
+  };
+
+  const getWidthToolTargetId = (doc) => {
+    if (!doc?.objects) return null;
+    return selectedIds.find((id) => {
+      const o = doc.objects[id];
+      return o && (o.kind === 'path' || o.kind === 'shape') && o.visible !== false;
+    }) || null;
+  };
+
+  const syncWidthToolOverlay = ({ docOverride = null, activeIndex = -1, dragKind = null, readOut = null } = {}) => {
+    if (activeTool !== 'widthTool') {
+      svgCanvas.setWidthToolOverlay(null);
+      return;
+    }
+    const doc = docOverride || getActiveDoc();
+    const tid = getWidthToolTargetId(doc);
+    const obj = tid ? doc?.objects?.[tid] : null;
+    if (!obj) {
+      svgCanvas.setWidthToolOverlay(widthToolHoverPt ? {
+        spineD: '',
+        handles: [],
+        hoverPoint: widthToolHoverPt,
+        selectedIndex: -1,
+        activeIndex: -1,
+        dragKind: null,
+        readOut: null,
+      } : null);
+      return;
+    }
+    const spine = sampleObjectSpineWorld(doc, obj, 18);
+    const handles = getWidthProfileHandlesWorld(doc, obj);
+    svgCanvas.setWidthToolOverlay({
+      spineD: spine?.svgD || '',
+      handles,
+      hoverPoint: dragKind ? null : widthToolHoverPt,
+      selectedIndex: widthToolSelectedPointIdx,
+      activeIndex,
+      dragKind,
+      readOut,
+    });
+  };
+
+  const abortToolGestureForPinch = () => {
+    if (toolGesture) {
+      const g = toolGesture;
+      toolGesture = null;
+      releaseToolPointerCapture(g.pointerId);
+      if (g.kind === 'pathEraser') {
+        eraserLastCursorPt = null;
+        svgCanvas.setPathEraserOverlay(null);
+      } else if (g.kind === 'widthTool' && g.baseDoc) {
+        liveDoc(g.baseDoc);
+        syncWidthToolOverlay({ docOverride: g.baseDoc });
+      }
+    } else if (activeTool === 'pathEraser') {
+      eraserLastCursorPt = null;
+      svgCanvas.setPathEraserOverlay(null);
+    } else if (activeTool === 'widthTool') {
+      widthToolHoverPt = null;
+      syncWidthToolOverlay();
+    }
+  };
+
+  const resetAllToolPointers = () => {
+    activeToolPointers.clear();
+    pinchBlockedUntilZero = false;
+    abortToolGestureForPinch();
+  };
+
+  const applyLivePaintAtPoint = (pt) => {
+    const curDoc = getActiveDoc();
+    if (livePaintCells.length === 0 && selectedIds.length > 0) {
+      const res = computeLivePaintCells(curDoc, selectedIds, livePaintConfig);
+      livePaintCells = res.ok ? res.cells : [];
+      svgCanvas.setLivePaintPreviewCells(livePaintCells);
+    }
+    const cell = findLivePaintCellAtPoint(livePaintCells, pt);
+    if (cell) {
+      const targetRef = selectedIds.length === 1 && curDoc.objects[selectedIds[0]]?.kind === 'group'
+        ? selectedIds[0]
+        : selectedIds;
+      const nextDoc = applyLivePaintFillToDoc(curDoc, targetRef, cell.id, livePaintCells, livePaintConfig.fillColor);
+      cell.fill = { type: 'solid', color: livePaintConfig.fillColor, opacity: 1 };
+      svgCanvas.setLivePaintPreviewCells(livePaintCells);
+      commitDoc(nextDoc, 'Preencher região (Live Paint)');
+      notify('Região preenchida!', 'success');
+    } else {
+      notify('Clique dentro de uma região fechada dos objetos selecionados.', 'info');
+    }
+  };
+
+  svgCanvas.el.addEventListener('pointerleave', (e) => {
+    if (e.pointerType !== 'touch' && activeTool === 'pathEraser' && !toolGesture) {
+      eraserLastCursorPt = null;
+      svgCanvas.setPathEraserOverlay(null);
+    }
+  });
+
+  // Track every simultaneous pointer entering the canvas stage so pointer count is always exact
   svgCanvas.el.addEventListener('pointerdown', (e) => {
+    const svgNode = svgCanvas.el.querySelector('svg');
+    if (svgNode && !svgNode.contains(e.target)) return;
+
+    activeToolPointers.set(e.pointerId, { x: e.clientX, y: e.clientY, type: e.pointerType });
+
+    // Do NOT call e.stopPropagation() here so svgCanvas.js's capture-phase listener
+    // always receives every finger and can run native 2-finger pinch-to-zoom/pan.
+    if (activeToolPointers.size >= 2) {
+      pinchBlockedUntilZero = true;
+      abortToolGestureForPinch();
+      return;
+    }
+
+    if (pinchBlockedUntilZero) return;
     if (activeTool !== 'pathEraser' && activeTool !== 'livePaint' && activeTool !== 'widthTool') return;
-    if (e.button !== 0) return;
+    if (e.pointerType === 'mouse' && e.button !== 0) return;
+
     const pt = clientToWorld(e.clientX, e.clientY);
 
     if (activeTool === 'livePaint') {
-      e.stopPropagation();
       e.preventDefault();
-      const curDoc = getActiveDoc();
-      if (livePaintCells.length === 0 && selectedIds.length > 0) {
-        const res = computeLivePaintCells(curDoc, selectedIds, livePaintConfig);
-        livePaintCells = res.ok ? res.cells : [];
-      }
-      const cell = findLivePaintCellAtPoint(livePaintCells, pt);
-      if (cell) {
-        const targetRef = selectedIds.length === 1 && curDoc.objects[selectedIds[0]]?.kind === 'group'
-          ? selectedIds[0]
-          : selectedIds;
-        const nextDoc = applyLivePaintFillToDoc(curDoc, targetRef, cell.id, livePaintCells, livePaintConfig.fillColor);
-        cell.fill = { type: 'solid', color: livePaintConfig.fillColor, opacity: 1 };
-        commitDoc(nextDoc, 'Preencher região (Live Paint)');
-        notify('Região preenchida!', 'success');
+      if (e.pointerType === 'touch') {
+        // Defer touch Live Paint tap until clean single-finger pointerup so a 2-finger pinch never fills accidentally
+        toolGesture = {
+          kind: 'livePaint',
+          pointerId: e.pointerId,
+          startClient: { x: e.clientX, y: e.clientY },
+          startPt: pt,
+          moved: false,
+        };
+        try { svgCanvas.el.setPointerCapture(e.pointerId); } catch {}
       } else {
-        notify('Clique dentro de uma região fechada dos objetos selecionados.', 'info');
+        applyLivePaintAtPoint(pt);
       }
       return;
     }
 
     if (activeTool === 'pathEraser') {
-      e.stopPropagation();
       e.preventDefault();
-      toolGesture = { kind: 'pathEraser', points: [pt] };
+      eraserLastCursorPt = pt;
+      toolGesture = {
+        kind: 'pathEraser',
+        pointerId: e.pointerId,
+        startPt: pt,
+        points: [pt],
+      };
+      syncEraserOverlay(pt, toolGesture.points, true);
       try { svgCanvas.el.setPointerCapture(e.pointerId); } catch {}
       return;
     }
 
     if (activeTool === 'widthTool') {
       const curDoc = getActiveDoc();
-      const targetId = selectedIds.find((id) => {
-        const o = curDoc.objects[id];
-        return o && (o.kind === 'path' || o.kind === 'shape');
-      });
-      if (!targetId) {
-        notify('Selecione uma forma ou caminho vetorial primeiro.', 'info');
+      const hitRad = (device === 'mobile' || e.pointerType === 'touch' ? 22 : 12) / Math.max(0.15, Number(zoom) || 1);
+      let targetId = getWidthToolTargetId(curDoc);
+      let obj = targetId ? curDoc.objects[targetId] : null;
+
+      // 1) First check existing width control handles on the active object
+      if (obj) {
+        const handles = getWidthProfileHandlesWorld(curDoc, obj);
+        for (const h of handles) {
+          const dLeft = Math.hypot(pt.x - h.leftPt.x, pt.y - h.leftPt.y);
+          const dRight = Math.hypot(pt.x - h.rightPt.x, pt.y - h.rightPt.y);
+          const dCenter = Math.hypot(pt.x - h.center.x, pt.y - h.center.y);
+          let hitKind = null;
+          if (dLeft <= hitRad && dLeft <= dRight && dLeft <= dCenter + 2 / Math.max(0.25, zoom)) hitKind = 'left';
+          else if (dRight <= hitRad && dRight <= dCenter + 2 / Math.max(0.25, zoom)) hitKind = 'right';
+          else if (dCenter <= hitRad) hitKind = 'center';
+
+          if (hitKind) {
+            e.preventDefault();
+            widthToolSelectedPointIdx = h.index;
+            widthToolHoverPt = null;
+            const startProj = (pt.x - h.center.x) * h.normal.x + (pt.y - h.center.y) * h.normal.y;
+            toolGesture = {
+              kind: 'widthTool',
+              subKind: hitKind, // 'left' | 'right' | 'center'
+              pointerId: e.pointerId,
+              targetId,
+              pointIndex: h.index,
+              t: h.t,
+              anchorCenter: h.center,
+              worldNormal: h.normal,
+              startProj,
+              origWidthLeft: h.widthLeft,
+              origWidthRight: h.widthRight,
+              baseDoc: cloneDeep(curDoc),
+            };
+            syncWidthToolOverlay({
+              docOverride: curDoc,
+              activeIndex: h.index,
+              dragKind: hitKind,
+            });
+            try { svgCanvas.el.setPointerCapture(e.pointerId); } catch {}
+            renderNodeContextBar();
+            return;
+          }
+        }
+      }
+
+      // 2) Otherwise project onto the active object's stroke — or auto-pick any clicked stroke!
+      let proj = obj ? projectWorldPointOntoStroke(curDoc, obj, pt) : null;
+      const strokeHitTol = Math.max(hitRad * 1.4, (obj?.stroke?.width || 6) * 0.7);
+      if (!proj || proj.worldDist > strokeHitTol) {
+        const picked = findClosestStrokeObjectAtWorld(curDoc, pt, hitRad * 1.7);
+        if (picked) {
+          targetId = picked.objectId;
+          obj = picked.obj;
+          proj = picked.proj;
+          selectedIds = [targetId];
+          widthToolSelectedPointIdx = -1;
+          syncCanvasAndPanels();
+        }
+      }
+
+      if (!obj || !proj) {
+        notify('Clique em um caminho ou forma vetorial para ajustar a largura do traço.', 'info');
         return;
       }
-      e.stopPropagation();
+
       e.preventDefault();
-      const obj = curDoc.objects[targetId];
-      const localPt = worldToLocal(obj, pt);
-      const proj = projectPointOntoPathStroke(obj, localPt);
-      if (proj) {
-        toolGesture = {
-          kind: 'widthTool',
-          targetId,
-          t: proj.t,
-          startSigned: proj.signedDist,
-          baseHalf: Math.max(1, (obj.stroke?.width || 4) * 0.5),
-          baseDoc: cloneDeep(curDoc),
-        };
-        try { svgCanvas.el.setPointerCapture(e.pointerId); } catch {}
-      }
+      widthToolHoverPt = null;
+      const startSigned = (pt.x - proj.center.x) * proj.worldNormal.x + (pt.y - proj.center.y) * proj.worldNormal.y;
+      const nextProf = upsertWidthProfilePoint(obj, proj.t, proj.widthLeft, proj.widthRight);
+      const insertedIdx = nextProf.findIndex((p) => Math.abs(p.t - proj.t) < 0.002);
+      const activeIdx = insertedIdx >= 0 ? insertedIdx : 0;
+      widthToolSelectedPointIdx = activeIdx;
+
+      const baseDoc = cloneDeep(curDoc);
+      const bo = baseDoc.objects[targetId];
+      if (!bo.stroke || bo.stroke.width <= 0) bo.stroke = { ...(bo.stroke || {}), width: 4, color: '#E2E8F0', opacity: 1 };
+      bo.widthProfile = nextProf;
+
+      toolGesture = {
+        kind: 'widthTool',
+        subKind: 'insert',
+        pointerId: e.pointerId,
+        targetId,
+        pointIndex: activeIdx,
+        t: proj.t,
+        anchorCenter: proj.center,
+        worldNormal: proj.worldNormal,
+        startProj: startSigned,
+        origWidthLeft: proj.widthLeft,
+        origWidthRight: proj.widthRight,
+        baseDoc,
+        latestDoc: baseDoc,
+      };
+      liveDoc(baseDoc);
+      syncWidthToolOverlay({
+        docOverride: baseDoc,
+        activeIndex: activeIdx,
+        dragKind: startSigned >= 0 ? 'left' : 'right',
+        readOut: {
+          pt: proj.center,
+          text: `${(proj.widthLeft + proj.widthRight).toFixed(1)} px`,
+        },
+      });
+      try { svgCanvas.el.setPointerCapture(e.pointerId); } catch {}
+      return;
     }
   }, true);
 
   svgCanvas.el.addEventListener('pointermove', (e) => {
-    if (!toolGesture) return;
-    const pt = clientToWorld(e.clientX, e.clientY);
-    if (toolGesture.kind === 'pathEraser') {
-      const last = toolGesture.points[toolGesture.points.length - 1];
-      if (!last || Math.hypot(pt.x - last.x, pt.y - last.y) >= 3) {
-        toolGesture.points.push(pt);
+    if (activeToolPointers.has(e.pointerId)) {
+      activeToolPointers.set(e.pointerId, { x: e.clientX, y: e.clientY, type: e.pointerType });
+    }
+
+    // Two or more simultaneous pointers, or waiting for remaining fingers to lift after a pinch:
+    // keep letting events pass to svgCanvas.js for smooth pinch-zoom/pan.
+    if (activeToolPointers.size >= 2 || pinchBlockedUntilZero) {
+      if (toolGesture) abortToolGestureForPinch();
+      return;
+    }
+
+    if (!toolGesture) {
+      if (activeTool === 'pathEraser' && e.pointerType !== 'touch') {
+        const pt = clientToWorld(e.clientX, e.clientY);
+        eraserLastCursorPt = pt;
+        syncEraserOverlay(pt, [], false);
+      } else if (activeTool === 'widthTool' && e.pointerType !== 'touch') {
+        const pt = clientToWorld(e.clientX, e.clientY);
+        const curDoc = getActiveDoc();
+        const tid = getWidthToolTargetId(curDoc);
+        const obj = tid ? curDoc.objects[tid] : null;
+        if (obj) {
+          const proj = projectWorldPointOntoStroke(curDoc, obj, pt);
+          const hoverTol = Math.max(20 / Math.max(0.25, zoom), (obj.stroke?.width || 4) * 0.85);
+          widthToolHoverPt = proj && proj.worldDist <= hoverTol ? {
+            center: proj.center,
+            leftPt: proj.leftPt,
+            rightPt: proj.rightPt,
+            t: proj.t,
+          } : null;
+        } else {
+          widthToolHoverPt = null;
+        }
+        syncWidthToolOverlay();
+      }
+      return;
+    }
+
+    // Strictly ignore move events from any other pointerId to prevent zigzag jumps
+    if (e.pointerId !== toolGesture.pointerId) return;
+    if (activeTool !== toolGesture.kind) {
+      abortToolGestureForPinch();
+      return;
+    }
+
+    const rawPt = clientToWorld(e.clientX, e.clientY);
+    if (toolGesture.kind === 'livePaint') {
+      if (Math.hypot(e.clientX - toolGesture.startClient.x, e.clientY - toolGesture.startClient.y) > 10) {
+        toolGesture.moved = true;
+      }
+    } else if (toolGesture.kind === 'pathEraser') {
+      if (e.shiftKey && toolGesture.startPt) {
+        const snapped = snapEraserLinePoint(toolGesture.startPt, rawPt, Boolean(e.altKey));
+        toolGesture.points = [toolGesture.startPt, snapped];
+        eraserLastCursorPt = snapped;
+        syncEraserOverlay(snapped, toolGesture.points, true);
+      } else {
+        const minStep = Math.max(1.2, Math.min(4, (pathEraserConfig.radius || 18) * 0.14));
+        const last = toolGesture.points[toolGesture.points.length - 1];
+        if (!last || Math.hypot(rawPt.x - last.x, rawPt.y - last.y) >= minStep) {
+          toolGesture.points.push(rawPt);
+        }
+        eraserLastCursorPt = rawPt;
+        syncEraserOverlay(rawPt, toolGesture.points, true);
       }
     } else if (toolGesture.kind === 'widthTool') {
-      const obj = toolGesture.baseDoc.objects[toolGesture.targetId];
-      if (!obj) return;
-      const localPt = worldToLocal(obj, pt);
-      const proj = projectPointOntoPathStroke(obj, localPt);
-      if (!proj) return;
-      const delta = Math.abs(proj.signedDist) - Math.abs(toolGesture.startSigned);
-      const targetWidth = Math.max(0.5, toolGesture.baseHalf + delta);
-      const side = widthToolConfig.side || 'both';
-      const wL = side === 'right' ? toolGesture.baseHalf : targetWidth;
-      const wR = side === 'left' ? toolGesture.baseHalf : targetWidth;
       const previewDoc = cloneDeep(toolGesture.baseDoc);
       const po = previewDoc.objects[toolGesture.targetId];
+      if (!po) return;
       if (!po.stroke || po.stroke.width <= 0) po.stroke = { ...(po.stroke || {}), width: 4, color: '#E2E8F0', opacity: 1 };
-      po.widthProfile = upsertWidthProfilePoint(po, toolGesture.t, wL, wR);
-      toolGesture.latestDoc = previewDoc;
-      liveDoc(previewDoc);
+
+      if (toolGesture.subKind === 'center') {
+        const proj = projectWorldPointOntoStroke(previewDoc, po, rawPt);
+        if (!proj) return;
+        let nextT = proj.t;
+        if (e.shiftKey) nextT = Math.round(nextT * 20) / 20;
+        const moved = moveWidthProfilePoint(po, toolGesture.pointIndex, nextT);
+        po.widthProfile = moved.profile;
+        toolGesture.pointIndex = moved.index;
+        widthToolSelectedPointIdx = moved.index;
+        toolGesture.latestDoc = previewDoc;
+        liveDoc(previewDoc);
+        const hList = getWidthProfileHandlesWorld(previewDoc, po);
+        const ah = hList[moved.index];
+        syncWidthToolOverlay({
+          docOverride: previewDoc,
+          activeIndex: moved.index,
+          dragKind: 'center',
+          readOut: ah ? { pt: ah.center, text: `Pos: ${Math.round(ah.t * 100)}%` } : null,
+        });
+      } else {
+        // Project strictly onto the fixed world normal at the anchor point (zero segment-jump glitches!)
+        const curProj = (rawPt.x - toolGesture.anchorCenter.x) * toolGesture.worldNormal.x +
+          (rawPt.y - toolGesture.anchorCenter.y) * toolGesture.worldNormal.y;
+        const deltaMag = Math.abs(curProj) - Math.abs(toolGesture.startProj);
+        const snapVal = (v) => (e.shiftKey ? Math.round(v) : Math.max(0, v));
+
+        const singleSide = e.altKey || widthToolConfig.side === 'left' || widthToolConfig.side === 'right';
+        let wL = toolGesture.origWidthLeft;
+        let wR = toolGesture.origWidthRight;
+
+        if (toolGesture.subKind === 'left') {
+          const nextL = snapVal(Math.max(0, toolGesture.origWidthLeft + (curProj - toolGesture.startProj)));
+          wL = nextL;
+          if (!singleSide) wR = snapVal(Math.max(0, toolGesture.origWidthRight + (curProj - toolGesture.startProj)));
+        } else if (toolGesture.subKind === 'right') {
+          const nextR = snapVal(Math.max(0, toolGesture.origWidthRight - (curProj - toolGesture.startProj)));
+          wR = nextR;
+          if (!singleSide) wL = snapVal(Math.max(0, toolGesture.origWidthLeft - (curProj - toolGesture.startProj)));
+        } else {
+          // Insert drag: symmetric outward drag unless Alt or side mode specifies a single side
+          const effSide = widthToolConfig.side;
+          if (effSide === 'left' || (e.altKey && toolGesture.startProj >= 0)) {
+            wL = snapVal(Math.max(0.25, toolGesture.origWidthLeft + deltaMag));
+          } else if (effSide === 'right' || (e.altKey && toolGesture.startProj < 0)) {
+            wR = snapVal(Math.max(0.25, toolGesture.origWidthRight + deltaMag));
+          } else {
+            wL = snapVal(Math.max(0.25, toolGesture.origWidthLeft + deltaMag));
+            wR = snapVal(Math.max(0.25, toolGesture.origWidthRight + deltaMag));
+          }
+        }
+
+        const updated = updateWidthProfilePointAtIndex(po, toolGesture.pointIndex, { widthLeft: wL, widthRight: wR });
+        po.widthProfile = updated.profile;
+        toolGesture.pointIndex = updated.index;
+        widthToolSelectedPointIdx = updated.index;
+        toolGesture.latestDoc = previewDoc;
+        liveDoc(previewDoc);
+
+        const hList = getWidthProfileHandlesWorld(previewDoc, po);
+        const ah = hList[updated.index];
+        const isAsym = Math.abs(wL - wR) > 0.2;
+        const text = isAsym
+          ? `E:${wL.toFixed(1)} · D:${wR.toFixed(1)}`
+          : `${(wL + wR).toFixed(1)} px`;
+        syncWidthToolOverlay({
+          docOverride: previewDoc,
+          activeIndex: updated.index,
+          dragKind: toolGesture.subKind === 'insert' ? (curProj >= 0 ? 'left' : 'right') : toolGesture.subKind,
+          readOut: ah ? { pt: ah.center, text } : null,
+        });
+      }
     }
   }, true);
 
-  svgCanvas.el.addEventListener('pointerup', (e) => {
-    if (!toolGesture) return;
+  const finishToolGesture = (e, cancelled = false) => {
+    const wasMultiOrBlocked = pinchBlockedUntilZero || activeToolPointers.size >= 2;
+    activeToolPointers.delete(e.pointerId);
+    const shouldReleasePinchLock = activeToolPointers.size === 0;
+
+    if (!toolGesture) {
+      if (shouldReleasePinchLock) pinchBlockedUntilZero = false;
+      return;
+    }
+
+    if (e.pointerId !== toolGesture.pointerId) {
+      if (shouldReleasePinchLock) pinchBlockedUntilZero = false;
+      return;
+    }
+
     const g = toolGesture;
     toolGesture = null;
-    try { svgCanvas.el.releasePointerCapture(e.pointerId); } catch {}
-    if (g.kind === 'pathEraser' && g.points.length >= 1) {
-      const res = applyPathEraserToDoc(getActiveDoc(), selectedIds, g.points, pathEraserConfig);
-      if (res.ok) {
-        selectedIds = res.selectedIds;
-        commitDoc(res.nextDoc, 'Apagar segmentos de caminho');
-        notify(
-          res.erasedCount > 0 ? `${res.erasedCount} objeto(s) apagado(s), ${res.modifiedCount} cortado(s).` : `${res.modifiedCount} caminho(s) cortado(s).`,
-          'success'
-        );
+    releaseToolPointerCapture(e.pointerId);
+    if (shouldReleasePinchLock) pinchBlockedUntilZero = false;
+
+    const aborted = cancelled || wasMultiOrBlocked || activeTool !== g.kind;
+
+    if (g.kind === 'livePaint') {
+      if (!aborted && !g.moved && g.startPt) {
+        applyLivePaintAtPoint(g.startPt);
       }
-    } else if (g.kind === 'widthTool' && g.latestDoc) {
-      commitDoc(g.latestDoc, 'Ajustar largura do traço');
+    } else if (g.kind === 'pathEraser') {
+      const hoverPt = !aborted && e.pointerType !== 'touch' ? eraserLastCursorPt : null;
+      if (hoverPt) syncEraserOverlay(hoverPt, [], false);
+      else svgCanvas.setPathEraserOverlay(null);
+      if (!aborted && g.points.length >= 1) {
+        const res = applyPathEraserToDoc(getActiveDoc(), selectedIds, g.points, pathEraserConfig);
+        if (res.ok) {
+          selectedIds = res.selectedIds;
+          commitDoc(res.nextDoc, pathEraserConfig.mode === 'segment' ? 'Apagar segmentos de caminho' : 'Apagar com borracha');
+          const msg = res.erasedCount > 0 && res.modifiedCount > 0
+            ? `${res.erasedCount} objeto(s) apagado(s), ${res.modifiedCount} editado(s).`
+            : res.erasedCount > 0
+              ? `${res.erasedCount} objeto(s) apagado(s).`
+              : `${res.modifiedCount} objeto(s) editado(s).`;
+          notify(msg, 'success');
+        }
+      }
+    } else if (g.kind === 'widthTool') {
+      if (!aborted && g.latestDoc) {
+        commitDoc(g.latestDoc, g.subKind === 'center' ? 'Mover ponto de largura' : 'Ajustar largura do traço');
+      } else if (aborted && g.baseDoc) {
+        liveDoc(g.baseDoc);
+        syncWidthToolOverlay({ docOverride: g.baseDoc });
+      } else {
+        syncWidthToolOverlay();
+      }
     }
-  }, true);
+  };
+
+  window.addEventListener('pointerup', (e) => finishToolGesture(e, false), true);
+  window.addEventListener('pointercancel', (e) => finishToolGesture(e, true), true);
+  window.addEventListener('blur', resetAllToolPointers);
+  document.addEventListener('visibilitychange', () => {
+    if (document.hidden) resetAllToolPointers();
+  });
 
   // Drag-and-drop Asset Library insertion directly onto canvas
   canvasHost.addEventListener('dragover', (e) => {
@@ -6080,6 +6797,105 @@ function bootstrapStudio() {
       envelopeConfig = { ...envelopeConfig, meshPoints: null, cornerPoints: null };
       activeTool = 'select';
       syncAllViews();
+      return;
+    }
+    if (activeTool === 'pathEraser' && e.key === 'Escape') {
+      e.preventDefault();
+      eraserLastCursorPt = null;
+      svgCanvas.setPathEraserOverlay(null);
+      activeTool = 'select';
+      syncAllViews();
+      return;
+    }
+    if ((activeTool === 'livePaint' || activeTool === 'widthTool' || activeTool === 'livePattern' || activeTool === 'textOnPath') && e.key === 'Escape') {
+      e.preventDefault();
+      if (activeTool === 'livePaint') svgCanvas.setLivePaintPreviewCells([]);
+      if (activeTool === 'widthTool') {
+        widthToolHoverPt = null;
+        widthToolSelectedPointIdx = -1;
+        svgCanvas.setWidthToolOverlay(null);
+      }
+      activeTool = 'select';
+      syncAllViews();
+      return;
+    }
+    if (activeTool === 'widthTool' && !mod && (e.key === 'Delete' || e.key === 'Backspace') && widthToolSelectedPointIdx >= 0) {
+      e.preventDefault();
+      const curDoc = getActiveDoc();
+      const tid = getWidthToolTargetId(curDoc);
+      if (tid) {
+        const next = cloneDeep(curDoc);
+        const o = next.objects[tid];
+        if (o?.widthProfile) {
+          const res = removeWidthProfilePoint(o, widthToolSelectedPointIdx);
+          if (res) {
+            o.widthProfile = res;
+            widthToolSelectedPointIdx = Math.min(widthToolSelectedPointIdx, res.length - 1);
+          } else {
+            delete o.widthProfile;
+            widthToolSelectedPointIdx = -1;
+          }
+          commitDoc(next, 'Remover ponto de largura');
+        }
+      }
+      return;
+    }
+    if (activeTool === 'widthTool' && !mod && (e.key === '[' || e.key === ']') && widthToolSelectedPointIdx >= 0) {
+      e.preventDefault();
+      const curDoc = getActiveDoc();
+      const tid = getWidthToolTargetId(curDoc);
+      if (tid) {
+        const next = cloneDeep(curDoc);
+        const o = next.objects[tid];
+        const pts = ensureWidthProfilePoints(o);
+        const pt = pts[widthToolSelectedPointIdx];
+        if (pt) {
+          const step = e.shiftKey ? 2 : 0.5;
+          const delta = e.key === ']' ? step : -step;
+          const res = updateWidthProfilePointAtIndex(o, widthToolSelectedPointIdx, {
+            widthLeft: Math.max(0, pt.widthLeft + delta),
+            widthRight: Math.max(0, pt.widthRight + delta),
+          });
+          o.widthProfile = res.profile;
+          widthToolSelectedPointIdx = res.index;
+          commitDoc(next, 'Ajustar largura do ponto');
+        }
+      }
+      return;
+    }
+    if (activeTool === 'pathEraser' && !mod && (e.key === '[' || e.key === ']')) {
+      e.preventDefault();
+      const step = pathEraserConfig.radius <= 12 ? 2 : 4;
+      const nextRadius = e.key === ']'
+        ? Math.min(120, Math.round(pathEraserConfig.radius + step))
+        : Math.max(4, Math.round(pathEraserConfig.radius - step));
+      pathEraserConfig = { ...pathEraserConfig, radius: nextRadius };
+      renderNodeContextBar();
+      if (eraserLastCursorPt) {
+        syncEraserOverlay(eraserLastCursorPt, toolGesture?.kind === 'pathEraser' ? toolGesture.points : [], toolGesture?.kind === 'pathEraser');
+      }
+      return;
+    }
+    if (!mod && e.shiftKey && !e.altKey && e.key.toLowerCase() === 'e') {
+      e.preventDefault();
+      if (textEdit) {
+        svgCanvas.flushTypingCommit();
+        textEdit = null;
+      }
+      activeTool = 'pathEraser';
+      renderToolRail();
+      syncCanvasAndPanels();
+      return;
+    }
+    if (!mod && e.shiftKey && !e.altKey && e.key.toLowerCase() === 'w') {
+      e.preventDefault();
+      if (textEdit) {
+        svgCanvas.flushTypingCommit();
+        textEdit = null;
+      }
+      activeTool = 'widthTool';
+      renderToolRail();
+      syncCanvasAndPanels();
       return;
     }
     if (e.key === 'Escape' && (isolatedItem || isolatedGroupId)) {
@@ -6364,6 +7180,13 @@ function bootstrapStudio() {
         envelopeKey = '';
         envelopeSelKey = '';
         envelopeDocRef = null;
+      }
+      if (activeTool === 'pathEraser' && mapped !== 'pathEraser') {
+        eraserLastCursorPt = null;
+        svgCanvas.setPathEraserOverlay(null);
+      }
+      if (activeTool === 'livePaint' && mapped !== 'livePaint') {
+        svgCanvas.setLivePaintPreviewCells([]);
       }
       activeTool = mapped;
       if (mapped === 'shapeBuilder') {
