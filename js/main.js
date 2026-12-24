@@ -42,6 +42,8 @@ import { importImageFile, importVideoFile } from './import/mediaImporter.js';
 import { importSvgString } from './import/svgImporter.js';
 import { decompressSvgzBuffer } from './import/svgXmlStore.js';
 import { openSvgXmlEditorModal } from './ui/svgXmlEditorModal.js';
+import { openPixelStudioModal } from './pixel/pixelEditorModal.js';
+import { buildVectorObjectsFromPixelResult } from './pixel/pixelToVectorDrawable.js';
 import {
   createMaskGroup,
   deleteObjectsByIds,
@@ -3419,6 +3421,45 @@ function bootstrapStudio() {
     e.target.value = '';
   });
 
+  function launchPixelStudio() {
+    const doc = getActiveDoc();
+    const art = doc?.artboards?.find((a) => a.id === doc.activeArtboardId) ?? doc?.artboards?.[0];
+    if (!doc || !art) {
+      notify('Nenhuma prancha ativa disponível.', 'warning');
+      return;
+    }
+    openPixelStudioModal({
+      doc,
+      artboard: art,
+      onInsertObjects: (vdResult, targetArt) => {
+        const curDoc = getActiveDoc();
+        const activeLayer = curDoc.layers.find((l) => l.id === curDoc.activeLayerId) ?? curDoc.layers[0];
+        if (!activeLayer) return;
+        const objs = buildVectorObjectsFromPixelResult(vdResult, targetArt || art, activeLayer.id);
+        if (!objs || objs.length === 0) return;
+
+        let next = cloneDeep(curDoc);
+        const targetLayer = next.layers.find((l) => l.id === activeLayer.id) ?? next.layers[0];
+        const newIds = [];
+        for (const obj of objs) {
+          next.objects[obj.id] = obj;
+          targetLayer.objectIds.push(obj.id);
+          newIds.push(obj.id);
+        }
+        if (newIds.length > 1) {
+          const grouped = groupObjects(next, newIds, `Pixel ${vdResult.resourceName || 'Art'}`);
+          next = grouped.nextDoc;
+          selectedIds = grouped.groupId ? [grouped.groupId] : newIds;
+        } else {
+          selectedIds = newIds;
+        }
+        commitDoc(next, `Inserir Pixel Studio (${vdResult.width}×${vdResult.height})`);
+        notify(`Vetor pixelado (${vdResult.stats.pathCount} paths) inserido na prancha!`, 'success');
+      },
+      onNotify: notify,
+    });
+  }
+
   // Renderers
   function buildMenuItem(label, action, extraClass = '') {
     return el(
@@ -3529,6 +3570,7 @@ function bootstrapStudio() {
               },
               onNotify: notify,
             })),
+            buildMenuItem('Pixel Studio (Vector Drawable)...', () => launchPixelStudio(), 'accent'),
             buildMenuItem('Importar Imagem', () => imgInput.click()),
             buildMenuItem('Importar Vídeo', () => vidInput.click()),
             el('div', { className: 'menu-sep' }),
@@ -3999,7 +4041,8 @@ function bootstrapStudio() {
             buildMenuItem('Importar Imagem (PNG/JPG/WebP)...', () => imgInput.click()),
             buildMenuItem('Importar Vídeo...', () => vidInput.click()),
             el('div', { className: 'menu-sep' }),
-            buildMenuItem('Exportar (SVG / SVGZ / PNG / JPG / WebP / PDF)...', () => openExportModal({ doc: activeDoc, selectedIds, onNotify: notify }), 'accent')
+            buildMenuItem('Pixel Studio (Pixel → Vector Drawable)...', () => launchPixelStudio(), 'accent'),
+            buildMenuItem('Exportar (SVG / SVGZ / PNG / JPG / WebP / PDF)...', () => openExportModal({ doc: activeDoc, selectedIds, onNotify: notify, onOpenPixelStudio: launchPixelStudio }), 'accent')
           );
         } else if (id === 'editar') {
           dd.append(
@@ -4396,7 +4439,7 @@ function bootstrapStudio() {
         'button',
         {
           className: 'studio-btn primary',
-          onClick: () => openExportModal({ doc: activeDoc, selectedIds, onNotify: notify }),
+          onClick: () => openExportModal({ doc: activeDoc, selectedIds, onNotify: notify, onOpenPixelStudio: launchPixelStudio }),
         },
         [icon('download', 14), 'Exportar']
       )
@@ -4493,6 +4536,20 @@ function bootstrapStudio() {
       );
       list.appendChild(btn);
     });
+    list.appendChild(el('div', { className: 'rail-sep', style: { width: '20px', height: '1px', background: 'var(--border-subtle)', margin: '4px auto' } }));
+    list.appendChild(
+      el(
+        'button',
+        {
+          className: 'tool-btn',
+          'data-tool': 'pixelStudio',
+          title: 'Pixel Studio (Pixel → Android Vector Drawable)',
+          'aria-label': 'Abrir Pixel Studio',
+          onClick: () => launchPixelStudio(),
+        },
+        icon('grid', 16)
+      )
+    );
     railHost.appendChild(list);
 
     if (!isMobile) {
@@ -4576,7 +4633,7 @@ function bootstrapStudio() {
         'button',
         {
           className: 'mobile-shortcut-btn',
-          onClick: () => openExportModal({ doc: getActiveDoc(), selectedIds, onNotify: notify }),
+          onClick: () => openExportModal({ doc: getActiveDoc(), selectedIds, onNotify: notify, onOpenPixelStudio: launchPixelStudio }),
         },
         [icon('download', 20), el('span', {}, 'Exportar')]
       ),

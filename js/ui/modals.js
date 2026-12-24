@@ -447,7 +447,7 @@ function buildScopedSvgPreviewDoc(doc, selectedIds) {
   };
 }
 
-export function openExportModal({ doc, selectedIds = [], onNotify }) {
+export function openExportModal({ doc, selectedIds = [], onNotify, onOpenPixelStudio = null }) {
   const activeArt = doc.artboards.find((a) => a.id === doc.activeArtboardId) ?? doc.artboards[0];
   const hasSelection = Array.isArray(selectedIds) && selectedIds.length > 0;
 
@@ -1055,6 +1055,23 @@ export function openExportModal({ doc, selectedIds = [], onNotify }) {
           resPreviewPath,
         ])
       );
+
+      if (typeof onOpenPixelStudio === 'function') {
+        settingsCol.appendChild(
+          el(
+            'button',
+            {
+              className: 'studio-btn',
+              style: { width: '100%', justifyContent: 'center', marginTop: '2px' },
+              onClick: () => {
+                close();
+                onOpenPixelStudio();
+              },
+            },
+            [icon('grid', 14), 'Abrir Pixel Studio (Pixel a Pixel)']
+          )
+        );
+      }
 
       const scopeOpts = [
         el('option', { value: 'active' }, `Prancheta ativa (${activeArt.name})`),
