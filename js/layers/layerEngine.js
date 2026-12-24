@@ -1505,7 +1505,29 @@ export function createMaskGroup(doc, selectedIds, maskKind = 'clip', maskAtTop =
   if (!selectedIds || selectedIds.length < 2) {
     return { nextDoc: doc, error: 'Selecione 2 ou mais objetos (o objeto máscara + conteúdo).' };
   }
-  const orderedIds = maskAtTop ? [selectedIds[selectedIds.length - 1], ...selectedIds.slice(0, -1)] : [...selectedIds];
+  let orderedIds = [...selectedIds];
+  if (maskAtTop && doc?.layers) {
+    const zOrder = new Map();
+    let idx = 0;
+    const walk = (ids) => {
+      (ids || []).forEach((oid) => {
+        zOrder.set(oid, idx++);
+        const o = doc.objects?.[oid];
+        if (o?.kind === 'group' && Array.isArray(o.childIds)) walk(o.childIds);
+      });
+    };
+    const walkLayer = (layer) => {
+      if (!layer) return;
+      walk(layer.objectIds);
+      (layer.childLayerIds || []).forEach((cid) => {
+        const sub = (doc.layers || []).find((l) => l.id === cid);
+        if (sub) walkLayer(sub);
+      });
+    };
+    (doc.layers || []).filter((l) => !l.parentLayerId).forEach(walkLayer);
+    const sorted = [...selectedIds].sort((a, b) => (zOrder.get(a) ?? 0) - (zOrder.get(b) ?? 0));
+    orderedIds = [sorted[sorted.length - 1], ...sorted.slice(0, -1)];
+  }
   const res = groupObjects(doc, orderedIds, maskKind === 'opacity' ? 'Máscara de Opacidade' : 'Máscara de Recorte');
   const next = res.nextDoc;
   const grp = next.objects[res.groupId];
@@ -1513,11 +1535,13 @@ export function createMaskGroup(doc, selectedIds, maskKind = 'clip', maskAtTop =
     if (maskKind === 'opacity') {
       grp.hasOpacityMask = true;
       grp.hasClipMask = false;
-      grp.opacityMaskConfig = { inverted: false, intensity: 1, mode: 'luminance' };
+      grp.opacityMaskConfig = { inverted: false, intensity: 1, mode: 'luminance', feather: 0 };
     } else {
       grp.hasClipMask = true;
       grp.hasOpacityMask = false;
+      grp.clipMaskConfig = { feather: 0 };
     }
+    grp.showMaskOutline = false;
   }
   return {
     nextDoc: normalizeLayerTree(next),
@@ -1526,13 +1550,64 @@ export function createMaskGroup(doc, selectedIds, maskKind = 'clip', maskAtTop =
   };
 }
 
+export function switchMaskMode(doc, groupId, targetKind = 'clip') {
+  const next = normalizeLayerTree(cloneDeep(doc));
+  const grp = next.objects[groupId];
+  if (!grp || grp.kind !== 'group') return { nextDoc: doc };
+  const prevFeather = Number(
+    grp.hasOpacityMask
+      ? (grp.opacityMaskConfig?.feather ?? 0)
+      : (grp.clipMaskConfig?.feather ?? 0)
+  ) || 0;
+  if (targetKind === 'opacity') {
+    grp.hasOpacityMask = true;
+    grp.hasClipMask = false;
+    grp.opacityMaskConfig = {
+      inverted: false,
+      intensity: 1,
+      mode: 'luminance',
+      ...(grp.opacityMaskConfig || {}),
+      feather: prevFeather,
+    };
+    return { nextDoc: next, label: 'Converter para Máscara de Opacidade' };
+  }
+  if (targetKind === 'clip') {
+    grp.hasClipMask = true;
+    grp.hasOpacityMask = false;
+    grp.clipMaskConfig = {
+      ...(grp.clipMaskConfig || {}),
+      feather: prevFeather,
+    };
+    return { nextDoc: next, label: 'Converter para Máscara de Recorte' };
+  }
+  grp.hasClipMask = false;
+  grp.hasOpacityMask = false;
+  grp.showMaskOutline = false;
+  return { nextDoc: next, label: 'Desativar máscara do grupo' };
+}
+
+export function setMaskObjectFromChild(doc, groupId, childId) {
+  const next = normalizeLayerTree(cloneDeep(doc));
+  const grp = next.objects[groupId];
+  if (!grp || grp.kind !== 'group' || !Array.isArray(grp.childIds) || grp.childIds.length < 2) {
+    return { nextDoc: doc };
+  }
+  if (!grp.childIds.includes(childId) || grp.childIds[0] === childId) {
+    return { nextDoc: doc };
+  }
+  grp.childIds = [childId, ...grp.childIds.filter((id) => id !== childId)];
+  return { nextDoc: next, label: 'Definir objeto como máscara' };
+}
+
 export function releaseMaskGroup(doc, groupId) {
   const next = normalizeLayerTree(cloneDeep(doc));
   const grp = next.objects[groupId];
   if (!grp || grp.kind !== 'group') return { nextDoc: doc };
   grp.hasClipMask = false;
   grp.hasOpacityMask = false;
+  grp.showMaskOutline = false;
   delete grp.opacityMaskConfig;
+  delete grp.clipMaskConfig;
   return ungroupObjects(next, [groupId]);
 }
 

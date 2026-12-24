@@ -3,10 +3,16 @@ import { getCollectDescendants } from '../core/objectManager.js';
 import { exportArtboardToSvg, resolveColorWithVars } from '../export/svgExporter.js';
 import { getObjectBBox, pointInPolygon, samplePathPoints } from '../geometry/math.js';
 import { worldToLocal } from '../geometry/nodeEngine.js';
+import {
+  applyAffineToPoint,
+  computeCumulativeWorldMatrix,
+  computeObjectWorldAabb,
+} from '../geometry/liquidGlassEngine.js';
 import { getSubpaths, shapeToAnchors } from '../geometry/pathParser.js';
 import { normalizeTextConfig, resolveRunStyle } from '../typography/richTextEngine.js';
 import { hitTestTextPosition, layoutTextBox } from '../typography/textRenderer.js';
 import { getPatternColors } from '../pattern/patternEngine.js';
+import { sampleAdgsColorAtLocalPoint } from '../adgs/adgsRenderer.js';
 import {
   blendRgbaOver,
   clampAlpha,
@@ -126,16 +132,84 @@ function windingNumber(pt, polygon) {
   return wn;
 }
 
+function invertAffine(m) {
+  if (!m) return null;
+  const [a, b, c, d, e, f] = m;
+  const det = a * d - b * c;
+  if (!Number.isFinite(det) || Math.abs(det) < 1e-8) return null;
+  const invDet = 1 / det;
+  return [
+    d * invDet,
+    -b * invDet,
+    -c * invDet,
+    a * invDet,
+    (c * f - d * e) * invDet,
+    (b * e - a * f) * invDet,
+  ];
+}
+
+export function worldToObjectLocal(obj, worldPt, doc = null) {
+  if (!obj || !worldPt) return { x: 0, y: 0 };
+  if (doc) {
+    const cumMat = computeCumulativeWorldMatrix(obj, doc, 0, 0);
+    const inv = invertAffine(cumMat);
+    if (inv) {
+      return applyAffineToPoint(inv, worldPt);
+    }
+  }
+  return worldToLocal(obj, worldPt);
+}
+
+function isObjectEffectivelyVisible(obj, doc) {
+  if (!obj || obj.visible === false) return false;
+  if (!doc?.objects) return true;
+  const seen = new Set([obj.id]);
+  let parentId = obj.parentId;
+  while (parentId && !seen.has(parentId)) {
+    seen.add(parentId);
+    const p = doc.objects[parentId];
+    if (!p) break;
+    if (p.visible === false) return false;
+    parentId = p.parentId;
+  }
+  return true;
+}
+
+function isPointInsideClipAncestors(obj, worldPt, doc) {
+  if (!obj || !doc?.objects) return true;
+  const seen = new Set([obj.id]);
+  let childId = obj.id;
+  let parentId = obj.parentId;
+  while (parentId && !seen.has(parentId)) {
+    seen.add(parentId);
+    const parent = doc.objects[parentId];
+    if (!parent) break;
+    if (parent.hasClipMask && Array.isArray(parent.childIds) && parent.childIds.length > 1) {
+      const maskId = parent.childIds[0];
+      if (childId === maskId) return false; // mask object itself is not rendered
+      const maskObj = doc.objects[maskId];
+      if (maskObj) {
+        const maskGeo = hitTestObjectGeometry(maskObj, worldPt, doc);
+        if (!maskGeo.onFill && !maskGeo.hit) return false;
+      }
+    }
+    childId = parent.id;
+    parentId = parent.parentId;
+  }
+  return true;
+}
+
 /**
  * Exact transform-aware geometric hit-testing against local shape/path/text/image geometry.
- * Distinguishes interior fill hits from stroke-rim hits and rejects empty AABB corners.
+ * Uses cumulative ancestor group affine matrix inversion so nested/rotated/skewed/flipped
+ * objects hit at their exact rendered position.
  */
 export function hitTestObjectGeometry(obj, worldPt, doc = null) {
   if (!obj || !worldPt || obj.visible === false || obj.kind === 'group') {
     return { hit: false, onFill: false, onStroke: false, edgeDist: Infinity, localPt: { x: 0, y: 0 } };
   }
 
-  const localPt = worldToLocal(obj, worldPt);
+  const localPt = worldToObjectLocal(obj, worldPt, doc);
   const w = Math.max(0, obj.transform?.width || 0);
   const h = Math.max(0, obj.transform?.height || 0);
   const strokeWidth = Math.max(0, obj.stroke?.width || 0);
@@ -293,7 +367,7 @@ export function inspectVectorObjectProperties(obj, worldPt, options = {}) {
   const hitTargetHint = typeof options === 'object' && options !== null ? options.hitTargetHint || null : null;
   const onReady = typeof options === 'object' && options !== null ? options.onReady || null : null;
 
-  const localPt = hitGeo?.localPt || worldToLocal(obj, worldPt);
+  const localPt = hitGeo?.localPt || worldToObjectLocal(obj, worldPt, doc);
   const w = Math.max(1, obj.transform?.width || 1);
   const h = Math.max(1, obj.transform?.height || 1);
   const overallOp = clampAlpha(obj.opacity ?? objOpacity ?? 1);
@@ -390,6 +464,31 @@ export function inspectVectorObjectProperties(obj, worldPt, options = {}) {
         label: obj.fill.type === 'radial' ? 'Gradiente Radial' : 'Gradiente Linear',
         rgba: { ...gRgba, a: clampAlpha(gRgba.a * (obj.fill.opacity ?? 1) * overallOp) },
       });
+    } else if (obj.fill.type === 'deformable') {
+      const adgsRgba = sampleAdgsColorAtLocalPoint(obj, localPt, obj.fill.adgs);
+      if (adgsRgba) {
+        properties.push({
+          propKind: 'fill',
+          sourceKind: 'vector-adgs',
+          label: obj.fill.adgs?.blockAverage ? 'Gradiente Deformável (Blocos)' : 'Gradiente Deformável',
+          rgba: {
+            r: adgsRgba.r,
+            g: adgsRgba.g,
+            b: adgsRgba.b,
+            a: clampAlpha((adgsRgba.a ?? 1) * (obj.fill.opacity ?? 1) * overallOp),
+          },
+        });
+      } else {
+        const fallbackStops = obj.fill.adgs?.stops || obj.fill.gradientStops || [];
+        const fallbackCol = fallbackStops[0]?.color || obj.fill.color || '#8B5CF6';
+        const fNorm = normalizeSvgColorAndOpacity(fallbackCol, (fallbackStops[0]?.opacity ?? 1) * (obj.fill.opacity ?? 1) * overallOp);
+        properties.push({
+          propKind: 'fill',
+          sourceKind: 'vector-adgs',
+          label: 'Gradiente Deformável',
+          rgba: fNorm.rgba,
+        });
+      }
     } else if (obj.fill.type === 'pattern') {
       const complexPat = obj.fill.patternId ? (doc?.patterns?.[obj.fill.patternId] || obj.fill.patternSnapshot) : null;
       if (complexPat) {
@@ -478,12 +577,25 @@ export function inspectVectorObjectAtClientPoint(doc, clientX, clientY, worldPt,
     const els = document.elementsFromPoint(clientX, clientY);
     for (const node of els) {
       if (!node || typeof node.closest !== 'function') continue;
-      if (node.closest('.eyedropper-loupe') || node.closest('.floating-pill')) continue;
+      if (
+        node.closest('.eyedropper-loupe') ||
+        node.closest('.eyedropper-studio-bar') ||
+        node.closest('.canvas-fab-dock') ||
+        node.closest('.floating-pill') ||
+        node.closest('.node-ctx-bar') ||
+        node.closest('.sel-dial-dock') ||
+        node.closest('.props-floating-panel') ||
+        node.closest('.oc-floating-panel') ||
+        node.closest('.pf-floating-panel')
+      ) {
+        continue;
+      }
       const objWrap = node.closest('[data-obj-id]');
       if (objWrap && !objWrap.hasAttribute('data-mask-for')) {
         const oid = objWrap.getAttribute('data-obj-id');
         const candidate = getEffectiveObj ? getEffectiveObj(oid, doc) : doc.objects?.[oid];
-        if (candidate && candidate.visible !== false && candidate.kind !== 'group') {
+        if (candidate && isObjectEffectivelyVisible(candidate, doc) && candidate.kind !== 'group') {
+          if (!isPointInsideClipAncestors(candidate, worldPt, doc)) continue;
           const geo = hitTestObjectGeometry(candidate, worldPt, doc);
           // Reject svgObjectNode's invisible 8px hit-slop stroke when point is outside real geometry
           if (!geo.hit && (candidate.kind === 'shape' || candidate.kind === 'path')) {
@@ -503,7 +615,7 @@ export function inspectVectorObjectAtClientPoint(doc, clientX, clientY, worldPt,
               const strokeAttr = node.getAttribute?.('stroke');
               if (
                 geo.onStroke &&
-                (!geo.onFill || (candidate.stroke?.width || 0) >= 2 && geo.edgeDist <= (candidate.stroke?.width || 0) / 2)
+                (!geo.onFill || ((candidate.stroke?.width || 0) >= 2 && geo.edgeDist <= (candidate.stroke?.width || 0) / 2))
               ) {
                 hitTargetHint = 'stroke';
               } else if ((fillAttr === 'none' || fillAttr === 'transparent') && strokeAttr && strokeAttr !== 'none') {
@@ -535,6 +647,8 @@ export function inspectVectorObjectAtClientPoint(doc, clientX, clientY, worldPt,
 export function findTopObjectAtWorldPoint(doc, worldPt, options = {}) {
   if (!doc || !worldPt) return null;
   const { returnGeo = false, getEffectiveObj = null } = options;
+  const hitArt = findArtboardContainingPoint(doc, worldPt);
+  const targetArtId = hitArt?.id || doc.activeArtboardId;
   const orderedIds = [];
   const walkLayer = (layer) => {
     if (!layer || layer.visible === false) return;
@@ -542,10 +656,19 @@ export function findTopObjectAtWorldPoint(doc, worldPt, options = {}) {
       const obj = doc.objects[oid];
       if (!obj || obj.visible === false) return;
       if (obj.kind === 'group') {
-        getCollectDescendants(doc, oid).forEach((did) => {
-          const d = doc.objects[did];
-          if (d && d.kind !== 'group' && d.visible !== false) orderedIds.push(did);
-        });
+        const pushNonMaskLeaves = (grpId) => {
+          const grp = doc.objects[grpId];
+          if (!grp || grp.visible === false || !Array.isArray(grp.childIds)) return;
+          const startIdx = (grp.hasClipMask || grp.hasOpacityMask) && grp.childIds.length > 1 ? 1 : 0;
+          for (let ci = startIdx; ci < grp.childIds.length; ci++) {
+            const cid = grp.childIds[ci];
+            const child = doc.objects[cid];
+            if (!child || child.visible === false) continue;
+            if (child.kind === 'group') pushNonMaskLeaves(cid);
+            else if (isObjectEffectivelyVisible(child, doc)) orderedIds.push(cid);
+          }
+        };
+        pushNonMaskLeaves(oid);
       } else {
         orderedIds.push(oid);
       }
@@ -560,19 +683,22 @@ export function findTopObjectAtWorldPoint(doc, worldPt, options = {}) {
   for (let i = orderedIds.length - 1; i >= 0; i--) {
     const oid = orderedIds[i];
     const obj = getEffectiveObj ? getEffectiveObj(oid, doc) : doc.objects[oid];
-    if (!obj || obj.visible === false || obj.artboardId !== doc.activeArtboardId) continue;
+    if (!obj || !isObjectEffectivelyVisible(obj, doc)) continue;
+    if (obj.artboardId && targetArtId && obj.artboardId !== targetArtId) continue;
 
-    // Quick AABB broadphase reject (generous padding for rotated/skewed objects)
-    const b = getObjectBBox(obj);
-    const diagPad = Math.max(b.width, b.height) * 0.75 + Math.max(4, (obj.stroke?.width || 0) / 2);
+    // Exact world-space AABB broadphase (handles nested groups, rotation, skew, flip)
+    const strokePad = Math.max(4, (obj.stroke?.width || 0) / 2);
+    const wb = computeObjectWorldAabb(obj, doc, 0, 0, strokePad);
     if (
-      worldPt.x < b.cx - diagPad ||
-      worldPt.x > b.cx + diagPad ||
-      worldPt.y < b.cy - diagPad ||
-      worldPt.y > b.cy + diagPad
+      worldPt.x < wb.minX ||
+      worldPt.x > wb.maxX ||
+      worldPt.y < wb.minY ||
+      worldPt.y > wb.maxY
     ) {
       continue;
     }
+
+    if (!isPointInsideClipAncestors(obj, worldPt, doc)) continue;
 
     const geo = hitTestObjectGeometry(obj, worldPt, doc);
     if (geo.hit) {
@@ -695,23 +821,37 @@ export function sampleImageObjectPixel(obj, localPt, options = {}) {
   };
 }
 
-function collectOrderedActiveObjects(doc, getEffectiveObj = null) {
+function collectOrderedActiveObjects(doc, getEffectiveObj = null, targetArtId = null) {
   const ordered = [];
+  const artId = targetArtId || doc.activeArtboardId;
   const walkLayer = (layer) => {
     if (!layer || layer.visible === false) return;
     (layer.objectIds || []).forEach((oid) => {
       const obj = doc.objects?.[oid];
       if (!obj || obj.visible === false) return;
       if (obj.kind === 'group') {
-        getCollectDescendants(doc, oid).forEach((did) => {
-          const d = getEffectiveObj ? getEffectiveObj(did, doc) : doc.objects?.[did];
-          if (d && d.kind !== 'group' && d.visible !== false && d.artboardId === doc.activeArtboardId) {
-            ordered.push(d);
+        const pushNonMaskLeaves = (grpId) => {
+          const grp = doc.objects?.[grpId];
+          if (!grp || grp.visible === false || !Array.isArray(grp.childIds)) return;
+          const startIdx = (grp.hasClipMask || grp.hasOpacityMask) && grp.childIds.length > 1 ? 1 : 0;
+          for (let ci = startIdx; ci < grp.childIds.length; ci++) {
+            const cid = grp.childIds[ci];
+            const rawChild = doc.objects?.[cid];
+            if (!rawChild || rawChild.visible === false) continue;
+            if (rawChild.kind === 'group') {
+              pushNonMaskLeaves(cid);
+            } else {
+              const d = getEffectiveObj ? getEffectiveObj(cid, doc) : rawChild;
+              if (d && isObjectEffectivelyVisible(d, doc) && (!artId || !d.artboardId || d.artboardId === artId)) {
+                ordered.push(d);
+              }
+            }
           }
-        });
+        };
+        pushNonMaskLeaves(oid);
       } else {
         const eff = getEffectiveObj ? getEffectiveObj(oid, doc) : obj;
-        if (eff && eff.visible !== false && eff.artboardId === doc.activeArtboardId) {
+        if (eff && isObjectEffectivelyVisible(eff, doc) && (!artId || !eff.artboardId || eff.artboardId === artId)) {
           ordered.push(eff);
         }
       }
@@ -743,18 +883,19 @@ export function sampleWorldFallback(doc, worldPt, options = {}) {
   let hitCount = 0;
   let topLabel = art ? (art.name || 'Prancheta') : 'Canvas';
 
-  const ordered = collectOrderedActiveObjects(doc, getEffectiveObj);
+  const ordered = collectOrderedActiveObjects(doc, getEffectiveObj, art?.id || doc.activeArtboardId);
   for (const obj of ordered) {
-    const b = getObjectBBox(obj);
-    const diagPad = Math.max(b.width, b.height) * 0.75 + Math.max(4, (obj.stroke?.width || 0) / 2);
+    const strokePad = Math.max(4, (obj.stroke?.width || 0) / 2);
+    const wb = computeObjectWorldAabb(obj, doc, 0, 0, strokePad);
     if (
-      worldPt.x < b.cx - diagPad ||
-      worldPt.x > b.cx + diagPad ||
-      worldPt.y < b.cy - diagPad ||
-      worldPt.y > b.cy + diagPad
+      worldPt.x < wb.minX ||
+      worldPt.x > wb.maxX ||
+      worldPt.y < wb.minY ||
+      worldPt.y > wb.maxY
     ) {
       continue;
     }
+    if (!isPointInsideClipAncestors(obj, worldPt, doc)) continue;
     const geo = hitTestObjectGeometry(obj, worldPt, doc);
     if (!geo.hit) continue;
     const props = inspectVectorObjectProperties(obj, worldPt, { doc, hitGeo: geo, onReady });
@@ -807,10 +948,8 @@ export function createCompositeSampler() {
 
     const width = Math.max(1, Math.round(art.width * scale));
     const height = Math.max(1, Math.round(art.height * scale));
-    const prevImageData = existing?.docRef === doc ? existing.imageData : null;
-    const prevEntryScale = existing?.docRef === doc ? existing.scale : scale;
-    const prevWidth = existing?.docRef === doc ? existing.width : width;
-    const prevHeight = existing?.docRef === doc ? existing.height : height;
+    const exactScaleX = width / Math.max(1, art.width);
+    const exactScaleY = height / Math.max(1, art.height);
 
     const parsedBg = parseColorString(art.background || '#FFFFFF', 1);
     const artBgRgba = parsedBg.ok ? { r: parsedBg.r, g: parsedBg.g, b: parsedBg.b, a: parsedBg.a } : { r: 255, g: 255, b: 255, a: 1 };
@@ -819,6 +958,8 @@ export function createCompositeSampler() {
       docRef: doc,
       updatedAt: doc.updatedAt,
       scale,
+      scaleX: exactScaleX,
+      scaleY: exactScaleY,
       width,
       height,
       artX: art.x,
@@ -826,17 +967,21 @@ export function createCompositeSampler() {
       artBgRgba,
       canvas: existing?.canvas || document.createElement('canvas'),
       ctx: null,
-      imageData: prevImageData,
-      imageDataScale: prevImageData ? prevEntryScale : scale,
-      imageDataWidth: prevImageData ? prevWidth : width,
-      imageDataHeight: prevImageData ? prevHeight : height,
+      // Never reuse stale pixel buffer from a different document revision
+      imageData: null,
+      imageDataDocRef: null,
+      imageDataUpdatedAt: null,
+      imageDataScaleX: exactScaleX,
+      imageDataScaleY: exactScaleY,
+      imageDataWidth: width,
+      imageDataHeight: height,
       loading: true,
       callbacks: onReady ? [onReady] : [],
     };
     cache.set(art.id, entry);
 
     try {
-      const svgString = exportArtboardToSvg(doc, art, { transparent: true });
+      const svgString = exportArtboardToSvg(doc, art, { transparent: true, preview: true });
       const blob = new Blob([svgString], { type: 'image/svg+xml;charset=utf-8' });
       const url = URL.createObjectURL(blob);
       const img = new Image();
@@ -852,7 +997,10 @@ export function createCompositeSampler() {
             ctx.drawImage(img, 0, 0, width, height);
             cur.ctx = ctx;
             cur.imageData = ctx.getImageData(0, 0, width, height);
-            cur.imageDataScale = scale;
+            cur.imageDataDocRef = doc;
+            cur.imageDataUpdatedAt = doc.updatedAt;
+            cur.imageDataScaleX = exactScaleX;
+            cur.imageDataScaleY = exactScaleY;
             cur.imageDataWidth = width;
             cur.imageDataHeight = height;
           }
@@ -888,6 +1036,14 @@ export function createCompositeSampler() {
     );
   }
 
+  function hasFreshRaster(entry, doc) {
+    return Boolean(
+      entry?.imageData &&
+      entry.imageDataDocRef === doc &&
+      entry.imageDataUpdatedAt === doc.updatedAt
+    );
+  }
+
   function readPixelFromEntry(entry, px, py) {
     if (!entry?.imageData) return null;
     const w = entry.imageDataWidth || entry.width;
@@ -904,33 +1060,35 @@ export function createCompositeSampler() {
   }
 
   function worldToPixelIndex(entry, worldPt) {
-    const s = entry.imageDataScale || entry.scale || 1;
-    const px = Math.floor((worldPt.x - entry.artX) * s);
-    const py = Math.floor((worldPt.y - entry.artY) * s);
-    return { px, py, scale: s, cellWorldSize: 1 / s };
+    const sx = entry.imageDataScaleX || entry.scaleX || entry.scale || 1;
+    const sy = entry.imageDataScaleY || entry.scaleY || entry.scale || 1;
+    const px = Math.floor((worldPt.x - entry.artX) * sx);
+    const py = Math.floor((worldPt.y - entry.artY) * sy);
+    return { px, py, scale: sx, scaleX: sx, scaleY: sy, cellWorldSize: 1 / sx, cellWorldSizeY: 1 / sy };
   }
 
   function sampleCanvasPoint(doc, worldPt, { mode = 'visible', sampleSize = 5, zoom = 1, preserveAlpha = false, onReady = null } = {}) {
     const containingArt = findArtboardContainingPoint(doc, worldPt);
     const entry = containingArt ? ensureArtboardRaster(doc, containingArt, { zoom, onReady }) : null;
-    if (!containingArt || !entry?.imageData) {
+    if (!containingArt || !hasFreshRaster(entry, doc)) {
       const fb = sampleWorldFallback(doc, worldPt, { preserveAlpha, onReady });
+      const fallbackCell = Math.max(0.25, 1 / Math.max(0.25, Number(zoom) || 1));
       return {
         rgba: { r: fb.r, g: fb.g, b: fb.b, a: fb.a },
         hex: formatHex(fb, { includeHash: true }),
         mode,
         sampleSize,
-        cellWorldSize: 1,
+        cellWorldSize: fallbackCell,
         centerWorld: worldPt,
         sourceLabel: fb.sourceLabel,
       };
     }
 
     const bgRgba = entry.artBgRgba || { r: 255, g: 255, b: 255, a: 1 };
-    const { px: cx, py: cy, scale, cellWorldSize } = worldToPixelIndex(entry, worldPt);
+    const { px: cx, py: cy, scale, cellWorldSize, cellWorldSizeY } = worldToPixelIndex(entry, worldPt);
     const centerWorld = {
       x: entry.artX + (cx + 0.5) * cellWorldSize,
-      y: entry.artY + (cy + 0.5) * cellWorldSize,
+      y: entry.artY + (cy + 0.5) * cellWorldSizeY,
     };
 
     if (mode === 'average') {
@@ -999,12 +1157,13 @@ export function createCompositeSampler() {
     }
 
     const fb = sampleWorldFallback(doc, worldPt, { preserveAlpha, onReady });
+    const fallbackCell = Math.max(0.25, 1 / Math.max(0.25, Number(zoom) || 1));
     return {
       rgba: { r: fb.r, g: fb.g, b: fb.b, a: fb.a },
       hex: formatHex(fb, { includeHash: true }),
       mode,
       sampleSize: 1,
-      cellWorldSize: 1,
+      cellWorldSize: fallbackCell,
       centerWorld: worldPt,
       sourceLabel: fb.sourceLabel,
     };
@@ -1017,7 +1176,7 @@ export function createCompositeSampler() {
     };
     const art = findArtboardForPoint(doc, mid);
     const entry = art ? ensureArtboardRaster(doc, art, { zoom }) : null;
-    if (!entry?.imageData) {
+    if (!hasFreshRaster(entry, doc)) {
       const fb = sampleWorldFallback(doc, mid);
       const rgba = { r: fb.r, g: fb.g, b: fb.b, a: fb.a };
       return {
@@ -1029,13 +1188,14 @@ export function createCompositeSampler() {
       };
     }
 
-    const s = entry.imageDataScale || entry.scale || 1;
+    const sx = entry.imageDataScaleX || entry.scaleX || entry.scale || 1;
+    const sy = entry.imageDataScaleY || entry.scaleY || entry.scale || 1;
     const w = entry.imageDataWidth || entry.width;
     const h = entry.imageDataHeight || entry.height;
-    const xStart = Math.max(0, Math.floor((Math.min(worldRect.x1, worldRect.x2) - entry.artX) * s));
-    const yStart = Math.max(0, Math.floor((Math.min(worldRect.y1, worldRect.y2) - entry.artY) * s));
-    const xEnd = Math.min(w - 1, Math.floor((Math.max(worldRect.x1, worldRect.x2) - entry.artX) * s));
-    const yEnd = Math.min(h - 1, Math.floor((Math.max(worldRect.y1, worldRect.y2) - entry.artY) * s));
+    const xStart = Math.max(0, Math.floor((Math.min(worldRect.x1, worldRect.x2) - entry.artX) * sx));
+    const yStart = Math.max(0, Math.floor((Math.min(worldRect.y1, worldRect.y2) - entry.artY) * sy));
+    const xEnd = Math.min(w - 1, Math.floor((Math.max(worldRect.x1, worldRect.x2) - entry.artX) * sx));
+    const yEnd = Math.min(h - 1, Math.floor((Math.max(worldRect.y1, worldRect.y2) - entry.artY) * sy));
 
     const spanW = Math.max(1, xEnd - xStart + 1);
     const spanH = Math.max(1, yEnd - yStart + 1);
@@ -1072,7 +1232,7 @@ export function createCompositeSampler() {
       hex: formatHex(rgba, { includeHash: true }),
       palette: quantizeAndExtractPalette(samples, { maxColors, threshold }),
       pixelCount: count,
-      sourceLabel: `Área (${Math.round(spanW / s)}×${Math.round(spanH / s)}px)`,
+      sourceLabel: `Área (${Math.round(spanW / sx)}×${Math.round(spanH / sy)}px)`,
     };
   }
 
@@ -1081,30 +1241,34 @@ export function createCompositeSampler() {
     const size = radiusPx * 2 + 1;
     const art = findArtboardContainingPoint(doc, worldPt);
     const entry = art ? ensureArtboardRaster(doc, art, { zoom, onReady }) : null;
-    const s = entry?.imageData ? (entry.imageDataScale || entry.scale || 1) : 1;
-    const cellWorldSize = 1 / s;
-    const cx = entry?.imageData ? Math.floor((worldPt.x - entry.artX) * s) : 0;
-    const cy = entry?.imageData ? Math.floor((worldPt.y - entry.artY) * s) : 0;
-    const centerWorld = entry?.imageData
-      ? { x: entry.artX + (cx + 0.5) * cellWorldSize, y: entry.artY + (cy + 0.5) * cellWorldSize }
+    const fresh = hasFreshRaster(entry, doc);
+    const fallbackCell = Math.max(0.25, 1 / Math.max(0.25, Number(zoom) || 1));
+    const sx = fresh ? (entry.imageDataScaleX || entry.scaleX || entry.scale || 1) : (1 / fallbackCell);
+    const sy = fresh ? (entry.imageDataScaleY || entry.scaleY || entry.scale || 1) : (1 / fallbackCell);
+    const cellWorldSize = 1 / sx;
+    const cellWorldSizeY = 1 / sy;
+    const cx = fresh ? Math.floor((worldPt.x - entry.artX) * sx) : 0;
+    const cy = fresh ? Math.floor((worldPt.y - entry.artY) * sy) : 0;
+    const centerWorld = fresh
+      ? { x: entry.artX + (cx + 0.5) * cellWorldSize, y: entry.artY + (cy + 0.5) * cellWorldSizeY }
       : { x: worldPt.x, y: worldPt.y };
 
     const grid = [];
     for (let dy = -radiusPx; dy <= radiusPx; dy++) {
       const row = [];
       for (let dx = -radiusPx; dx <= radiusPx; dx++) {
-        const px = entry?.imageData ? readPixelFromEntry(entry, cx + dx, cy + dy) : null;
+        const px = fresh ? readPixelFromEntry(entry, cx + dx, cy + dy) : null;
         if (px) {
           row.push(px);
         } else {
-          const wx = entry?.imageData ? entry.artX + (cx + dx + 0.5) * cellWorldSize : worldPt.x + dx;
-          const wy = entry?.imageData ? entry.artY + (cy + dy + 0.5) * cellWorldSize : worldPt.y + dy;
+          const wx = fresh ? entry.artX + (cx + dx + 0.5) * cellWorldSize : worldPt.x + dx * cellWorldSize;
+          const wy = fresh ? entry.artY + (cy + dy + 0.5) * cellWorldSizeY : worldPt.y + dy * cellWorldSizeY;
           row.push(sampleWorldFallback(doc, { x: wx, y: wy }));
         }
       }
       grid.push(row);
     }
-    return { size, radiusPx, grid, cellWorldSize, scale: s, centerWorld, worldPt };
+    return { size, radiusPx, grid, cellWorldSize, scale: sx, centerWorld, worldPt };
   }
 
   return {
@@ -1270,26 +1434,29 @@ export function computeOddLoupeCellCount(loupeZoom = 8, maxCells = 25, cssSize =
  * Uses DPR-scaled Canvas 2D and strictly odd cell grids for exact center-pixel targeting.
  */
 export function createPrecisionLoupeOverlay(hostEl) {
-  const CSS_SIZE = 120;
+  let lastCssSize = 124;
   const wrap = el('div', { className: 'eyedropper-loupe hidden', 'aria-hidden': 'true' });
   const canvas = el('canvas', {
-    width: String(CSS_SIZE),
-    height: String(CSS_SIZE),
+    width: String(lastCssSize),
+    height: String(lastCssSize),
     className: 'eyedropper-loupe-canvas',
   });
+  const zoomBadgeEl = el('span', { className: 'eyedropper-loupe-zoom font-mono-num' }, '8×');
+  const ringEl = el('div', { className: 'eyedropper-loupe-ring' }, [canvas, zoomBadgeEl]);
+
   const swatchEl = el('div', { className: 'eyedropper-loupe-swatch' });
+  const swatchWrapEl = el('div', { className: 'eyedropper-loupe-swatch-wrap' }, swatchEl);
   const hexEl = el('div', { className: 'eyedropper-loupe-hex font-mono-num' }, '#8B5CF6');
-  const coordsEl = el('div', { className: 'eyedropper-loupe-coords font-mono-num' }, 'X 0 · Y 0');
+  const coordsEl = el('div', { className: 'eyedropper-loupe-coords font-mono-num' }, '0, 0');
   const metaEl = el('div', { className: 'eyedropper-loupe-meta font-mono-num' }, 'RGB 139, 92, 246');
   const sourceEl = el('div', { className: 'eyedropper-loupe-source' }, 'Cor visível');
 
   const hud = el('div', { className: 'eyedropper-loupe-hud' }, [
-    el('div', { className: 'eyedropper-loupe-hud-top' }, [swatchEl, hexEl]),
-    coordsEl,
-    metaEl,
+    el('div', { className: 'eyedropper-loupe-hud-top' }, [swatchWrapEl, hexEl]),
+    el('div', { className: 'eyedropper-loupe-hud-sub' }, [metaEl, coordsEl]),
     sourceEl,
   ]);
-  wrap.append(canvas, hud);
+  wrap.append(ringEl, hud);
   hostEl.appendChild(wrap);
 
   function show({
@@ -1297,6 +1464,7 @@ export function createPrecisionLoupeOverlay(hostEl) {
     clientY,
     worldPt = null,
     isTouch = false,
+    isSampling = false,
     loupeZoom = 8,
     captureMode = 'visible',
     sampleSize = 5,
@@ -1307,25 +1475,53 @@ export function createPrecisionLoupeOverlay(hostEl) {
     const lx = clientX - rect.left;
     const ly = clientY - rect.top;
 
-    // Smart non-occluding placement (on touch, float well above finger contact)
-    const loupeW = 142;
-    const loupeH = 192;
-    let posX = isTouch ? lx - loupeW / 2 : lx + 24;
-    let posY = isTouch ? ly - loupeH - 42 : ly - loupeH / 2;
+    // Adapt loupe diameter cleanly to viewport size (desktop, tablet, compact mobile)
+    const minDim = Math.max(220, Math.min(rect.width || 360, rect.height || 520));
+    const cssSize = Math.round(
+      Math.max(88, Math.min(isTouch ? 124 : 136, minDim * (isTouch ? 0.28 : 0.22)))
+    );
+    lastCssSize = cssSize;
+    ringEl.style.width = `${cssSize}px`;
+    ringEl.style.height = `${cssSize}px`;
+    canvas.style.width = `${cssSize - 10}px`;
+    canvas.style.height = `${cssSize - 10}px`;
+    const drawSize = Math.max(76, cssSize - 10);
 
-    if (posX < 8) posX = 8;
-    if (posX + loupeW > rect.width - 8) {
-      posX = isTouch ? Math.max(8, rect.width - loupeW - 8) : Math.max(8, lx - loupeW - 24);
+    // Smart non-occluding placement (on touch, float cleanly above finger contact)
+    const loupeW = Math.max(132, cssSize + 18);
+    const loupeH = cssSize + 72;
+    const margin = 8;
+    const gap = isTouch ? 44 : 22;
+
+    let posX = isTouch ? lx - loupeW / 2 : lx + gap;
+    let posY = isTouch ? ly - loupeH - gap : ly - loupeH / 2;
+
+    if (posX < margin) posX = margin;
+    if (posX + loupeW > rect.width - margin) {
+      posX = isTouch
+        ? Math.max(margin, rect.width - loupeW - margin)
+        : Math.max(margin, lx - loupeW - gap);
     }
-    if (posY < 8) posY = isTouch ? Math.min(rect.height - loupeH - 8, ly + 44) : 8;
-    if (posY + loupeH > rect.height - 8) posY = Math.max(8, rect.height - loupeH - 8);
+    if (posY < margin) {
+      posY = isTouch
+        ? Math.min(Math.max(margin, rect.height - loupeH - margin), ly + gap)
+        : margin;
+    }
+    if (posY + loupeH > rect.height - margin) {
+      posY = Math.max(margin, rect.height - loupeH - margin);
+    }
 
+    wrap.style.width = `${loupeW}px`;
     wrap.style.transform = `translate3d(${Math.round(posX)}px, ${Math.round(posY)}px, 0)`;
+    wrap.dataset.sampling = String(Boolean(isSampling));
+    wrap.dataset.touch = String(Boolean(isTouch));
     wrap.classList.remove('hidden');
+
+    zoomBadgeEl.textContent = `${loupeZoom}×`;
 
     // Render HiDPI-crisp magnified pixel grid with strictly odd cellCount
     const dpr = typeof window !== 'undefined' ? Math.min(3, Math.max(1, window.devicePixelRatio || 1)) : 1;
-    const targetPx = Math.round(CSS_SIZE * dpr);
+    const targetPx = Math.round(drawSize * dpr);
     if (canvas.width !== targetPx || canvas.height !== targetPx) {
       canvas.width = targetPx;
       canvas.height = targetPx;
@@ -1335,16 +1531,16 @@ export function createPrecisionLoupeOverlay(hostEl) {
     if (ctx && gridData?.grid?.length) {
       ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
       const n = gridData.size;
-      const cellCount = computeOddLoupeCellCount(loupeZoom, n, CSS_SIZE);
+      const cellCount = computeOddLoupeCellCount(loupeZoom, n, drawSize);
       const start = Math.floor((n - cellCount) / 2);
-      const cellSize = CSS_SIZE / cellCount;
+      const cellSize = drawSize / cellCount;
 
-      ctx.clearRect(0, 0, CSS_SIZE, CSS_SIZE);
+      ctx.clearRect(0, 0, drawSize, drawSize);
       // Checkerboard base for alpha visibility
       const chk = 8;
-      for (let y = 0; y < CSS_SIZE; y += chk) {
-        for (let x = 0; x < CSS_SIZE; x += chk) {
-          ctx.fillStyle = ((x / chk + y / chk) % 2 === 0) ? '#272932' : '#1b1d24';
+      for (let y = 0; y < drawSize; y += chk) {
+        for (let x = 0; x < drawSize; x += chk) {
+          ctx.fillStyle = ((x / chk + y / chk) % 2 === 0) ? '#2b2e3a' : '#1b1d26';
           ctx.fillRect(x, y, chk, chk);
         }
       }
@@ -1364,14 +1560,14 @@ export function createPrecisionLoupeOverlay(hostEl) {
 
       // Crisp sub-pixel grid lines
       ctx.strokeStyle = 'rgba(255,255,255,0.14)';
-      ctx.lineWidth = 0.65;
+      ctx.lineWidth = 0.6;
       for (let i = 1; i < cellCount; i++) {
         const p = Math.round(i * cellSize * dpr) / dpr;
         ctx.beginPath();
         ctx.moveTo(p, 0);
-        ctx.lineTo(p, CSS_SIZE);
+        ctx.lineTo(p, drawSize);
         ctx.moveTo(0, p);
-        ctx.lineTo(CSS_SIZE, p);
+        ctx.lineTo(drawSize, p);
         ctx.stroke();
       }
 
@@ -1385,22 +1581,22 @@ export function createPrecisionLoupeOverlay(hostEl) {
       const ry = (centerIdx - halfK) * cellSize;
       const rw = kernel * cellSize;
 
-      // Subtle center crosshairs inside loupe ring leading toward target cell
-      const midPx = CSS_SIZE / 2;
-      ctx.strokeStyle = 'rgba(255,255,255,0.38)';
+      // Center crosshairs inside loupe ring leading toward target cell
+      const midPx = drawSize / 2;
+      ctx.strokeStyle = 'rgba(255,255,255,0.42)';
       ctx.lineWidth = 1;
       ctx.beginPath();
       ctx.moveTo(midPx, 2);
       ctx.lineTo(midPx, Math.max(2, ry - 2));
-      ctx.moveTo(midPx, Math.min(CSS_SIZE - 2, ry + rw + 2));
-      ctx.lineTo(midPx, CSS_SIZE - 2);
+      ctx.moveTo(midPx, Math.min(drawSize - 2, ry + rw + 2));
+      ctx.lineTo(midPx, drawSize - 2);
       ctx.moveTo(2, midPx);
       ctx.lineTo(Math.max(2, rx - 2), midPx);
-      ctx.moveTo(Math.min(CSS_SIZE - 2, rx + rw + 2), midPx);
-      ctx.lineTo(CSS_SIZE - 2, midPx);
+      ctx.moveTo(Math.min(drawSize - 2, rx + rw + 2), midPx);
+      ctx.lineTo(drawSize - 2, midPx);
       ctx.stroke();
 
-      ctx.strokeStyle = 'rgba(0, 0, 0, 0.9)';
+      ctx.strokeStyle = 'rgba(0, 0, 0, 0.92)';
       ctx.lineWidth = 2.6;
       ctx.strokeRect(rx, ry, rw, rw);
       ctx.strokeStyle = '#FFFFFF';
@@ -1410,15 +1606,17 @@ export function createPrecisionLoupeOverlay(hostEl) {
 
     const pt = sample?.worldPt || worldPt;
     if (pt) {
-      coordsEl.textContent = `X ${pt.x.toFixed(1)} · Y ${pt.y.toFixed(1)}`;
+      coordsEl.textContent = `${Math.round(pt.x)}, ${Math.round(pt.y)}`;
     }
 
     if (sample?.rgba) {
       const { r, g, b, a } = sample.rgba;
-      swatchEl.style.background = `rgba(${r}, ${g}, ${b}, ${a ?? 1})`;
+      const cssRgba = `rgba(${r}, ${g}, ${b}, ${a ?? 1})`;
+      swatchEl.style.background = cssRgba;
+      ringEl.style.setProperty('--ed-live-color', cssRgba);
       hexEl.textContent = sample.hex || formatHex(sample.rgba, { includeHash: true });
-      metaEl.textContent = a < 0.999 ? `RGBA ${r},${g},${b} · ${Math.round(a * 100)}%` : `RGB ${r}, ${g}, ${b}`;
-      sourceEl.textContent = sample.sourceLabel || 'Conta-Gotas';
+      metaEl.textContent = (a ?? 1) < 0.999 ? `${r},${g},${b} · ${Math.round(a * 100)}%` : `${r}, ${g}, ${b}`;
+      sourceEl.textContent = sample.sourceLabel || 'Cor visível';
     }
   }
 

@@ -618,17 +618,27 @@ export function importSvgString(svgContent, artboardId, layerId, originX = 0, or
       hasOpacityMask: !isClip,
       clipMaskConfig: isClip ? { clipPathUnits: 'userSpaceOnUse' } : undefined,
       opacityMaskConfig: !isClip
-        ? {
-            mode: maskTypeAttr === 'alpha' ? 'alpha' : 'luminance',
-            inverted: false,
-            intensity: 1,
-            maskUnits: refEl.getAttribute('maskUnits') || 'userSpaceOnUse',
-            maskContentUnits: 'userSpaceOnUse',
-            x: refEl.getAttribute('x') || '-10%',
-            y: refEl.getAttribute('y') || '-10%',
-            width: refEl.getAttribute('width') || '120%',
-            height: refEl.getAttribute('height') || '120%',
-          }
+        ? (() => {
+            const rawMaskUnits = refEl.getAttribute('maskUnits');
+            const cfg = {
+              mode: maskTypeAttr === 'alpha' ? 'alpha' : 'luminance',
+              inverted: false,
+              intensity: 1,
+              maskContentUnits: 'userSpaceOnUse',
+            };
+            if (rawMaskUnits) cfg.maskUnits = rawMaskUnits;
+            const rawX = refEl.getAttribute('x');
+            const rawY = refEl.getAttribute('y');
+            const rawW = refEl.getAttribute('width');
+            const rawH = refEl.getAttribute('height');
+            if (rawMaskUnits === 'userSpaceOnUse') {
+              if (rawX !== null) cfg.x = rawX;
+              if (rawY !== null) cfg.y = rawY;
+              if (rawW !== null) cfg.width = rawW;
+              if (rawH !== null) cfg.height = rawH;
+            }
+            return cfg;
+          })()
         : undefined,
       artboardId,
       layerId,

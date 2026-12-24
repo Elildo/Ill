@@ -1757,12 +1757,100 @@ html.liquid-glass-heavy .xml-tok-val { color: #4ade80; }
 .xml-status-err { color: var(--danger); font-weight: 600; }
 .xml-status-warn { color: var(--warning); }
 
-/* Bottom-Right Floating Properties Button & Popover */
-.props-fab-btn {
+/* Bottom-Right Floating Quick Actions + Properties Dock */
+.canvas-fab-dock {
   position: absolute;
   right: 16px;
   bottom: 16px;
   z-index: 34;
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  pointer-events: none;
+}
+
+.canvas-fab-dock > * {
+  pointer-events: auto;
+}
+
+.quick-fab-group {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  padding: 3px;
+  height: 40px;
+  border-radius: 11px;
+  background: var(--glass-elevated);
+  backdrop-filter: blur(14px);
+  -webkit-backdrop-filter: blur(14px);
+  border: 1px solid var(--border-strong);
+  box-shadow: var(--shadow-md), inset 0 1px 0 var(--hairline-inner);
+}
+
+.quick-fab-btn {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 34px;
+  height: 32px;
+  border-radius: 8px;
+  border: 1px solid transparent;
+  background: transparent;
+  color: var(--text-primary);
+  cursor: pointer;
+  transition: background-color 120ms ease, color 120ms ease, border-color 120ms ease, transform 100ms ease, opacity 120ms ease;
+}
+
+.quick-fab-btn:hover:not(:disabled) {
+  background: var(--bg-hover);
+  border-color: var(--border-subtle);
+}
+
+.quick-fab-btn:active:not(:disabled) {
+  transform: scale(0.94);
+}
+
+.quick-fab-btn[data-active="true"] {
+  background: var(--accent-primary);
+  color: #ffffff;
+  border-color: rgba(255, 255, 255, 0.2);
+  box-shadow: 0 4px 14px var(--accent-glow);
+}
+
+.quick-fab-btn.is-danger:hover:not(:disabled) {
+  background: rgba(239, 68, 68, 0.14);
+  color: var(--danger);
+  border-color: rgba(239, 68, 68, 0.35);
+}
+
+.quick-fab-btn:disabled {
+  opacity: 0.34;
+  cursor: not-allowed;
+}
+
+.quick-fab-color-dot {
+  position: absolute;
+  right: 4px;
+  bottom: 4px;
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  border: 1.5px solid var(--bg-surface);
+  box-shadow: 0 1px 3px rgba(0, 0, 0, 0.45);
+  pointer-events: none;
+}
+
+:is(html.liquid-glass, html.liquid-glass-heavy) .quick-fab-group {
+  background: var(--lg-surface-heavy);
+  backdrop-filter: var(--lg-blur-heavy);
+  -webkit-backdrop-filter: var(--lg-blur-heavy);
+  border-color: var(--lg-card-border);
+  box-shadow: var(--shadow-md), var(--lg-specular);
+}
+
+.props-fab-btn {
+  position: relative;
   display: inline-flex;
   align-items: center;
   justify-content: center;

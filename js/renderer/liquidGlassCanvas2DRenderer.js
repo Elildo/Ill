@@ -30,6 +30,8 @@ export class LiquidGlassCanvas2DRenderer {
     this.backdropBufCtx = this.backdropBuf ? this.backdropBuf.getContext('2d') : null;
     this.refractBuf = typeof document !== 'undefined' ? document.createElement('canvas') : null;
     this.refractBufCtx = this.refractBuf ? this.refractBuf.getContext('2d') : null;
+    this.pixelBuf = typeof document !== 'undefined' ? document.createElement('canvas') : null;
+    this.pixelBufCtx = this.pixelBuf ? this.pixelBuf.getContext('2d') : null;
     this.lightCache = new Map();
   }
 
@@ -184,15 +186,15 @@ export class LiquidGlassCanvas2DRenderer {
       const invE = (mc * mf - md * me) * invDet;
       const invF = (mb * me - ma * mf) * invDet;
 
-      wctx.save();
+      const pixPx = Math.max(0, Number(cfg.pixelate) || 0);
+      const pixOp = clamp(Number(cfg.pixelateOpacity ?? 1.0), 0, 1);
+      const usePixelate = pixPx >= 1.5 && pixOp > 0.005 && this.pixelBuf && this.pixelBufCtx;
       const blurPx = (lowComplexity ? cfg.blur * 0.42 : cfg.blur * 0.62) * resScale;
       const filterParts = [];
       if (blurPx > 0.4) filterParts.push(`blur(${blurPx.toFixed(1)}px)`);
       if (Math.abs(cfg.saturation - 1) > 0.02) filterParts.push(`saturate(${cfg.saturation.toFixed(2)})`);
       if (Math.abs(cfg.brightness - 1) > 0.02) filterParts.push(`brightness(${cfg.brightness.toFixed(2)})`);
-      if ('filter' in wctx && filterParts.length > 0) {
-        wctx.filter = filterParts.join(' ');
-      }
+
       // Harmonic dome magnification governed by full Snell's Law equation
       const eqOpts = {
         n1: cfg.iorIncident ?? 1.0,
@@ -204,19 +206,74 @@ export class LiquidGlassCanvas2DRenderer {
       const refractMag = 1 + clamp((snellScale / Math.max(40, Math.min(lb.width, lb.height))) * 0.52, -0.30, 0.42);
       const lcx = lb.minX + lb.width * 0.5;
       const lcy = lb.minY + lb.height * 0.5;
-      wctx.translate(lw * 0.5, lh * 0.5);
-      wctx.scale(resScale * refractMag, resScale * refractMag);
-      wctx.translate(-lcx, -lcy);
-      wctx.transform(invA, invB, invC, invD, invE, invF);
-      wctx.drawImage(
-        activeBackdrop,
-        activeBackdropRect.x,
-        activeBackdropRect.y,
-        activeBackdropRect.width,
-        activeBackdropRect.height
-      );
-      wctx.restore();
-      if ('filter' in wctx) wctx.filter = 'none';
+
+      if (usePixelate) {
+        // 1. Draw crisp unblurred backdrop first
+        wctx.save();
+        wctx.translate(lw * 0.5, lh * 0.5);
+        wctx.scale(resScale * refractMag, resScale * refractMag);
+        wctx.translate(-lcx, -lcy);
+        wctx.transform(invA, invB, invC, invD, invE, invF);
+        wctx.drawImage(
+          activeBackdrop,
+          activeBackdropRect.x,
+          activeBackdropRect.y,
+          activeBackdropRect.width,
+          activeBackdropRect.height
+        );
+        wctx.restore();
+
+        // 2. Mosaic downscale + nearest-neighbor upscale
+        const cell = Math.max(1.5, pixPx * resScale);
+        const mw = Math.max(1, Math.round(lw / cell));
+        const mh = Math.max(1, Math.round(lh / cell));
+        if (this.pixelBuf.width !== mw || this.pixelBuf.height !== mh) {
+          this.pixelBuf.width = mw;
+          this.pixelBuf.height = mh;
+        }
+        this.pixelBufCtx.clearRect(0, 0, mw, mh);
+        this.pixelBufCtx.imageSmoothingEnabled = true;
+        this.pixelBufCtx.drawImage(this.workCanvas, 0, 0, lw, lh, 0, 0, mw, mh);
+
+        wctx.save();
+        wctx.imageSmoothingEnabled = false;
+        wctx.globalAlpha = pixOp;
+        if (pixOp >= 0.995) wctx.clearRect(0, 0, lw, lh);
+        wctx.drawImage(this.pixelBuf, 0, 0, mw, mh, 0, 0, lw, lh);
+        wctx.restore();
+
+        // 3. Apply blur/saturation/brightness over the pixelated backdrop
+        if ('filter' in wctx && filterParts.length > 0) {
+          this.refractBuf.width = lw;
+          this.refractBuf.height = lh;
+          this.refractBufCtx.clearRect(0, 0, lw, lh);
+          this.refractBufCtx.drawImage(this.workCanvas, 0, 0);
+          wctx.save();
+          wctx.clearRect(0, 0, lw, lh);
+          wctx.filter = filterParts.join(' ');
+          wctx.drawImage(this.refractBuf, 0, 0);
+          wctx.restore();
+          wctx.filter = 'none';
+        }
+      } else {
+        wctx.save();
+        if ('filter' in wctx && filterParts.length > 0) {
+          wctx.filter = filterParts.join(' ');
+        }
+        wctx.translate(lw * 0.5, lh * 0.5);
+        wctx.scale(resScale * refractMag, resScale * refractMag);
+        wctx.translate(-lcx, -lcy);
+        wctx.transform(invA, invB, invC, invD, invE, invF);
+        wctx.drawImage(
+          activeBackdrop,
+          activeBackdropRect.x,
+          activeBackdropRect.y,
+          activeBackdropRect.width,
+          activeBackdropRect.height
+        );
+        wctx.restore();
+        if ('filter' in wctx) wctx.filter = 'none';
+      }
 
       // 1b. Per-pixel physical Snell slab refraction using shape-based normal field (Canvas 2D parity)
       const pixelCount = lw * lh;

@@ -123,6 +123,23 @@ import {
   PATHFINDER_DEFAULT_CONFIG,
   executePathfinderOperation,
 } from './geometry/pathfinderEngine.js';
+import {
+  SHAPE_BUILDER_DEFAULT_CONFIG,
+  computeShapeBuilderRegions,
+} from './geometry/shapeBuilderEngine.js';
+import {
+  BLEND_DEFAULT_CONFIG,
+  computeBlendPreview,
+  executeBlendInDoc,
+} from './geometry/blendEngine.js';
+import { buildShapeBuilderContextBar } from './tools/shapeBuilderBar.js';
+import { buildBlendContextBar } from './tools/blendBar.js';
+import {
+  ENVELOPE_DEFAULT_CONFIG,
+  computeEnvelopePreview,
+  executeEnvelopeDistortInDoc,
+} from './geometry/envelopeDistortEngine.js';
+import { buildEnvelopeDistortContextBar } from './tools/envelopeDistortBar.js';
 import { buildSelectionContextBar } from './tools/selectionBar.js';
 import { createSelectionDialController } from './tools/selectionDial.js';
 import {
@@ -252,6 +269,19 @@ function bootstrapStudio() {
   let glassHeatConfig = { ...DEFAULT_GLASS_HEAT_TOOL_CONFIG };
   let compassConfig = { ...DEFAULT_COMPASS_CONFIG };
   let pathfinderConfig = { ...PATHFINDER_DEFAULT_CONFIG };
+  let shapeBuilderConfig = { ...SHAPE_BUILDER_DEFAULT_CONFIG };
+  let shapeBuilderAnalysis = null;
+  let shapeBuilderKey = '';
+  let shapeBuilderDocRef = null;
+  let blendConfig = { ...BLEND_DEFAULT_CONFIG };
+  let blendPreview = null;
+  let blendKey = '';
+  let blendDocRef = null;
+  let envelopeConfig = { ...ENVELOPE_DEFAULT_CONFIG };
+  let envelopePreview = null;
+  let envelopeKey = '';
+  let envelopeSelKey = '';
+  let envelopeDocRef = null;
   let waterDropClipboard = null;
   let lastCapturedSample = null;
   let colorTarget = { kind: 'fill', stopIndex: 0 };
@@ -901,6 +931,14 @@ function bootstrapStudio() {
     notify('Conversor 3D ativo: clique em qualquer objeto na prancheta para convertê-lo em 3D.', 'info');
   }
 
+  function openMobileSheet(sheetId) {
+    mobileSheet = mobileSheet === sheetId ? null : sheetId;
+    renderMobileSheet();
+    renderMobileBar();
+    renderTopbar();
+    renderPropertiesFloating();
+  }
+
   function openOrToggleLiquidGlassForIds(targetIds = selectedIds, { disable = false, focusInspector = true } = {}) {
     const doc = getActiveDoc();
     const validIds = (targetIds || []).filter((id) => canObjectUseLiquidGlass(doc.objects[id]));
@@ -938,7 +976,14 @@ function bootstrapStudio() {
     if (!disable && focusInspector) {
       propertiesPanel.setCategory('aparencia');
       if (device === 'mobile') {
-        openMobileSheet('propriedades');
+        if (mobileSheet !== 'propriedades') {
+          openMobileSheet('propriedades');
+        } else {
+          renderMobileSheet();
+          renderMobileBar();
+          renderTopbar();
+          renderPropertiesFloating();
+        }
       } else {
         prefs = { ...prefs, rightCollapsed: false, showRightDock: true };
         savePreferences(prefs);
@@ -1488,18 +1533,16 @@ function bootstrapStudio() {
   function handleEyedropperSample(sample, commit = false) {
     if (!sample?.rgba) return;
     lastCapturedSample = sample;
-    if (!commit) {
-      renderNodeContextBar();
-      return;
-    }
-
-    propertiesPanel.pushColorHistory(sample.rgba);
-    mobileColorPicker.pushHistoryColor(sample.rgba);
 
     const hexDisp = formatHex(sample.rgba, {
       includeHash: prefs.hexIncludeHash !== false,
       includeAlpha: (sample.rgba.a ?? 1) < 0.999,
     });
+
+    if (commit) {
+      propertiesPanel.pushColorHistory(sample.rgba);
+      mobileColorPicker.pushHistoryColor(sample.rgba);
+    }
 
     if (
       eyedropperConfig.smartProperty === 'both' &&
@@ -1529,8 +1572,13 @@ function bootstrapStudio() {
           applyStyleToRange(obj.text, 0, (obj.text.content || '').length, { color: fNorm.hex, strokeColor: sNorm.hex });
         }
       });
-      commitDoc(next, 'Capturar preenchimento e contorno');
-      notify(`Preenchimento e contorno capturados de ${sample.objectName || 'objeto'}!`, 'success');
+      if (commit) {
+        commitDoc(next, 'Capturar preenchimento e contorno');
+        notify(`Preenchimento e contorno capturados de ${sample.objectName || 'objeto'}!`, 'success');
+      } else {
+        liveDoc(next, false);
+        renderNodeContextBar();
+      }
       return;
     }
 
@@ -1547,13 +1595,20 @@ function bootstrapStudio() {
       colorTarget = nextTarget;
       applyColorToTarget(sample.rgba, {
         target: nextTarget,
-        commit: true,
+        commit,
         label: `Conta-Gotas (${hexDisp})`,
         fromEyedropper: true,
       });
-      notify(`Cor ${hexDisp} capturada e aplicada!`, 'success');
-    } else {
+      if (commit) {
+        notify(`Cor ${hexDisp} capturada e aplicada!`, 'success');
+      } else {
+        renderNodeContextBar();
+      }
+    } else if (commit) {
       notify(`Cor ${hexDisp} capturada (${sample.sourceLabel || 'Conta-Gotas'}).`, 'info');
+      renderNodeContextBar();
+      renderPropertiesFloating();
+    } else {
       renderNodeContextBar();
     }
   }
@@ -1879,6 +1934,105 @@ function bootstrapStudio() {
       propertiesPanel.restoreScroll?.();
     }
 
+    const hasSel = selectedIds.length > 0;
+    const isEyedropperActive = activeTool === 'eyedropper';
+    const sampleRgba = lastCapturedSample?.rgba;
+
+    const quickGroup = el(
+      'div',
+      {
+        className: isMobile ? 'quick-fab-group is-mobile' : 'quick-fab-group',
+        role: 'toolbar',
+        'aria-label': 'Ações rápidas',
+      },
+      [
+        el(
+          'button',
+          {
+            type: 'button',
+            className: 'quick-fab-btn',
+            'data-quick-action': 'eyedropper',
+            'data-active': String(isEyedropperActive),
+            title: isEyedropperActive ? 'Sair do Conta-Gotas' : 'Conta-Gotas (aplicação instantânea)',
+            'aria-label': 'Conta-Gotas',
+            'aria-pressed': String(isEyedropperActive),
+            onClick: () => {
+              if (textEdit) {
+                svgCanvas.flushTypingCommit();
+                textEdit = null;
+              }
+              activeTool = isEyedropperActive ? 'select' : 'eyedropper';
+              renderToolRail();
+              renderMobileBar();
+              syncCanvasAndPanels();
+            },
+          },
+          [
+            icon('eyedropper', isMobile ? 17 : 15),
+            sampleRgba
+              ? el('span', {
+                  className: 'quick-fab-color-dot',
+                  style: { background: `rgba(${sampleRgba.r}, ${sampleRgba.g}, ${sampleRgba.b}, ${sampleRgba.a ?? 1})` },
+                })
+              : null,
+          ].filter(Boolean)
+        ),
+        el(
+          'button',
+          {
+            type: 'button',
+            className: 'quick-fab-btn',
+            'data-quick-action': 'duplicate',
+            disabled: !hasSel,
+            title: hasSel ? 'Duplicar objeto selecionado (Ctrl+D)' : 'Selecione um objeto para duplicar',
+            'aria-label': 'Duplicar',
+            onClick: () => {
+              if (selectedIds.length === 0) return;
+              const doc = getActiveDoc();
+              let working = doc;
+              const dupIds = [];
+              selectedIds.forEach((id) => {
+                const res = duplicateObjectTree(working, id, 24);
+                working = res.nextDoc;
+                if (res.rootId) dupIds.push(res.rootId);
+              });
+              if (dupIds.length === 0) return;
+              selectedIds = dupIds;
+              selectedVertexIds = [];
+              activeVertexId = null;
+              selectedSegmentKeys = [];
+              commitDoc(working, 'Duplicar objetos');
+              notify(dupIds.length > 1 ? `${dupIds.length} objetos duplicados!` : 'Objeto duplicado!', 'success');
+            },
+          },
+          icon('copy', isMobile ? 17 : 15)
+        ),
+        el(
+          'button',
+          {
+            type: 'button',
+            className: 'quick-fab-btn is-danger',
+            'data-quick-action': 'delete',
+            disabled: !hasSel,
+            title: hasSel ? 'Excluir objeto selecionado (Delete)' : 'Selecione um objeto para excluir',
+            'aria-label': 'Excluir',
+            onClick: () => {
+              if (selectedIds.length === 0) return;
+              const count = selectedIds.length;
+              const next = deleteObjectsByIds(getActiveDoc(), selectedIds);
+              selectedIds = [];
+              selectedVertexIds = [];
+              activeVertexId = null;
+              selectedSegmentKeys = [];
+              commitDoc(next, 'Excluir objetos');
+              notify(count > 1 ? `${count} objetos excluídos.` : 'Objeto excluído.', 'info');
+            },
+          },
+          icon('trash', isMobile ? 17 : 15)
+        ),
+      ]
+    );
+
     const fab = el(
       'button',
       {
@@ -1909,7 +2063,13 @@ function bootstrapStudio() {
       ]
     );
 
-    propsFloatingHost.appendChild(fab);
+    const fabDock = el(
+      'div',
+      { className: isMobile ? 'canvas-fab-dock is-mobile' : 'canvas-fab-dock' },
+      [quickGroup, fab]
+    );
+
+    propsFloatingHost.appendChild(fabDock);
   }
 
   function activateObjectCutterTool() {
@@ -2112,8 +2272,171 @@ function bootstrapStudio() {
       renderToolRail();
       syncCanvasAndPanels();
     },
+    onShapeBuilderCommit: (res) => {
+      if (!res?.ok || !res.nextDoc) return;
+      commitDoc(res.nextDoc, res.label || 'Construtor de Formas');
+      selectedIds = Array.isArray(res.selectedIds) ? res.selectedIds : [];
+      refreshShapeBuilderAnalysis(true);
+      syncAllViews();
+      if (res.message) notify(res.message, 'success');
+    },
+    onBlendConfigChange: (patch) => {
+      if (!patch || typeof patch !== 'object') return;
+      blendConfig = { ...blendConfig, ...patch };
+      refreshBlendPreview(true);
+      svgCanvas.update({ blendConfig, blendPreview });
+      renderNodeContextBar();
+    },
+    onEnvelopeConfigChange: (patch) => {
+      if (!patch || typeof patch !== 'object') return;
+      envelopeConfig = { ...envelopeConfig, ...patch };
+      refreshEnvelopePreview(true);
+      svgCanvas.update({ envelopeConfig, envelopePreview });
+    },
     onNotify: notify,
   });
+
+  function refreshShapeBuilderAnalysis(force = false) {
+    if (activeTool !== 'shapeBuilder') return;
+    const doc = getActiveDoc();
+    if (!doc || selectedIds.length < 2) {
+      shapeBuilderAnalysis = null;
+      shapeBuilderKey = '';
+      shapeBuilderDocRef = doc || null;
+      return;
+    }
+    const key = `${doc.id}:${selectedIds.join(',')}`;
+    if (!force && doc === shapeBuilderDocRef && key === shapeBuilderKey && shapeBuilderAnalysis) {
+      return;
+    }
+    shapeBuilderDocRef = doc;
+    shapeBuilderKey = key;
+    shapeBuilderAnalysis = computeShapeBuilderRegions(doc, selectedIds);
+  }
+
+  function refreshBlendPreview(force = false) {
+    if (activeTool !== 'blend') return;
+    const doc = getActiveDoc();
+    if (!doc || selectedIds.length < 2) {
+      blendPreview = null;
+      blendKey = '';
+      blendDocRef = doc || null;
+      return;
+    }
+    const cfgKey = [
+      blendConfig.mode,
+      blendConfig.steps,
+      blendConfig.distance,
+      blendConfig.easing,
+      blendConfig.colorSpace || 'hsl',
+      blendConfig.interpolateColor ? 1 : 0,
+      blendConfig.interpolateShape ? 1 : 0,
+      blendConfig.interpolateStroke ? 1 : 0,
+      blendConfig.interpolateOpacity ? 1 : 0,
+      blendConfig.smoothCurves !== false ? 1 : 0,
+      blendConfig.orientToPath ? 1 : 0,
+      blendConfig.scaleMode || 'none',
+      blendConfig.scaleAmount ?? 0.45,
+      blendConfig.arcCurve || 0,
+      blendConfig.rotationOffset || 0,
+      blendConfig.stackOrder || 'backToFront',
+      blendConfig.reverseOrder ? 1 : 0,
+    ].join(':');
+    const key = `${doc.id}:${selectedIds.join(',')}:${cfgKey}`;
+    if (!force && doc === blendDocRef && key === blendKey && blendPreview) {
+      return;
+    }
+    blendDocRef = doc;
+    blendKey = key;
+    blendPreview = computeBlendPreview(doc, selectedIds, blendConfig);
+  }
+
+  function applyBlendAction() {
+    const doc = getActiveDoc();
+    if (!doc || selectedIds.length < 2) {
+      notify('Selecione 2 ou mais formas vetoriais para mesclar.', 'warning');
+      return;
+    }
+    const res = executeBlendInDoc(doc, selectedIds, blendConfig);
+    if (!res?.ok) {
+      notify(res?.message || 'Não foi possível criar a transição entre as formas.', 'warning');
+      return;
+    }
+    commitDoc(res.nextDoc, res.label || 'Mesclar / Transição Vetorial');
+    selectedIds = res.selectedIds?.length ? res.selectedIds : (res.createdIds?.length ? res.createdIds : selectedIds);
+    activeTool = 'select';
+    blendPreview = null;
+    blendKey = '';
+    blendDocRef = null;
+    syncAllViews();
+    notify(res.message || 'Transição vetorial criada.', 'success');
+  }
+
+  function refreshEnvelopePreview(force = false) {
+    if (activeTool !== 'envelopeDistort') return;
+    const doc = getActiveDoc();
+    if (!doc || selectedIds.length === 0) {
+      envelopePreview = null;
+      envelopeKey = '';
+      envelopeSelKey = '';
+      envelopeDocRef = doc || null;
+      return;
+    }
+    const selKey = `${doc.id}:${selectedIds.join(',')}`;
+    // Reset custom cage points when selection changes so new objects get a fresh fitted grid
+    if (envelopeSelKey && envelopeSelKey !== selKey) {
+      envelopeConfig = { ...envelopeConfig, meshPoints: null, cornerPoints: null };
+    }
+    envelopeSelKey = selKey;
+    const ptsKey = envelopeConfig.mode === 'mesh' && envelopeConfig.meshPoints
+      ? envelopeConfig.meshPoints.map((p) => `${p.x.toFixed(1)},${p.y.toFixed(1)}`).join(';')
+      : envelopeConfig.mode === 'corners' && envelopeConfig.cornerPoints
+      ? envelopeConfig.cornerPoints.map((p) => `${p.x.toFixed(1)},${p.y.toFixed(1)}`).join(';')
+      : 'auto';
+    const cfgKey = [
+      envelopeConfig.mode,
+      envelopeConfig.preset,
+      envelopeConfig.orientation,
+      envelopeConfig.bend,
+      envelopeConfig.hDistort,
+      envelopeConfig.vDistort,
+      envelopeConfig.meshRows,
+      envelopeConfig.meshCols,
+      envelopeConfig.subdivisions,
+      envelopeConfig.smoothCurves !== false ? 1 : 0,
+      ptsKey,
+    ].join(':');
+    const key = `${selKey}:${cfgKey}`;
+    if (!force && doc === envelopeDocRef && key === envelopeKey && envelopePreview) {
+      return;
+    }
+    envelopeDocRef = doc;
+    envelopeKey = key;
+    envelopePreview = computeEnvelopePreview(doc, selectedIds, envelopeConfig);
+  }
+
+  function applyEnvelopeDistortAction() {
+    const doc = getActiveDoc();
+    if (!doc || selectedIds.length === 0) {
+      notify('Selecione 1 ou mais objetos vetoriais para distorcer.', 'warning');
+      return;
+    }
+    const res = executeEnvelopeDistortInDoc(doc, selectedIds, envelopeConfig);
+    if (!res?.ok) {
+      notify(res?.message || 'Não foi possível aplicar Envelope Distort.', 'warning');
+      return;
+    }
+    commitDoc(res.nextDoc, res.label || 'Envelope Distort');
+    selectedIds = res.selectedIds?.length ? res.selectedIds : selectedIds;
+    activeTool = 'select';
+    envelopePreview = null;
+    envelopeKey = '';
+    envelopeSelKey = '';
+    envelopeDocRef = null;
+    envelopeConfig = { ...envelopeConfig, meshPoints: null, cornerPoints: null };
+    syncAllViews();
+    notify(res.message || 'Envelope Distort aplicado.', 'success');
+  }
 
   function applyWaterDropToIds(targetIds, cfgInput, label = 'Aplicar Water Drop') {
     const doc = getActiveDoc();
@@ -3296,7 +3619,7 @@ function bootstrapStudio() {
               commitDoc(res.nextDoc, res.label);
             }),
             buildMenuItem('Máscara de Recorte (Ctrl+7)', () => {
-              const res = createMaskGroup(activeDoc, selectedIds, 'clip');
+              const res = createMaskGroup(activeDoc, selectedIds, 'clip', true);
               if (res.error) notify(res.error, 'warning');
               else {
                 selectedIds = [res.groupId];
@@ -3626,7 +3949,30 @@ function bootstrapStudio() {
               objectCutterSession = null;
               objectCutterAnalysis = null;
             }
+            if (activeTool === 'shapeBuilder' && t.id !== 'shapeBuilder') {
+              shapeBuilderAnalysis = null;
+              shapeBuilderKey = '';
+              shapeBuilderDocRef = null;
+            }
+            if (activeTool === 'blend' && t.id !== 'blend') {
+              blendPreview = null;
+              blendKey = '';
+              blendDocRef = null;
+            }
+            if (activeTool === 'envelopeDistort' && t.id !== 'envelopeDistort') {
+              envelopePreview = null;
+              envelopeKey = '';
+              envelopeSelKey = '';
+              envelopeDocRef = null;
+            }
             activeTool = t.id;
+            if (t.id === 'shapeBuilder') {
+              refreshShapeBuilderAnalysis(true);
+            } else if (t.id === 'blend') {
+              refreshBlendPreview(true);
+            } else if (t.id === 'envelopeDistort') {
+              refreshEnvelopePreview(true);
+            }
             renderToolRail();
             syncCanvasAndPanels();
           },
@@ -3734,19 +4080,13 @@ function bootstrapStudio() {
 
   function renderNodeContextBar() {
     nodeCtxHost.innerHTML = '';
-    const openMobileSheet = (sheetId) => {
-      mobileSheet = mobileSheet === sheetId ? null : sheetId;
-      renderMobileSheet();
-      renderMobileBar();
-      renderTopbar();
-      renderPropertiesFloating();
-    };
     const bar =
       activeTool === 'eyedropper'
         ? buildEyedropperContextBar({
             activeTool,
             eyedropperConfig,
             lastSample: lastCapturedSample,
+            hasSelection: selectedIds.length > 0 || Boolean(textEdit) || eyedropperConfig.applyTarget === 'artboardBg',
             hexIncludeHash: prefs.hexIncludeHash !== false,
             isMobile: device === 'mobile',
             onUpdateEyedropperConfig: updateEyedropperConfig,
@@ -3777,6 +4117,12 @@ function bootstrapStudio() {
                 syncCanvasAndPanels();
                 propertiesPanel.setCategory('cor');
               }
+            },
+            onExitEyedropper: () => {
+              activeTool = 'select';
+              renderToolRail();
+              renderMobileBar();
+              syncCanvasAndPanels();
             },
           })
         : activeTool === 'pen' || activeTool === 'segmentPen'
@@ -4019,6 +4365,103 @@ function bootstrapStudio() {
               }
             },
           })
+        : activeTool === 'shapeBuilder'
+        ? buildShapeBuilderContextBar({
+            activeTool,
+            config: shapeBuilderConfig,
+            regionCount: shapeBuilderAnalysis?.ok ? (shapeBuilderAnalysis.regions?.length || 0) : 0,
+            selectedCount: selectedIds.length,
+            isMobile: device === 'mobile',
+            onUpdateConfig: (patch) => {
+              shapeBuilderConfig = { ...shapeBuilderConfig, ...patch };
+              syncCanvasAndPanels();
+              renderNodeContextBar();
+            },
+            onRefreshRegions: () => {
+              refreshShapeBuilderAnalysis(true);
+              syncCanvasAndPanels();
+              renderNodeContextBar();
+              if (shapeBuilderAnalysis?.ok && shapeBuilderAnalysis.regions?.length > 0) {
+                notify(`${shapeBuilderAnalysis.regions.length} região(ões) detectada(s).`, 'info');
+              } else {
+                notify(shapeBuilderAnalysis?.message || 'Nenhuma interseção encontrada.', 'warning');
+              }
+            },
+            onExit: () => {
+              shapeBuilderAnalysis = null;
+              shapeBuilderKey = '';
+              shapeBuilderDocRef = null;
+              activeTool = 'select';
+              syncAllViews();
+            },
+          })
+        : activeTool === 'blend'
+        ? buildBlendContextBar({
+            activeTool,
+            config: blendConfig,
+            previewCount: blendPreview?.ok ? (blendPreview.items?.length || 0) : 0,
+            selectedCount: selectedIds.length,
+            isMobile: device === 'mobile',
+            onUpdateConfig: (patch) => {
+              blendConfig = { ...blendConfig, ...patch };
+              refreshBlendPreview(true);
+              syncCanvasAndPanels();
+              renderNodeContextBar();
+            },
+            onResetConfig: () => {
+              blendConfig = { ...BLEND_DEFAULT_CONFIG };
+              refreshBlendPreview(true);
+              syncCanvasAndPanels();
+              renderNodeContextBar();
+              notify('Opções de transição redefinidas.', 'info');
+            },
+            onApply: applyBlendAction,
+            onCancel: () => {
+              blendPreview = null;
+              blendKey = '';
+              blendDocRef = null;
+              activeTool = 'select';
+              syncAllViews();
+            },
+          })
+        : activeTool === 'envelopeDistort'
+        ? buildEnvelopeDistortContextBar({
+            activeTool,
+            config: envelopeConfig,
+            objectCount: envelopePreview?.ok ? (envelopePreview.items?.length || 0) : 0,
+            selectedCount: selectedIds.length,
+            isMobile: device === 'mobile',
+            onUpdateConfig: (patch) => {
+              envelopeConfig = { ...envelopeConfig, ...patch };
+              refreshEnvelopePreview(true);
+              syncCanvasAndPanels();
+              renderNodeContextBar();
+            },
+            onResetHandles: () => {
+              envelopeConfig = { ...envelopeConfig, meshPoints: null, cornerPoints: null };
+              refreshEnvelopePreview(true);
+              syncCanvasAndPanels();
+              renderNodeContextBar();
+              notify('Pontos do envelope restaurados.', 'info');
+            },
+            onResetConfig: () => {
+              envelopeConfig = { ...ENVELOPE_DEFAULT_CONFIG };
+              refreshEnvelopePreview(true);
+              syncCanvasAndPanels();
+              renderNodeContextBar();
+              notify('Opções do Envelope Distort redefinidas.', 'info');
+            },
+            onApply: applyEnvelopeDistortAction,
+            onCancel: () => {
+              envelopePreview = null;
+              envelopeKey = '';
+              envelopeSelKey = '';
+              envelopeDocRef = null;
+              envelopeConfig = { ...envelopeConfig, meshPoints: null, cornerPoints: null };
+              activeTool = 'select';
+              syncAllViews();
+            },
+          })
         : activeTool === 'compass'
         ? buildCompassContextBar({
             activeTool,
@@ -4147,12 +4590,39 @@ function bootstrapStudio() {
           const o = activeDoc.objects[oid];
           return o?.kind === 'path' && Array.isArray(o.subpaths) && o.subpaths.length > 1;
         }),
+        canCreateMask: selectedIds.length >= 2,
+        isMaskGroup: selectedIds.length === 1 && Boolean(activeDoc.objects[selectedIds[0]]?.hasClipMask || activeDoc.objects[selectedIds[0]]?.hasOpacityMask),
         isMobile: device === 'mobile',
         onToggleProp: toggleSelectionDialProp,
         onClearProps: clearSelectionDialProps,
         onOpenConvert3d: () => openConvert3dForIds(convertible3dIds),
         onOpenIdentifyColors: () => openColorIdentifyForSelection(),
         onOpenPathfinder: openPathfinderTool,
+        onMaskAction: (altPressed) => {
+          const docNow = getActiveDoc();
+          const primaryNow = selectedIds.length === 1 ? docNow.objects[selectedIds[0]] : null;
+          if (primaryNow?.kind === 'group' && (primaryNow.hasClipMask || primaryNow.hasOpacityMask)) {
+            if (altPressed) {
+              const res = releaseMaskGroup(docNow, primaryNow.id);
+              commitDoc(res.nextDoc, res.label || 'Liberar máscara');
+              selectedIds = res.selectedIds || [];
+              syncCanvasAndPanels();
+              notify('Máscara liberada.', 'info');
+            } else if (primaryNow.childIds?.[0]) {
+              selectedIds = [primaryNow.childIds[0]];
+              syncCanvasAndPanels();
+              notify('Editando objeto máscara.', 'info');
+            }
+          } else if (selectedIds.length >= 2) {
+            const res = createMaskGroup(docNow, selectedIds, 'clip', true);
+            if (res.groupId) {
+              commitDoc(res.nextDoc, res.label);
+              selectedIds = [res.groupId];
+              syncCanvasAndPanels();
+              notify('Máscara de recorte criada com o objeto do topo.', 'success');
+            }
+          }
+        },
         onToggleLiquidGlass: (altPressed) =>
           openOrToggleLiquidGlassForIds(lgIds, {
             disable: altPressed && isLgOn,
@@ -4441,6 +4911,9 @@ function bootstrapStudio() {
         ['Lápis Livre', 'pencil', () => { activeTool = 'pencil'; mobileSheet = null; syncAllViews(); }],
         ['Estilete (Corte)', 'knife', () => { activeTool = 'knife'; mobileSheet = null; syncAllViews(); }],
         ['Estilete p/ Objeto', 'objectCutter', () => { mobileSheet = null; activateObjectCutterTool(); }],
+        ['Construtor de Formas', 'shapeBuilder', () => { activeTool = 'shapeBuilder'; mobileSheet = null; refreshShapeBuilderAnalysis(true); syncAllViews(); }],
+        ['Mesclar / Transição', 'blend', () => { activeTool = 'blend'; mobileSheet = null; refreshBlendPreview(true); syncAllViews(); }],
+        ['Envelope Distort', 'envelopeDistort', () => { activeTool = 'envelopeDistort'; mobileSheet = null; refreshEnvelopePreview(true); syncAllViews(); }],
         ['Iluminação 2D', 'light2d', () => { activeTool = 'light2d'; mobileSheet = null; syncAllViews(); }],
         ['Aquecer Vidro', 'glassHeat', () => { activeTool = 'glassHeat'; mobileSheet = null; syncAllViews(); }],
         ['Converter 2D → 3D', 'convert3d', () => { mobileSheet = null; renderMobileSheet(); activateConvert3dTool(); }],
@@ -4587,6 +5060,12 @@ function bootstrapStudio() {
       glassHeatConfig,
       objectCutterConfig,
       objectCutterSession,
+      shapeBuilderConfig,
+      shapeBuilderAnalysis,
+      blendConfig,
+      blendPreview,
+      envelopeConfig,
+      envelopePreview,
       liquidGlassRenderer: prefs.liquidGlassRenderer || 'auto',
       renderQualityLevel: prefs.renderQualityLevel || 'balanced',
       previewResolutionScale: prefs.previewResolutionScale ?? 1.0,
@@ -4601,6 +5080,9 @@ function bootstrapStudio() {
     const dockPos = prefs.layersDockPosition || 'bottom';
     const vp = getViewportDimensions();
     perfController.updateDocumentComplexity(doc, vp.width, vp.height);
+    if (activeTool === 'shapeBuilder') refreshShapeBuilderAnalysis(false);
+    else if (activeTool === 'blend') refreshBlendPreview(false);
+    else if (activeTool === 'envelopeDistort') refreshEnvelopePreview(false);
 
     svgCanvas.update({
       doc,
@@ -4631,6 +5113,12 @@ function bootstrapStudio() {
       glassHeatConfig,
       objectCutterConfig,
       objectCutterSession,
+      shapeBuilderConfig,
+      shapeBuilderAnalysis,
+      blendConfig,
+      blendPreview,
+      envelopeConfig,
+      envelopePreview,
       liquidGlassRenderer: prefs.liquidGlassRenderer || 'auto',
       renderQualityLevel: prefs.renderQualityLevel || 'balanced',
       previewResolutionScale: prefs.previewResolutionScale ?? 1.0,
@@ -4908,6 +5396,45 @@ function bootstrapStudio() {
       syncAllViews();
       return;
     }
+    if (activeTool === 'shapeBuilder' && e.key === 'Escape') {
+      e.preventDefault();
+      shapeBuilderAnalysis = null;
+      shapeBuilderKey = '';
+      shapeBuilderDocRef = null;
+      activeTool = 'select';
+      syncAllViews();
+      return;
+    }
+    if (activeTool === 'blend' && e.key === 'Enter') {
+      e.preventDefault();
+      applyBlendAction();
+      return;
+    }
+    if (activeTool === 'blend' && e.key === 'Escape') {
+      e.preventDefault();
+      blendPreview = null;
+      blendKey = '';
+      blendDocRef = null;
+      activeTool = 'select';
+      syncAllViews();
+      return;
+    }
+    if (activeTool === 'envelopeDistort' && e.key === 'Enter') {
+      e.preventDefault();
+      applyEnvelopeDistortAction();
+      return;
+    }
+    if (activeTool === 'envelopeDistort' && e.key === 'Escape') {
+      e.preventDefault();
+      envelopePreview = null;
+      envelopeKey = '';
+      envelopeSelKey = '';
+      envelopeDocRef = null;
+      envelopeConfig = { ...envelopeConfig, meshPoints: null, cornerPoints: null };
+      activeTool = 'select';
+      syncAllViews();
+      return;
+    }
     if (e.key === 'Escape' && (isolatedItem || isolatedGroupId)) {
       e.preventDefault();
       setIsolatedItem(null);
@@ -4957,7 +5484,7 @@ function bootstrapStudio() {
           commitDoc(res.nextDoc, res.label || 'Liberar máscara');
         }
       } else if (selectedIds.length >= 2) {
-        const res = createMaskGroup(activeDoc, selectedIds, 'clip');
+        const res = createMaskGroup(activeDoc, selectedIds, 'clip', true);
         if (res.groupId) {
           selectedIds = [res.groupId];
           commitDoc(res.nextDoc, res.label);
@@ -5175,7 +5702,30 @@ function bootstrapStudio() {
         objectCutterSession = null;
         objectCutterAnalysis = null;
       }
+      if (activeTool === 'shapeBuilder' && mapped !== 'shapeBuilder') {
+        shapeBuilderAnalysis = null;
+        shapeBuilderKey = '';
+        shapeBuilderDocRef = null;
+      }
+      if (activeTool === 'blend' && mapped !== 'blend') {
+        blendPreview = null;
+        blendKey = '';
+        blendDocRef = null;
+      }
+      if (activeTool === 'envelopeDistort' && mapped !== 'envelopeDistort') {
+        envelopePreview = null;
+        envelopeKey = '';
+        envelopeSelKey = '';
+        envelopeDocRef = null;
+      }
       activeTool = mapped;
+      if (mapped === 'shapeBuilder') {
+        refreshShapeBuilderAnalysis(true);
+      } else if (mapped === 'blend') {
+        refreshBlendPreview(true);
+      } else if (mapped === 'envelopeDistort') {
+        refreshEnvelopePreview(true);
+      }
       renderToolRail();
       syncCanvasAndPanels();
     }

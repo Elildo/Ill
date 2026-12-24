@@ -1485,7 +1485,27 @@ export function createLayersPanel(callbacks) {
       // Single masked group controls
       const primary = selectedObjs.length === 1 ? selectedObjs[0] : null;
       if (primary?.kind === 'group' && (primary.hasClipMask || primary.hasOpacityMask)) {
-        const maskRow = el('div', { style: { display: 'flex', alignItems: 'center', gap: '6px', width: '100%', flexWrap: 'wrap' } });
+        const maskRow = el('div', { style: { display: 'flex', alignItems: 'center', gap: '5px', width: '100%', flexWrap: 'wrap' } });
+        const maskChildId = primary.childIds?.[0];
+        const contentChildIds = (primary.childIds || []).slice(1);
+        if (maskChildId) {
+          maskRow.appendChild(
+            el('button', {
+              className: 'studio-btn',
+              style: { padding: '3px 7px', fontSize: '11px' },
+              onClick: () => callbacks.onSelectIds([maskChildId]),
+            }, 'Editar Másc.')
+          );
+        }
+        if (contentChildIds.length > 0) {
+          maskRow.appendChild(
+            el('button', {
+              className: 'studio-btn',
+              style: { padding: '3px 7px', fontSize: '11px' },
+              onClick: () => callbacks.onSelectIds(contentChildIds),
+            }, 'Conteúdo')
+          );
+        }
         maskRow.append(
           el(
             'button',
@@ -1510,11 +1530,27 @@ export function createLayersPanel(callbacks) {
                 callbacks.onSelectIds(res.selectedIds || []);
               },
             },
-            'Liberar Máscara'
+            'Liberar'
           )
         );
         if (primary.hasOpacityMask) {
-          const cfg = primary.opacityMaskConfig || { inverted: false, intensity: 1, mode: 'luminance' };
+          const cfg = primary.opacityMaskConfig || { inverted: false, intensity: 1, mode: 'luminance', feather: 0 };
+          maskRow.appendChild(
+            el('button', {
+              className: 'studio-btn outline',
+              style: { padding: '3px 7px', fontSize: '11px' },
+              title: 'Alternar entre modo Luminância e Alfa',
+              onClick: () => {
+                const next = cloneDeep(doc);
+                const g = next.objects[primary.id];
+                if (g) {
+                  const nextMode = cfg.mode === 'alpha' ? 'luminance' : 'alpha';
+                  g.opacityMaskConfig = { ...cfg, mode: nextMode };
+                  callbacks.onCommitDoc(next, `Modo da máscara: ${nextMode === 'alpha' ? 'Alfa' : 'Luminância'}`);
+                }
+              },
+            }, cfg.mode === 'alpha' ? 'Alfa' : 'Lum.')
+          );
           maskRow.appendChild(
             el('label', { className: 'checkbox-row', style: { fontSize: '11px' } }, [
               el('input', {

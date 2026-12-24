@@ -13,10 +13,12 @@ import { serializeFilterDefMarkup } from '../renderer/svgFilterEngine.js';
 import { buildArtboardLightingExportSvg } from '../renderer/lightingSvgComposer.js';
 import {
   aabbOverlaps,
+  buildObjectLocalMatrix,
   computeCumulativeWorldMatrix,
   computeObjectWorldAabb,
   formatSvgMatrix,
   hasActiveLiquidGlass,
+  multiplyAffine,
 } from '../geometry/liquidGlassEngine.js';
 import { buildLiquidGlassExportSvg } from '../renderer/liquidGlassSvgComposer.js';
 import { hasActiveWaterDrop } from '../geometry/waterDropEngine.js';
@@ -84,7 +86,7 @@ export function getStrokeDashArray(stroke) {
   return undefined;
 }
 
-export function buildFillDef(id, fill, doc, varId, obj = null, precision = 2) {
+export function buildFillDef(id, fill, doc, varId, obj = null, precision = 2, options = {}) {
   if (!fill || fill.type === 'none') {
     return { def: '', attr: 'none' };
   }
@@ -133,7 +135,7 @@ export function buildFillDef(id, fill, doc, varId, obj = null, precision = 2) {
   }
   if (fill.type === 'deformable' && obj) {
     return {
-      def: buildAdgsSvgPatternMarkup(id, obj, fill.adgs, { forExport: true }),
+      def: buildAdgsSvgPatternMarkup(id, obj, fill.adgs, { forExport: !options?.preview }),
       attr: `url(#${id})`,
     };
   }
@@ -289,7 +291,7 @@ export function exportArtboardToSvg(doc, artboard, options = {}) {
       ? allocId(`mask_${obj.id}`, 'mask')
       : allocId(preserveMeta && obj.svgMeta?.xmlId ? obj.svgMeta.xmlId : obj.id, obj.kind || 'obj');
     const fillId = allocId(`fill_${objOutId}`, 'fill');
-    const fillInfo = buildFillDef(fillId, obj.fill, doc, obj.bindings?.fillColorVarId, obj, precision);
+    const fillInfo = buildFillDef(fillId, obj.fill, doc, obj.bindings?.fillColorVarId, obj, precision, { preview: Boolean(options.preview) });
     if (fillInfo.def) defs.push(fillInfo.def);
 
     let filterRefAttr = '';
@@ -564,23 +566,95 @@ export function exportArtboardToSvg(doc, artboard, options = {}) {
         }
         return '';
       }
+      const buildFlatClipPathMarkup = (mObj, offsetX, offsetY, parentMat = [1, 0, 0, 1, 0, 0], out = []) => {
+        if (!mObj || mObj.visible === false) return out;
+        const m = multiplyAffine(parentMat, buildObjectLocalMatrix(mObj, offsetX, offsetY));
+        const txStr = formatSvgMatrix(m, Math.max(4, precision));
+        if (mObj.kind === 'group') {
+          const subIds = mObj.hasClipMask && mObj.childIds?.length > 1 ? [mObj.childIds[0]] : (mObj.childIds || []);
+          subIds.forEach((cid) => {
+            const ch = doc.objects?.[cid];
+            if (ch) buildFlatClipPathMarkup(ch, mObj.transform?.x || 0, mObj.transform?.y || 0, m, out);
+          });
+          return out;
+        }
+        if (mObj.kind === 'shape' || mObj.kind === 'path') {
+          const d = pathObjectToSvgPath(mObj);
+          if (d) {
+            const fillRuleVal = mObj.fillRule || (mObj.subpaths && mObj.subpaths.length > 1 ? 'evenodd' : '');
+            const ruleAttr = fillRuleVal ? ` clip-rule="${fillRuleVal}"` : '';
+            out.push(`<path d="${escapeXml(d)}" transform="${txStr}"${ruleAttr}/>`);
+          }
+          return out;
+        }
+        if (mObj.kind === 'text' && mObj.text) {
+          const w = mObj.transform?.width || 100;
+          const h = mObj.transform?.height || 40;
+          const { lines } = layoutTextBox(mObj.text, w, h);
+          lines.forEach((line) => {
+            (line.segments || []).forEach((seg) => {
+              if (!seg.text) return;
+              const sx = (seg.scaleX ?? 100) / 100;
+              const sy = (seg.scaleY ?? 100) / 100;
+              const sk = seg.skewX || 0;
+              const segY = line.y + (seg.baselineDy || 0);
+              let segMat = multiplyAffine(m, [1, 0, 0, 1, seg.x, segY]);
+              if (Math.abs(sk) > 0.1) segMat = multiplyAffine(segMat, [1, 0, Math.tan((-sk * Math.PI) / 180), 1, 0, 0]);
+              if (Math.abs(sx - 1) > 0.001 || Math.abs(sy - 1) > 0.001) segMat = multiplyAffine(segMat, [sx, 0, 0, sy, 0, 0]);
+              const ls = (seg.letterSpacing || 0) / Math.max(0.1, sx);
+              const ws = (seg.wordSpacing || 0) / Math.max(0.1, sx);
+              out.push(
+                `<text x="0" y="0" transform="${formatSvgMatrix(segMat, Math.max(4, precision))}" text-anchor="start" xml:space="preserve" ` +
+                `font-family="${escapeXml(seg.fontFamily || mObj.text.fontFamily || 'Inter')}" ` +
+                `font-size="${fmtNum(seg.effectiveFontSize || mObj.text.fontSize || 24, precision)}" ` +
+                `font-weight="${escapeXml(seg.fontWeight || mObj.text.fontWeight || 600)}" ` +
+                `font-style="${escapeXml(seg.fontStyle || (seg.italic ? 'italic' : 'normal'))}" ` +
+                `letter-spacing="${fmtNum(ls, precision)}" word-spacing="${fmtNum(ws, precision)}">${escapeXml(seg.text)}</text>`
+              );
+            });
+          });
+          return out;
+        }
+        const mw = Math.max(1, mObj.transform?.width || 1);
+        const mh = Math.max(1, mObj.transform?.height || 1);
+        out.push(`<rect x="0" y="0" width="${fmtNum(mw, precision)}" height="${fmtNum(mh, precision)}" transform="${txStr}"/>`);
+        return out;
+      };
+
       if (obj.hasClipMask && obj.childIds.length > 1) {
         const maskObj = doc.objects[obj.childIds[0]];
         if (maskObj) {
           const rest = renderChildrenList(obj.childIds.slice(1));
           if (!rest && glassBorderOnly) return '';
           if (!rest && onlySelected && !isSelectedHere) return '';
-          const clipId = allocId(`clip_${objOutId}`, 'clip');
-          const clipUnitsAttr = obj.clipMaskConfig?.clipPathUnits ? ` clipPathUnits="${escapeXml(obj.clipMaskConfig.clipPathUnits)}"` : '';
-          const maskMarkup = renderObj(maskObj, obj.transform.x, obj.transform.y, true, { isMaskClone: true });
-          defs.push(`<clipPath id="${clipId}"${clipUnitsAttr}>${maskMarkup}</clipPath>`);
+          const clipFeather = Math.max(0, Math.min(40, Number(obj.clipMaskConfig?.feather) || 0));
+          const opPad = Math.max(4000, (obj.transform?.width || 400) * 4, (obj.transform?.height || 400) * 4);
+          let maskAttr = '';
+          let wrappedRest = rest;
+          if (clipFeather > 0.1) {
+            const maskId = allocId(`clipf_${objOutId}`, 'mask');
+            const fid = allocId(`clipflt_${objOutId}`, 'flt');
+            const fltPad = Math.max(60, Math.ceil(clipFeather * 3.2));
+            const flatShapeMarkup = buildFlatClipPathMarkup(maskObj, obj.transform.x, obj.transform.y).join('');
+            defs.push(`<filter id="${fid}" x="-${fltPad}%" y="-${fltPad}%" width="${100 + fltPad * 2}%" height="${100 + fltPad * 2}%"><feGaussianBlur in="SourceGraphic" stdDeviation="${fmtNum(clipFeather, precision)}"/></filter>`);
+            defs.push(`<mask id="${maskId}" mask-type="alpha" maskUnits="userSpaceOnUse" x="-${opPad}" y="-${opPad}" width="${opPad * 2 + (obj.transform?.width || 0)}" height="${opPad * 2 + (obj.transform?.height || 0)}"><g fill="#FFFFFF" fill-opacity="1" stroke="none" filter="url(#${fid})">${flatShapeMarkup}</g></mask>`);
+            maskAttr = `mask="url(#${maskId})"`;
+            wrappedRest = `<g mask="url(#${maskId})">${rest}</g>`;
+          } else {
+            const clipId = allocId(`clip_${objOutId}`, 'clip');
+            const clipUnitsAttr = obj.clipMaskConfig?.clipPathUnits ? ` clipPathUnits="${escapeXml(obj.clipMaskConfig.clipPathUnits)}"` : '';
+            const flatClipMarkup = buildFlatClipPathMarkup(maskObj, obj.transform.x, obj.transform.y).join('');
+            defs.push(`<clipPath id="${clipId}"${clipUnitsAttr}>${flatClipMarkup}</clipPath>`);
+            maskAttr = `clip-path="url(#${clipId})"`;
+            wrappedRest = `<g clip-path="url(#${clipId})">${rest}</g>`;
+          }
           if (useLiquidGlass) {
             const lgSvg = buildLiquidGlassExportSvg(obj, objOutId, doc, allocId, defs, {
               precision,
               lgBackdrop: lgBackdropForObj,
               commonAttrs,
               accMarkup,
-              keepOriginalContentMarkup: obj.liquidGlass?.keepObjectFill ? `<g clip-path="url(#${clipId})">${rest}</g>` : '',
+              keepOriginalContentMarkup: obj.liquidGlass?.keepObjectFill ? wrappedRest : '',
               borderOnly: glassBorderOnly,
             });
             if (lgSvg) {
@@ -589,7 +663,7 @@ export function exportArtboardToSvg(doc, artboard, options = {}) {
             }
           }
           if (extraCtx.onRenderedObj) extraCtx.onRenderedObj(objOutId, obj);
-          return `<g id="${objOutId}" clip-path="url(#${clipId})" ${commonAttrs}>${rest}</g>`;
+          return `<g id="${objOutId}" ${maskAttr} ${commonAttrs}>${rest}</g>`;
         }
       }
       if (obj.hasOpacityMask && obj.childIds.length > 1) {
@@ -599,24 +673,44 @@ export function exportArtboardToSvg(doc, artboard, options = {}) {
           if (!rest && glassBorderOnly) return '';
           if (!rest && onlySelected && !isSelectedHere) return '';
           const maskId = allocId(`opmask_${objOutId}`, 'mask');
-          const cfg = obj.opacityMaskConfig || { inverted: false, intensity: 1, mode: 'luminance' };
+          const cfg = obj.opacityMaskConfig || { inverted: false, intensity: 1, mode: 'luminance', feather: 0 };
+          const feather = Math.max(0, Math.min(40, Number(cfg.feather) || 0));
           const maskMarkup = renderObj(maskObj, obj.transform.x, obj.transform.y, true, { isMaskClone: true });
-          let invFilterAttr = '';
-          if (cfg.inverted) {
-            const fid = allocId(`opinv_${objOutId}`, 'opinv');
-            defs.push(`<filter id="${fid}"><feColorMatrix type="matrix" values="-1 0 0 0 1 0 -1 0 0 1 0 0 -1 0 1 0 0 0 1 0"/></filter>`);
-            invFilterAttr = ` filter="url(#${fid})"`;
+          let fltAttr = '';
+          if (cfg.inverted || feather > 0.1) {
+            const fid = allocId(`opflt_${objOutId}`, 'opflt');
+            const fltPad = Math.max(60, Math.ceil(feather * 3.2));
+            const parts = [];
+            let fltIn = 'SourceGraphic';
+            if (feather > 0.1) {
+              parts.push(`<feGaussianBlur in="${fltIn}" stdDeviation="${fmtNum(feather, precision)}" result="m_blur"/>`);
+              fltIn = 'm_blur';
+            }
+            if (cfg.inverted) {
+              const matrixVals = cfg.mode === 'alpha'
+                ? '0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 1 0'
+                : '-1 0 0 0 1 0 -1 0 0 1 0 0 -1 0 1 0 0 0 1 0';
+              parts.push(`<feColorMatrix in="${fltIn}" type="matrix" values="${matrixVals}"/>`);
+            }
+            defs.push(`<filter id="${fid}" x="-${fltPad}%" y="-${fltPad}%" width="${100 + fltPad * 2}%" height="${100 + fltPad * 2}%">${parts.join('')}</filter>`);
+            fltAttr = ` filter="url(#${fid})"`;
           }
+          const opPad = Math.max(4000, (obj.transform?.width || 400) * 4, (obj.transform?.height || 400) * 4);
           const extraMaskAttrs = [
-            cfg.maskUnits ? ` maskUnits="${escapeXml(cfg.maskUnits)}"` : '',
+            ` maskUnits="${escapeXml(cfg.maskUnits || 'userSpaceOnUse')}"`,
             cfg.maskContentUnits ? ` maskContentUnits="${escapeXml(cfg.maskContentUnits)}"` : '',
-            cfg.x !== undefined ? ` x="${escapeXml(cfg.x)}"` : '',
-            cfg.y !== undefined ? ` y="${escapeXml(cfg.y)}"` : '',
-            cfg.width !== undefined ? ` width="${escapeXml(cfg.width)}"` : '',
-            cfg.height !== undefined ? ` height="${escapeXml(cfg.height)}"` : '',
+            cfg.x !== undefined ? ` x="${escapeXml(cfg.x)}"` : (!cfg.maskUnits ? ` x="-${opPad}"` : ''),
+            cfg.y !== undefined ? ` y="${escapeXml(cfg.y)}"` : (!cfg.maskUnits ? ` y="-${opPad}"` : ''),
+            cfg.width !== undefined ? ` width="${escapeXml(cfg.width)}"` : (!cfg.maskUnits ? ` width="${opPad * 2 + (obj.transform?.width || 0)}"` : ''),
+            cfg.height !== undefined ? ` height="${escapeXml(cfg.height)}"` : (!cfg.maskUnits ? ` height="${opPad * 2 + (obj.transform?.height || 0)}"` : ''),
           ].join('');
-          const invBg = cfg.inverted ? '<rect x="-2000" y="-2000" width="6000" height="6000" fill="#FFFFFF"/>' : '';
-          defs.push(`<mask id="${maskId}" mask-type="${cfg.mode === 'alpha' ? 'alpha' : 'luminance'}"${extraMaskAttrs}>${invBg}<g opacity="${cfg.intensity ?? 1}"${invFilterAttr}>${maskMarkup}</g></mask>`);
+          const invBg = cfg.inverted
+            ? `<rect x="-${opPad}" y="-${opPad}" width="${opPad * 2 + (obj.transform?.width || 0)}" height="${opPad * 2 + (obj.transform?.height || 0)}" fill="#FFFFFF"/>`
+            : '';
+          const effectiveMaskType = cfg.inverted && cfg.mode === 'alpha'
+            ? 'luminance'
+            : (cfg.mode === 'alpha' ? 'alpha' : 'luminance');
+          defs.push(`<mask id="${maskId}" mask-type="${effectiveMaskType}"${extraMaskAttrs}>${invBg}<g opacity="${cfg.intensity ?? 1}"${fltAttr}>${maskMarkup}</g></mask>`);
           if (useLiquidGlass) {
             const lgSvg = buildLiquidGlassExportSvg(obj, objOutId, doc, allocId, defs, {
               precision,

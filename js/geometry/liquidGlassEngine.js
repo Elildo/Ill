@@ -28,6 +28,8 @@ export const DEFAULT_LIQUID_GLASS_CONFIG = {
   specularAngle: -42,
   innerGlow: 0.74,
   frostGrain: 0.03,
+  pixelate: 0, // 0..64 world px backdrop mosaic block size (0 = off)
+  pixelateOpacity: 1.0, // 0..1 blend strength of pixelated backdrop
   edgeThickness: 1.4,
   edgeRefraction: 1.45,
   edgeColor: '#FFFFFF',
@@ -716,7 +718,7 @@ export function exportCustomLiquidGlassPresetsJson(presetIds = null) {
 
 function isLikelyRawLiquidGlassConfig(obj) {
   if (!obj || typeof obj !== 'object' || Array.isArray(obj)) return false;
-  const knownKeys = ['ior', 'blur', 'refraction', 'dispersion', 'dispersionLines', 'tintColor', 'specularIntensity', 'thickness'];
+  const knownKeys = ['ior', 'blur', 'refraction', 'dispersion', 'dispersionLines', 'pixelate', 'pixelateOpacity', 'tintColor', 'specularIntensity', 'thickness'];
   return knownKeys.some((k) => k in obj);
 }
 
@@ -860,6 +862,8 @@ export function normalizeLiquidGlassConfig(raw) {
     specularAngle: num(src.specularAngle, base.specularAngle, -180, 180),
     innerGlow: num(src.innerGlow, base.innerGlow, 0, 1),
     frostGrain: num(src.frostGrain, base.frostGrain, 0, 0.5),
+    pixelate: Math.round(num(src.pixelate, base.pixelate ?? 0, 0, 64)),
+    pixelateOpacity: num(src.pixelateOpacity, base.pixelateOpacity ?? 1.0, 0, 1),
     edgeThickness: num(src.edgeThickness, base.edgeThickness, 0, 12),
     edgeRefraction: num(src.edgeRefraction, base.edgeRefraction, 0.2, 4.0),
     edgeColor: typeof src.edgeColor === 'string' && src.edgeColor.trim() ? src.edgeColor.trim() : base.edgeColor,
@@ -919,7 +923,7 @@ function normalizeRainbowCustomColors(raw, fallback = ['#FF004C', '#FFD500', '#0
     .slice(0, RAINBOW_MAX_COLORS)
     .map((c) => {
       const parsed = parseColorString(c.trim());
-      return parsed ? formatHex(parsed.r, parsed.g, parsed.b) : '#FFFFFF';
+      return parsed ? formatHex({ r: parsed.r, g: parsed.g, b: parsed.b }) : '#FFFFFF';
     });
   while (cleaned.length < RAINBOW_MIN_COLORS) {
     cleaned.push(fallback[cleaned.length % fallback.length] || '#FFFFFF');
@@ -988,7 +992,7 @@ export function generateRainbowSpectrumStops(cfgInput = {}) {
       r,
       g,
       b,
-      hex: formatHex(r, g, b),
+      hex: formatHex({ r, g, b }),
     };
   }
   return stops;
@@ -2452,6 +2456,52 @@ export function buildLiquidGlassFilterSpec(cfg, localBox, lowComplexity = false,
   let lastResult = 'SourceGraphic';
   const hasRefractionPass = refraction > 0.2 && Math.abs(ior - iorIncident) > 0.005;
   const preBlur = hasRefractionPass ? Number((stdDev * 0.85).toFixed(2)) : stdDev;
+
+  const pixPx = Math.round(clamp(c.pixelate ?? 0, 0, 64));
+  const pixOp = clamp(c.pixelateOpacity ?? 1.0, 0, 1);
+  if (pixPx >= 2 && pixOp > 0.01 && !lowComplexity) {
+    const cell = Math.max(2, pixPx);
+    const half = Math.max(1, Math.floor(cell / 2));
+    const dilateR = Math.max(1, Math.ceil(cell / 2));
+    primitives.push({
+      tag: 'feFlood',
+      attrs: { x: half, y: half, width: 1, height: 1, 'flood-color': '#000000', 'flood-opacity': 1, result: 'lg_pix_dot' },
+    });
+    primitives.push({
+      tag: 'feComposite',
+      attrs: { in: 'lg_pix_dot', in2: 'lg_pix_dot', operator: 'over', x: 0, y: 0, width: cell, height: cell, result: 'lg_pix_cell' },
+    });
+    primitives.push({
+      tag: 'feTile',
+      attrs: { in: 'lg_pix_cell', result: 'lg_pix_grid' },
+    });
+    primitives.push({
+      tag: 'feComposite',
+      attrs: { in: lastResult, in2: 'lg_pix_grid', operator: 'in', result: 'lg_pix_sampled' },
+    });
+    primitives.push({
+      tag: 'feMorphology',
+      attrs: { in: 'lg_pix_sampled', operator: 'dilate', radius: dilateR, result: 'lg_pix_blocks' },
+    });
+    if (pixOp < 0.99) {
+      primitives.push({
+        tag: 'feComposite',
+        attrs: {
+          in: 'lg_pix_blocks',
+          in2: lastResult,
+          operator: 'arithmetic',
+          k1: 0,
+          k2: Number(pixOp.toFixed(3)),
+          k3: Number((1 - pixOp).toFixed(3)),
+          k4: 0,
+          result: 'lg_pix_out',
+        },
+      });
+      lastResult = 'lg_pix_out';
+    } else {
+      lastResult = 'lg_pix_blocks';
+    }
+  }
 
   if (preBlur > 0.05) {
     primitives.push({

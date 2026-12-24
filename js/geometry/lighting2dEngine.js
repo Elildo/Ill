@@ -1044,8 +1044,8 @@ function rayIntersectsBBox(ox, oy, hasInvX, invX, hasInvY, invY, bb, maxT) {
   return tmax >= 0 && tmin <= maxT;
 }
 
-function bboxesOverlap(a, b) {
-  return !(a.maxX < b.minX || a.minX > b.maxX || a.maxY < b.minY || a.minY > b.maxY);
+function bboxesOverlap(a, b, pad = 0) {
+  return !(a.maxX + pad < b.minX || a.minX - pad > b.maxX || a.maxY + pad < b.minY || a.minY - pad > b.maxY);
 }
 
 function normalizeAngleRad(a) {

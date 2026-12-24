@@ -524,7 +524,14 @@ export function appendWaterDropDomNodes(hostG, obj, doc, options = {}) {
       ])
     );
     defs.appendChild(
-      svgEl('mask', { id: chromaMaskId }, [
+      svgEl('mask', {
+        id: chromaMaskId,
+        maskUnits: 'userSpaceOnUse',
+        x: localBox.minX - 60,
+        y: localBox.minY - 60,
+        width: localBox.width + 120,
+        height: localBox.height + 120,
+      }, [
         svgEl('rect', {
           x: localBox.minX - 60,
           y: localBox.minY - 60,
@@ -545,7 +552,14 @@ export function appendWaterDropDomNodes(hostG, obj, doc, options = {}) {
 
   // Inner meniscus mask to keep surface tension rim strictly inside the contour
   defs.appendChild(
-    svgEl('mask', { id: meniscusMaskId }, [
+    svgEl('mask', {
+      id: meniscusMaskId,
+      maskUnits: 'userSpaceOnUse',
+      x: localBox.minX - 40,
+      y: localBox.minY - 40,
+      width: localBox.width + 80,
+      height: localBox.height + 80,
+    }, [
       svgEl('rect', { x: localBox.minX - 40, y: localBox.minY - 40, width: localBox.width + 80, height: localBox.height + 80, fill: '#000000' }),
       ...shapes.map((s) => shapeToDom(s, { fill: '#FFFFFF', stroke: 'none' })),
     ])
@@ -866,7 +880,7 @@ export function buildWaterDropExportSvg(obj, objOutId, doc, allocId, defsArr, op
   defsArr.push(`<filter id="${specBlurId}" x="-45%" y="-45%" width="190%" height="190%"><feGaussianBlur stdDeviation="${optics.primarySpec.glossBlur}"/></filter>`);
   defsArr.push(`<filter id="${rimBlurId}" x="-55%" y="-55%" width="210%" height="210%"><feGaussianBlur stdDeviation="${optics.bounceRim.blur}"/></filter>`);
   defsArr.push(
-    `<mask id="${maskId}"><rect x="${fmt(localBox.minX - 40)}" y="${fmt(localBox.minY - 40)}" width="${fmt(localBox.width + 80)}" height="${fmt(localBox.height + 80)}" fill="#000000"/>` +
+    `<mask id="${maskId}" maskUnits="userSpaceOnUse" x="${fmt(localBox.minX - 40)}" y="${fmt(localBox.minY - 40)}" width="${fmt(localBox.width + 80)}" height="${fmt(localBox.height + 80)}"><rect x="${fmt(localBox.minX - 40)}" y="${fmt(localBox.minY - 40)}" width="${fmt(localBox.width + 80)}" height="${fmt(localBox.height + 80)}" fill="#000000"/>` +
     shapes.map((s) => shapeToMarkup(s, 'fill="#FFFFFF" stroke="none"')).join('') +
     `</mask>`
   );
@@ -959,7 +973,7 @@ export function buildWaterDropExportSvg(obj, objOutId, doc, allocId, defsArr, op
         `</radialGradient>`
       );
       defsArr.push(
-        `<mask id="${chromaMaskId}"><rect x="${fmt(localBox.minX - 60)}" y="${fmt(localBox.minY - 60)}" width="${fmt(localBox.width + 120)}" height="${fmt(localBox.height + 120)}" fill="url(#${chromaGradId})"/></mask>`
+        `<mask id="${chromaMaskId}" maskUnits="userSpaceOnUse" x="${fmt(localBox.minX - 60)}" y="${fmt(localBox.minY - 60)}" width="${fmt(localBox.width + 120)}" height="${fmt(localBox.height + 120)}"><rect x="${fmt(localBox.minX - 60)}" y="${fmt(localBox.minY - 60)}" width="${fmt(localBox.width + 120)}" height="${fmt(localBox.height + 120)}" fill="url(#${chromaGradId})"/></mask>`
       );
       let blurAttr = '';
       if (chroma.blur > 0.25) {

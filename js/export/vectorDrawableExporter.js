@@ -317,24 +317,26 @@ export function exportArtboardToVectorDrawable(doc, artboard, options = {}) {
   const runtimeWarnings = [];
 
   const convertClipMaskSubpathsToString = (maskObj, maskOffsetX, maskOffsetY, bakedMatrix = null) => {
-    if (!maskObj) return '';
-    let subpaths = [];
-    if (maskObj.kind === 'shape' || maskObj.kind === 'path') {
-      subpaths = extractObjectSubpaths(maskObj);
-      const ownM = buildObjectAffineMatrix(maskObj, maskOffsetX, maskOffsetY);
-      const totalM = bakedMatrix ? matMultiply(bakedMatrix, ownM) : ownM;
-      subpaths = transformSubpaths(subpaths, totalM);
-    } else if (maskObj.kind === 'group') {
-      const grpM = bakedMatrix
-        ? matMultiply(bakedMatrix, buildObjectAffineMatrix(maskObj, maskOffsetX, maskOffsetY))
-        : buildObjectAffineMatrix(maskObj, maskOffsetX, maskOffsetY);
-      (maskObj.childIds || []).forEach((cid) => {
-        const ch = doc.objects?.[cid];
-        if (!ch || ch.visible === false) return;
-        const chM = matMultiply(grpM, buildObjectAffineMatrix(ch, maskObj.transform.x, maskObj.transform.y));
-        subpaths.push(...transformSubpaths(extractObjectSubpaths(ch), chM));
-      });
-    }
+    if (!maskObj || maskObj.visible === false) return '';
+    const collectMaskSubpaths = (node, offX, offY, parentM, out) => {
+      if (!node || node.visible === false) return;
+      const ownM = buildObjectAffineMatrix(node, offX, offY);
+      const totalM = parentM ? matMultiply(parentM, ownM) : ownM;
+      if (node.kind === 'shape' || node.kind === 'path') {
+        out.push(...transformSubpaths(extractObjectSubpaths(node), totalM));
+      } else if (node.kind === 'group') {
+        const startIdx = 0;
+        const cids = (node.hasClipMask || node.hasOpacityMask) && node.childIds?.length > 1
+          ? [node.childIds[0]]
+          : (node.childIds || []);
+        for (let i = startIdx; i < cids.length; i++) {
+          const ch = doc.objects?.[cids[i]];
+          if (ch) collectMaskSubpaths(ch, node.transform?.x || 0, node.transform?.y || 0, totalM, out);
+        }
+      }
+    };
+    const subpaths = [];
+    collectMaskSubpaths(maskObj, maskOffsetX, maskOffsetY, bakedMatrix, subpaths);
     if (subpaths.length === 0) return '';
     const cmds = subpathsToAndroidCommands(subpaths, { precision, simplifyPaths, useSmoothCubic });
     return serializeAndroidPathData(cmds, precision);

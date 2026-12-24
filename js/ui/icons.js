@@ -159,6 +159,9 @@ const ICON_PATHS = {
   pfCompound: '<path d="M4 4h16v16H4V4zm4 4v8h8V8H8z" fill="currentColor" fill-opacity="0.82" fill-rule="evenodd"/>',
   pfRelease: '<rect x="3" y="3" width="18" height="18" rx="1.5" stroke-dasharray="2.5 2"/><rect x="8" y="8" width="8" height="8" rx="1"/>',
   pfExpandStroke: '<rect x="4" y="4" width="16" height="16" rx="2.5" stroke-width="2"/><rect x="8" y="8" width="8" height="8" rx="1" stroke-dasharray="2 1.5"/>',
+  shapeBuilder: '<circle cx="9.5" cy="9.5" r="5.5" fill="currentColor" fill-opacity="0.22"/><circle cx="15" cy="14.5" r="5" stroke-dasharray="2.4 1.8"/><path d="m14.5 5 5 5-2 2-5-5Z" fill="currentColor" fill-opacity="0.85" stroke="none"/><path d="M9.5 14.5a5 5 0 0 1 5-5"/>',
+  blend: '<rect x="3" y="4" width="7" height="7" rx="1.5" fill="currentColor" fill-opacity="0.85"/><rect x="7" y="7.5" width="7" height="7" rx="2.2" fill="currentColor" fill-opacity="0.45"/><circle cx="16.5" cy="16" r="4.5" fill="currentColor" fill-opacity="0.18"/>',
+  envelopeDistort: '<path d="M3.5 6.5Q12 2 20.5 6.5v11Q12 22 3.5 17.5Z" fill="currentColor" fill-opacity="0.14"/><path d="M3.5 12Q12 7.5 20.5 12" stroke-dasharray="2 1.8"/><path d="M9.5 4.3Q10.5 12 9.5 19.7M14.5 4.3Q13.5 12 14.5 19.7" opacity="0.72"/><circle cx="3.5" cy="6.5" r="1.4" fill="currentColor" stroke="none"/><circle cx="20.5" cy="6.5" r="1.4" fill="currentColor" stroke="none"/><circle cx="20.5" cy="17.5" r="1.4" fill="currentColor" stroke="none"/><circle cx="3.5" cy="17.5" r="1.4" fill="currentColor" stroke="none"/>',
 };
 
 export function icon(name, size = 16, className = '') {

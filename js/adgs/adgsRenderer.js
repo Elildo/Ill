@@ -710,16 +710,267 @@ function buildAdgsBlockVectorPatternMarkup(fillId, renderData) {
  * or infinite-resolution vector <polygon> blocks when `blockAverage` is enabled.
  * Never exports auxiliary mesh wireframes or editor helpers.
  */
+export function sampleAdgsColorAtLocalPoint(obj, localPt, adgsCfgInput = null, options = {}) {
+  if (!obj || !localPt || !Number.isFinite(localPt.x) || !Number.isFinite(localPt.y)) return null;
+  const cfg = normalizeAdgsConfig(adgsCfgInput || obj?.fill?.adgs, obj?.fill?.gradientStops);
+  const data = renderAdgsFillData(obj, cfg, { ...options, forExport: false, skipRaster: true });
+  const { mesh, solution, bbox, refBBox } = data;
+  const nodes = mesh?.nodes;
+  const tris = mesh?.triangles;
+  const refNodesX = solution?.refNodesX;
+  const refNodesY = solution?.refNodesY;
+  if (!nodes?.length || !tris?.length || !refNodesX || !refNodesY) return null;
+
+  const lx = localPt.x;
+  const ly = localPt.y;
+  const labStops = prepareOklabStops(cfg.stops);
+  const useBlockAverage = Boolean(cfg.blockAverage);
+  const useBlockGlass = Boolean(cfg.blockLiquidGlass) && (cfg.blockGlassIntensity ?? 0) > 0.001;
+
+  // Locate containing triangle (or closest triangle if point sits on a curved Bézier lip)
+  let hitTri = -1;
+  let hw0 = 0, hw1 = 0, hw2 = 0;
+  let bestTri = -1;
+  let bestDistSq = Infinity;
+  let bw0 = 0, bw1 = 0, bw2 = 0;
+
+  for (let t = 0; t < tris.length; t++) {
+    const [i0, i1, i2] = tris[t];
+    const n0 = nodes[i0];
+    const n1 = nodes[i1];
+    const n2 = nodes[i2];
+    const denom = (n1.y - n2.y) * (n0.x - n2.x) + (n2.x - n1.x) * (n0.y - n2.y);
+    if (Math.abs(denom) < 1e-8) continue;
+    const invDenom = 1.0 / denom;
+    const w0 = ((n1.y - n2.y) * (lx - n2.x) + (n2.x - n1.x) * (ly - n2.y)) * invDenom;
+    const w1 = ((n2.y - n0.y) * (lx - n2.x) + (n0.x - n2.x) * (ly - n2.y)) * invDenom;
+    const w2 = 1.0 - w0 - w1;
+    if (w0 >= -0.002 && w1 >= -0.002 && w2 >= -0.002) {
+      hitTri = t;
+      hw0 = Math.max(0, w0);
+      hw1 = Math.max(0, w1);
+      hw2 = Math.max(0, w2);
+      const sum = hw0 + hw1 + hw2 || 1;
+      hw0 /= sum;
+      hw1 /= sum;
+      hw2 /= sum;
+      break;
+    }
+    const cx = (n0.x + n1.x + n2.x) / 3;
+    const cy = (n0.y + n1.y + n2.y) / 3;
+    const dSq = (lx - cx) * (lx - cx) + (ly - cy) * (ly - cy);
+    if (dSq < bestDistSq) {
+      bestDistSq = dSq;
+      bestTri = t;
+      bw0 = Math.max(0, w0);
+      bw1 = Math.max(0, w1);
+      bw2 = Math.max(0, w2);
+      const sum = bw0 + bw1 + bw2 || 1;
+      bw0 /= sum;
+      bw1 /= sum;
+      bw2 /= sum;
+    }
+  }
+
+  const triIdx = hitTri >= 0 ? hitTri : bestTri;
+  if (triIdx < 0) return null;
+  const w0 = hitTri >= 0 ? hw0 : bw0;
+  const w1 = hitTri >= 0 ? hw1 : bw1;
+  const w2 = hitTri >= 0 ? hw2 : bw2;
+  const [i0, i1, i2] = tris[triIdx];
+
+  const r0x = refNodesX[i0], r0y = refNodesY[i0];
+  const r1x = refNodesX[i1], r1y = refNodesY[i1];
+  const r2x = refNodesX[i2], r2y = refNodesY[i2];
+
+  const blockCol = useBlockAverage
+    ? computeTriangleAverageColor(r0x, r0y, r1x, r1y, r2x, r2y, refBBox, cfg, labStops)
+    : null;
+
+  if (!useBlockGlass) {
+    let col = blockCol;
+    if (!col) {
+      const refX = w0 * r0x + w1 * r1x + w2 * r2x;
+      const refY = w0 * r0y + w1 * r1y + w2 * r2y;
+      col = oklabSampleToRgbaBytes(evaluateBaseColorField(refX, refY, refBBox, cfg, labStops));
+    }
+    return {
+      r: col.r,
+      g: col.g,
+      b: col.b,
+      a: clamp(col.a / 255, 0, 1),
+    };
+  }
+
+  // Match rasterizeAdgsFieldRgba per-block Liquid Glass lighting, bevel & refraction
+  const width = Math.max(1, data.width || 1);
+  const height = Math.max(1, data.height || 1);
+  const invScaleX = width / Math.max(1, bbox.width);
+  const invScaleY = height / Math.max(1, bbox.height);
+  const n0 = nodes[i0], n1 = nodes[i1], n2 = nodes[i2];
+  const px0 = (n0.x - bbox.minX) * invScaleX;
+  const py0 = (n0.y - bbox.minY) * invScaleY;
+  const px1 = (n1.x - bbox.minX) * invScaleX;
+  const py1 = (n1.y - bbox.minY) * invScaleY;
+  const px2 = (n2.x - bbox.minX) * invScaleX;
+  const py2 = (n2.y - bbox.minY) * invScaleY;
+  const px = (lx - bbox.minX) * invScaleX;
+  const py = (ly - bbox.minY) * invScaleY;
+
+  const denom = (py1 - py2) * (px0 - px2) + (px2 - px1) * (py0 - py2);
+  if (Math.abs(denom) < 1e-8) {
+    const col = blockCol || oklabSampleToRgbaBytes(evaluateBaseColorField(
+      w0 * r0x + w1 * r1x + w2 * r2x,
+      w0 * r0y + w1 * r1y + w2 * r2y,
+      refBBox,
+      cfg,
+      labStops
+    ));
+    return { r: col.r, g: col.g, b: col.b, a: clamp(col.a / 255, 0, 1) };
+  }
+
+  const invDenom = 1.0 / denom;
+  const a0 = (py1 - py2) * invDenom;
+  const b0 = (px2 - px1) * invDenom;
+  const a1 = (py2 - py0) * invDenom;
+  const b1 = (px0 - px2) * invDenom;
+  const a2 = -a0 - a1;
+  const b2 = -b0 - b1;
+
+  const glassIntensity = clamp(Number(cfg.blockGlassIntensity ?? 0.78), 0, 1);
+  const glassBevel = clamp(Number(cfg.blockGlassBevel ?? 0.28), 0.05, 0.6);
+  const glassSpecular = clamp(Number(cfg.blockGlassSpecular ?? 0.9), 0, 1.5);
+  const glassRefraction = clamp(Number(cfg.blockGlassRefraction ?? 0.55), 0, 1);
+  const lightRad = ((Number(cfg.blockGlassLightAngle ?? -45)) * Math.PI) / 180;
+  const lRawX = Math.cos(lightRad);
+  const lRawY = Math.sin(lightRad);
+  const lRawZ = 0.72;
+  const lNorm = Math.hypot(lRawX, lRawY, lRawZ) || 1;
+  const lxVec = lRawX / lNorm;
+  const lyVec = lRawY / lNorm;
+  const lzVec = lRawZ / lNorm;
+  const hRawZ = lzVec + 1.0;
+  const hNorm = Math.hypot(lxVec, lyVec, hRawZ) || 1;
+  const hxVec = lxVec / hNorm;
+  const hyVec = lyVec / hNorm;
+  const hzVec = hRawZ / hNorm;
+
+  const area2 = Math.abs(denom);
+  const len0 = Math.max(1e-5, Math.hypot(px2 - px1, py2 - py1));
+  const len1 = Math.max(1e-5, Math.hypot(px0 - px2, py0 - py2));
+  const len2 = Math.max(1e-5, Math.hypot(px1 - px0, py1 - py0));
+  const h0 = area2 / len0;
+  const h1 = area2 / len1;
+  const h2 = area2 / len2;
+  const inradius = Math.max(0.75, area2 / (len0 + len1 + len2));
+  const bevelPx = Math.max(1.2, inradius * clamp(glassBevel * 1.9, 0.14, 1.0));
+  const invBlend = 1.0 / Math.max(0.9, bevelPx * 0.45);
+  const g0 = Math.hypot(a0, b0) || 1;
+  const g1 = Math.hypot(a1, b1) || 1;
+  const g2 = Math.hypot(a2, b2) || 1;
+  const in0x = -a0 / g0, in0y = -b0 / g0;
+  const in1x = -a1 / g1, in1y = -b1 / g1;
+  const in2x = -a2 / g2, in2y = -b2 / g2;
+
+  const d0 = Math.max(0, w0) * h0;
+  const d1 = Math.max(0, w1) * h1;
+  const d2 = Math.max(0, w2) * h2;
+  const dMin = Math.min(d0, d1, d2);
+  const edgeT = clamp(dMin / bevelPx, 0, 1);
+
+  const wt0 = Math.exp(-d0 * invBlend);
+  const wt1 = Math.exp(-d1 * invBlend);
+  const wt2 = Math.exp(-d2 * invBlend);
+  const wtSum = Math.max(1e-6, wt0 + wt1 + wt2);
+  let bx = (wt0 * in0x + wt1 * in1x + wt2 * in2x) / wtSum;
+  let by = (wt0 * in0y + wt1 * in1y + wt2 * in2y) / wtSum;
+  const bLen = Math.hypot(bx, by) || 1;
+  bx /= bLen;
+  by /= bLen;
+
+  const oneMinus = 1.0 - edgeT;
+  const slope = oneMinus * oneMinus * (0.45 + 0.55 * glassBevel * 1.6);
+  const nzRaw = Math.sqrt(Math.max(0.08, 1.0 - Math.min(0.92, slope * slope)));
+  const nLen = Math.hypot(bx * slope, by * slope, nzRaw) || 1;
+  const nx = (bx * slope) / nLen;
+  const ny = (by * slope) / nLen;
+  const nz = nzRaw / nLen;
+
+  let r = 0, g = 0, b = 0, a = 255;
+  if (blockCol) {
+    r = blockCol.r;
+    g = blockCol.g;
+    b = blockCol.b;
+    a = blockCol.a;
+  } else {
+    const refSpanX = Math.max(Math.abs(r1x - r0x), Math.abs(r2x - r0x), Math.abs(r2x - r1x));
+    const refSpanY = Math.max(Math.abs(r1y - r0y), Math.abs(r2y - r0y), Math.abs(r2y - r1y));
+    const pxSpanX = Math.max(1, Math.max(px0, px1, px2) - Math.min(px0, px1, px2));
+    const pxSpanY = Math.max(1, Math.max(py0, py1, py2) - Math.min(py0, py1, py2));
+    const refractMag = glassRefraction * glassIntensity * Math.min(28, inradius * 0.42);
+    const refDxScale = (refSpanX / pxSpanX) * refractMag;
+    const refDyScale = (refSpanY / pxSpanY) * refractMag;
+    const refX = w0 * r0x + w1 * r1x + w2 * r2x;
+    const refY = w0 * r0y + w1 * r1y + w2 * r2y;
+    const refrX = -nx * refDxScale;
+    const refrY = -ny * refDyScale;
+    if (glassRefraction > 0.14 && edgeT < 0.92) {
+      const disp = 0.22 * oneMinus;
+      const sR = oklabSampleToRgbaBytes(evaluateBaseColorField(refX + refrX * (1 + disp), refY + refrY * (1 + disp), refBBox, cfg, labStops));
+      const sG = oklabSampleToRgbaBytes(evaluateBaseColorField(refX + refrX, refY + refrY, refBBox, cfg, labStops));
+      const sB = oklabSampleToRgbaBytes(evaluateBaseColorField(refX + refrX * (1 - disp), refY + refrY * (1 - disp), refBBox, cfg, labStops));
+      r = sR.r;
+      g = sG.g;
+      b = sB.b;
+      a = sG.a;
+    } else {
+      const s = oklabSampleToRgbaBytes(evaluateBaseColorField(refX + refrX, refY + refrY, refBBox, cfg, labStops));
+      r = s.r;
+      g = s.g;
+      b = s.b;
+      a = s.a;
+    }
+  }
+
+  const triCx = (px0 + px1 + px2) / 3;
+  const triCy = (py0 + py1 + py2) / 3;
+  const invTriRad = 1.0 / Math.max(1.0, Math.hypot(px0 - triCx, py0 - triCy), Math.hypot(px1 - triCx, py1 - triCy), Math.hypot(px2 - triCx, py2 - triCy));
+  const ndotl = nx * lxVec + ny * lyVec + nz * lzVec;
+  const ndoth = Math.max(0, nx * hxVec + ny * hyVec + nz * hzVec);
+  const fresnel = Math.pow(Math.max(0, 1.0 - nz), 2.1);
+  const specSharp = Math.pow(ndoth, 28.0) * glassSpecular;
+  const specBroad = Math.pow(Math.max(0, ndotl), 3.0) * (1.0 - edgeT * 0.7) * glassSpecular * 0.34;
+  const rimHit = Math.max(0, -(nx * lxVec + ny * lyVec));
+  const caustic = rimHit * fresnel * (0.45 + 0.55 * glassRefraction);
+  const shadowEdge = Math.max(0, -(bx * lxVec + by * lyVec)) * oneMinus * oneMinus;
+  const fx = (px - triCx) * invTriRad;
+  const fy = (py - triCy) * invTriRad;
+  const planeSheen = clamp((fx * lxVec + fy * lyVec) * 0.5 + 0.5, 0, 1);
+  const faceGlow = Math.pow(planeSheen, 2.2) * 0.14 * glassSpecular;
+  const rimLine = dMin < 1.35 ? (1.0 - dMin / 1.35) : 0;
+  const litEdgeFactor = clamp((bx * lxVec + by * lyVec) * 0.5 + 0.5, 0, 1);
+
+  const whiteAdd = (specSharp * 0.92 + specBroad + caustic * 0.42 + faceGlow + rimLine * (0.14 + 0.38 * litEdgeFactor) * glassSpecular) * 255 * glassIntensity;
+  const shadeMul = 1.0 - clamp((shadowEdge * 0.18 + rimLine * (1 - litEdgeFactor) * 0.18 + fresnel * 0.06) * glassIntensity, 0, 0.36);
+  const tintLift = (fresnel * 0.18 + (1 - edgeT) * 0.04) * glassIntensity;
+  r = clamp(Math.round(r * shadeMul + (245 - r) * tintLift + whiteAdd), 0, 255);
+  g = clamp(Math.round(g * shadeMul + (250 - g) * tintLift + whiteAdd * 1.01), 0, 255);
+  b = clamp(Math.round(b * shadeMul + (255 - b) * tintLift + whiteAdd * 1.04), 0, 255);
+
+  return { r, g, b, a: clamp(a / 255, 0, 1) };
+}
+
 export function buildAdgsSvgPatternMarkup(fillId, obj, adgsCfgInput = null, options = {}) {
   const cfg = normalizeAdgsConfig(adgsCfgInput || obj?.fill?.adgs, obj?.fill?.gradientStops);
-  if (cfg.blockAverage) {
+  const forExport = options.forExport !== false;
+  if (cfg.blockAverage && forExport) {
     const data = renderAdgsFillData(obj, cfg, { ...options, forExport: true, skipRaster: true });
     return buildAdgsBlockVectorPatternMarkup(fillId, data);
   }
   const data = renderAdgsFillData(obj, cfg, {
     ...options,
-    forExport: true,
-    maxDim: options.maxDim ?? resolveAdgsExportMaxDim(cfg.exportResolution),
+    forExport,
+    ...(forExport ? { maxDim: options.maxDim ?? resolveAdgsExportMaxDim(cfg.exportResolution) } : {}),
   });
   const bb = data.bbox;
   const w = Math.max(1, bb.width);

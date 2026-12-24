@@ -162,6 +162,8 @@ uniform float u_saturation;    // 0.4..3.0
 uniform float u_brightness;    // 0.5..1.8
 uniform float u_lightRefract;  // 0..2.5
 uniform float u_frostGrain;    // 0..0.5
+uniform float u_pixelate;      // 0..64 world px mosaic cell size
+uniform float u_pixelateOpacity; // 0..1 mosaic blend strength
 
 // Physical volume, absorption, distortion & dual lighting
 uniform float u_thickness;     // 0.1..4.0
@@ -219,6 +221,19 @@ float hash21(vec2 p) {
 vec3 sampleBackdrop(vec2 worldPt) {
   vec2 buv = (worldPt - u_backdropRect.xy) / max(vec2(1.0), u_backdropRect.zw);
   vec2 clamped = clamp(buv, vec2(0.001), vec2(0.999));
+  if (u_pixelate >= 1.5 && u_pixelateOpacity > 0.005) {
+    vec2 cellSize = vec2(max(1.5, u_pixelate));
+    vec2 snappedWorld = (floor(worldPt / cellSize) + 0.5) * cellSize;
+    vec2 puv = clamp((snappedWorld - u_backdropRect.xy) / max(vec2(1.0), u_backdropRect.zw), vec2(0.001), vec2(0.999));
+    vec4 pc = texture(u_backdropTex, vec2(puv.x, 1.0 - puv.y));
+    vec3 pixCol = pc.rgb + u_canvasBg * (1.0 - pc.a);
+    if (u_pixelateOpacity >= 0.995) {
+      return pixCol;
+    }
+    vec4 c = texture(u_backdropTex, vec2(clamped.x, 1.0 - clamped.y));
+    vec3 sharpCol = c.rgb + u_canvasBg * (1.0 - c.a);
+    return mix(sharpCol, pixCol, u_pixelateOpacity);
+  }
   vec4 c = texture(u_backdropTex, vec2(clamped.x, 1.0 - clamped.y));
   return c.rgb + u_canvasBg * (1.0 - c.a);
 }
@@ -855,7 +870,7 @@ export class LiquidGlassWebGLRenderer {
         'u_backdropTex', 'u_maskTex', 'u_normalTex', 'u_backdropRect', 'u_canvasBg', 'u_objOpacity',
         'u_blur', 'u_refraction', 'u_ior', 'u_iorIncident', 'u_snellThetaRad', 'u_snellGainScale', 'u_snellMode',
         'u_cauchyB', 'u_fresnelPower', 'u_tirStrength', 'u_edgeRefract', 'u_dispersion', 'u_dispersionLines', 'u_rainbowEnabled', 'u_rainbowSpread', 'u_rainbowTex', 'u_saturation', 'u_brightness',
-        'u_lightRefract', 'u_frostGrain',
+        'u_lightRefract', 'u_frostGrain', 'u_pixelate', 'u_pixelateOpacity',
         'u_thickness', 'u_volume', 'u_distortion', 'u_absorption', 'u_fresnel',
         'u_secLightIntensity', 'u_secLightAngleRad', 'u_innerShadowOpacity', 'u_transparencyGradient',
         'u_edgeThickness', 'u_edgeColor', 'u_edgeOpacity',
@@ -1398,6 +1413,8 @@ export class LiquidGlassWebGLRenderer {
       gl.uniform1f(this.glassLoc.u_brightness, cfg.brightness);
       gl.uniform1f(this.glassLoc.u_lightRefract, lowComplexity ? 0 : (cfg.lightRefraction ?? 0.85));
       gl.uniform1f(this.glassLoc.u_frostGrain, lowComplexity ? 0 : cfg.frostGrain);
+      gl.uniform1f(this.glassLoc.u_pixelate, cfg.pixelate ?? 0);
+      gl.uniform1f(this.glassLoc.u_pixelateOpacity, cfg.pixelateOpacity ?? 1.0);
 
       gl.uniform1f(this.glassLoc.u_thickness, cfg.thickness ?? 1.0);
       gl.uniform1f(this.glassLoc.u_volume, cfg.volume ?? 0.65);

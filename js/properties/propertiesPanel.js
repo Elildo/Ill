@@ -81,7 +81,9 @@ import {
   deleteObjectsByIds,
   groupObjects,
   releaseMaskGroup,
+  setMaskObjectFromChild,
   swapMaskAndContent,
+  switchMaskMode,
   ungroupObjects,
 } from '../layers/layerEngine.js';
 import { createColorPickerPanel } from '../color/colorPickerPanel.js';
@@ -2998,8 +3000,9 @@ export function createPropertiesPanel(callbacks) {
             }, [icon('group', 13), 'Agrupar']),
             el('button', {
               className: 'studio-btn',
+              title: 'Criar Máscara de Recorte (objeto do topo recorta os demais)',
               onClick: () => {
-                const res = createMaskGroup(doc, state.selectedIds, 'clip');
+                const res = createMaskGroup(doc, state.selectedIds, 'clip', true);
                 if (res.groupId) {
                   callbacks.onCommitDoc(res.nextDoc, res.label);
                   callbacks.onSelectIds([res.groupId]);
@@ -3008,8 +3011,9 @@ export function createPropertiesPanel(callbacks) {
             }, [icon('mask', 13), 'Recorte']),
             el('button', {
               className: 'studio-btn',
+              title: 'Criar Máscara de Opacidade (objeto do topo define transparência)',
               onClick: () => {
-                const res = createMaskGroup(doc, state.selectedIds, 'opacity');
+                const res = createMaskGroup(doc, state.selectedIds, 'opacity', true);
                 if (res.groupId) {
                   callbacks.onCommitDoc(res.nextDoc, res.label);
                   callbacks.onSelectIds([res.groupId]);
@@ -3021,46 +3025,122 @@ export function createPropertiesPanel(callbacks) {
       }
 
       if (primary?.kind === 'group') {
-        sec.appendChild(
-          el('label', { className: 'checkbox-row' }, [
-            el('input', {
-              type: 'checkbox',
-              checked: Boolean(primary.hasClipMask),
-              onChange: (e) =>
-                updateSelected((o) => {
-                  if (o.kind === 'group') {
-                    o.hasClipMask = e.target.checked;
-                    if (e.target.checked) o.hasOpacityMask = false;
-                  }
-                }, 'Máscara de recorte'),
-            }),
-            '1º filho como Máscara de Recorte',
+        const isClip = Boolean(primary.hasClipMask);
+        const isOp = Boolean(primary.hasOpacityMask);
+        const isMasked = isClip || isOp;
+        const activeMode = isClip ? 'clip' : isOp ? 'opacity' : 'none';
+        const maskChildId = isMasked && primary.childIds?.length > 1 ? primary.childIds[0] : null;
+        const maskChildObj = maskChildId ? doc.objects[maskChildId] : null;
+        const contentChildIds = isMasked && primary.childIds?.length > 1 ? primary.childIds.slice(1) : [];
+
+        const maskCard = el('div', {
+          className: 'studio-card',
+          style: { padding: '8px', display: 'flex', flexDirection: 'column', gap: '8px' },
+        });
+
+        maskCard.appendChild(
+          el('div', { style: { display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '6px' } }, [
+            el('span', { style: { fontSize: '11px', fontWeight: '600', color: 'var(--text-primary)', display: 'inline-flex', alignItems: 'center', gap: '5px' } }, [
+              icon(isOp ? 'opacityMask' : 'mask', 13),
+              'Máscara',
+            ]),
+            maskChildObj
+              ? el('span', {
+                  style: {
+                    fontSize: '10px',
+                    color: 'var(--text-secondary)',
+                    overflow: 'hidden',
+                    textOverflow: 'ellipsis',
+                    whiteSpace: 'nowrap',
+                    maxWidth: '125px',
+                  },
+                  title: `Objeto máscara: ${maskChildObj.name || maskChildObj.kind}`,
+                }, maskChildObj.name || maskChildObj.kind)
+              : null,
           ])
         );
-        sec.appendChild(
-          el('label', { className: 'checkbox-row' }, [
-            el('input', {
-              type: 'checkbox',
-              checked: Boolean(primary.hasOpacityMask),
-              onChange: (e) =>
-                updateSelected((o) => {
-                  if (o.kind === 'group') {
-                    o.hasOpacityMask = e.target.checked;
-                    if (e.target.checked) {
-                      o.hasClipMask = false;
-                      o.opacityMaskConfig = o.opacityMaskConfig || { inverted: false, intensity: 1, mode: 'luminance' };
+
+        maskCard.appendChild(
+          el('div', { className: 'grid-3', style: { gap: '4px' } }, [
+            ['none', 'Nenhuma'],
+            ['clip', 'Recorte'],
+            ['opacity', 'Opacidade'],
+          ].map(([mId, mLbl]) =>
+            el('button', {
+              type: 'button',
+              className: activeMode === mId ? 'studio-btn primary' : 'studio-btn outline',
+              style: { height: '24px', fontSize: '10px', padding: '0 6px' },
+              onClick: () => {
+                const res = switchMaskMode(doc, primary.id, mId);
+                if (res.label) callbacks.onCommitDoc(res.nextDoc, res.label);
+              },
+            }, mLbl)
+          ))
+        );
+
+        if (isMasked && maskChildId) {
+          maskCard.appendChild(
+            el('div', { className: 'grid-2', style: { gap: '4px' } }, [
+              el('button', {
+                type: 'button',
+                className: 'studio-btn',
+                style: { height: '25px', fontSize: '10.5px' },
+                title: 'Selecionar diretamente o objeto que define a máscara para mover ou redimensionar',
+                onClick: () => callbacks.onSelectIds([maskChildId]),
+              }, 'Editar Máscara'),
+              el('button', {
+                type: 'button',
+                className: 'studio-btn',
+                style: { height: '25px', fontSize: '10.5px' },
+                title: 'Selecionar o conteúdo mascarado dentro do grupo',
+                onClick: () => {
+                  if (contentChildIds.length > 0) callbacks.onSelectIds(contentChildIds);
+                },
+              }, 'Editar Conteúdo'),
+            ])
+          );
+
+          if ((primary.childIds || []).length > 2) {
+            const childSel = el('select', {
+              className: 'studio-input',
+              style: { width: '100%', height: '25px', fontSize: '11px' },
+              onChange: (e) => {
+                const res = setMaskObjectFromChild(doc, primary.id, e.target.value);
+                if (res.label) callbacks.onCommitDoc(res.nextDoc, res.label);
+              },
+            }, primary.childIds.map((cid) => {
+              const co = doc.objects[cid];
+              return el('option', { value: cid }, co?.name || co?.kind || cid);
+            }));
+            childSel.value = maskChildId;
+            maskCard.appendChild(
+              el('label', { className: 'field-label', style: { fontSize: '10.5px' } }, ['Objeto da Máscara', childSel])
+            );
+          }
+
+          if (isOp) {
+            const cfg = primary.opacityMaskConfig || { inverted: false, intensity: 1, mode: 'luminance', feather: 0 };
+            const curMode = cfg.mode === 'alpha' ? 'alpha' : 'luminance';
+            const intLbl = el('span', {}, `Intensidade (${Math.round((cfg.intensity ?? 1) * 100)}%)`);
+            const fthVal = Math.round(cfg.feather ?? 0);
+            const fthLbl = el('span', {}, `Suavização (${fthVal}px)`);
+
+            maskCard.append(
+              el('div', { className: 'grid-2', style: { gap: '4px' } }, [
+                ['luminance', 'Luminância'],
+                ['alpha', 'Alfa'],
+              ].map(([modeId, modeLbl]) =>
+                el('button', {
+                  type: 'button',
+                  className: curMode === modeId ? 'studio-btn primary' : 'studio-btn outline',
+                  style: { height: '23px', fontSize: '10px' },
+                  onClick: () => updateSelected((o) => {
+                    if (o.kind === 'group') {
+                      o.opacityMaskConfig = { ...cfg, mode: modeId };
                     }
-                  }
-                }, 'Máscara de opacidade'),
-            }),
-            '1º filho como Máscara de Opacidade',
-          ])
-        );
-        if (primary.hasOpacityMask) {
-          const cfg = primary.opacityMaskConfig || { inverted: false, intensity: 1, mode: 'luminance' };
-          const intLbl = el('span', {}, `Intensidade (${Math.round((cfg.intensity ?? 1) * 100)}%)`);
-          sec.append(
-            el('div', { className: 'studio-card', style: { padding: '8px', display: 'flex', flexDirection: 'column', gap: '6px' } }, [
+                  }, `Modo da máscara: ${modeLbl}`),
+                }, modeLbl)
+              )),
               el('label', { className: 'checkbox-row' }, [
                 el('input', {
                   type: 'checkbox',
@@ -3077,7 +3157,7 @@ export function createPropertiesPanel(callbacks) {
                   type: 'range',
                   min: '0',
                   max: '1',
-                  step: '0.05',
+                  step: '0.02',
                   value: cfg.intensity ?? 1,
                   style: { width: '96px', accentColor: 'var(--accent-primary)' },
                   onInput: (e) => { intLbl.textContent = `Intensidade (${Math.round(Number(e.target.value) * 100)}%)`; },
@@ -3086,12 +3166,60 @@ export function createPropertiesPanel(callbacks) {
                   }, 'Intensidade da máscara'),
                 }),
               ]),
+              el('label', { style: { display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '8px', fontSize: '11px' } }, [
+                fthLbl,
+                el('input', {
+                  type: 'range',
+                  min: '0',
+                  max: '40',
+                  step: '1',
+                  value: fthVal,
+                  style: { width: '96px', accentColor: 'var(--accent-primary)' },
+                  onInput: (e) => { fthLbl.textContent = `Suavização (${Math.round(Number(e.target.value))}px)`; },
+                  onChange: (e) => updateSelected((o) => {
+                    if (o.kind === 'group') o.opacityMaskConfig = { ...cfg, feather: Number(e.target.value) };
+                  }, 'Suavização da máscara'),
+                }),
+              ])
+            );
+          } else {
+            const clipCfg = primary.clipMaskConfig || { feather: 0 };
+            const fthVal = Math.round(clipCfg.feather ?? 0);
+            const fthLbl = el('span', {}, `Suavização (${fthVal}px)`);
+            maskCard.appendChild(
+              el('label', { style: { display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '8px', fontSize: '11px' } }, [
+                fthLbl,
+                el('input', {
+                  type: 'range',
+                  min: '0',
+                  max: '40',
+                  step: '1',
+                  value: fthVal,
+                  style: { width: '96px', accentColor: 'var(--accent-primary)' },
+                  onInput: (e) => { fthLbl.textContent = `Suavização (${Math.round(Number(e.target.value))}px)`; },
+                  onChange: (e) => updateSelected((o) => {
+                    if (o.kind === 'group') o.clipMaskConfig = { ...clipCfg, feather: Number(e.target.value) };
+                  }, 'Suavização da máscara de recorte'),
+                }),
+              ])
+            );
+          }
+
+          maskCard.appendChild(
+            el('label', { className: 'checkbox-row' }, [
+              el('input', {
+                type: 'checkbox',
+                checked: Boolean(primary.showMaskOutline),
+                onChange: (e) => updateSelected((o) => {
+                  if (o.kind === 'group') o.showMaskOutline = e.target.checked;
+                }, 'Mostrar contorno da máscara'),
+              }),
+              'Exibir contorno da máscara',
             ])
           );
-        }
-        if (primary.hasClipMask || primary.hasOpacityMask) {
-          sec.appendChild(
-            el('div', { className: 'grid-2' }, [
+
+          maskCard.appendChild(
+            el('div', { className: 'grid-2', style: { gap: '4px' } }, [
               el('button', {
                 className: 'studio-btn',
                 onClick: () => {
@@ -3110,6 +3238,8 @@ export function createPropertiesPanel(callbacks) {
             ])
           );
         }
+
+        sec.appendChild(maskCard);
         sec.appendChild(
           el(
             'button',
@@ -4733,6 +4863,37 @@ export function createPropertiesPanel(callbacks) {
               makeLgSlider({ propKey: 'saturation', label: 'Saturação', min: 40, max: 280, step: 5, value: Math.round(lgCfg.saturation * 100), displayFn: (v) => `${Math.round(v)}%`, parseFn: (v) => v / 100, commitLabel: 'Liquid Glass: Saturação' }),
               makeLgSlider({ propKey: 'brightness', label: 'Luminosidade', min: 50, max: 160, step: 2, value: Math.round(lgCfg.brightness * 100), displayFn: (v) => `${Math.round(v)}%`, parseFn: (v) => v / 100, commitLabel: 'Liquid Glass: Luminosidade' }),
               makeLgSlider({ propKey: 'frostGrain', label: 'Textura Fosca', min: 0, max: 50, step: 1, value: Math.round(lgCfg.frostGrain * 100), displayFn: (v) => `${Math.round(v)}%`, parseFn: (v) => v / 100, commitLabel: 'Liquid Glass: Textura Fosca' }),
+              el('div', { style: { display: 'flex', flexDirection: 'column', gap: '6px', marginTop: '6px', paddingTop: '6px', borderTop: '1px solid rgba(255,255,255,0.08)' } }, [
+                el('div', { style: { display: 'flex', alignItems: 'center', justifyContent: 'space-between', fontSize: '10px', fontWeight: '600', color: 'var(--text-secondary)' } }, [
+                  el('span', {}, 'Pixelação do Fundo'),
+                  el('span', { className: 'font-mono-num', style: { color: (lgCfg.pixelate ?? 0) >= 2 ? 'var(--accent-primary)' : 'var(--text-muted)' } }, (lgCfg.pixelate ?? 0) >= 2 ? `${Math.round(lgCfg.pixelate)} px` : 'Off'),
+                ]),
+                el(
+                  'div',
+                  { style: { display: 'flex', gap: '4px' } },
+                  [0, 4, 8, 16, 32].map((sz) => {
+                    const active = Math.round(lgCfg.pixelate ?? 0) === sz;
+                    return el(
+                      'button',
+                      {
+                        type: 'button',
+                        className: 'seg-btn',
+                        'data-active': String(active),
+                        style: { flex: '1', height: '22px', fontSize: '10px', padding: '0 4px' },
+                        onClick: () => {
+                          updateSelected((o) => {
+                            if (!canObjectUseLiquidGlass(o)) return;
+                            o.liquidGlass = normalizeLiquidGlassConfig({ ...(o.liquidGlass || lgCfg), enabled: true, pixelate: sz });
+                          }, sz === 0 ? 'Liquid Glass: Desativar pixelação' : `Liquid Glass: Pixelação ${sz}px`);
+                        },
+                      },
+                      sz === 0 ? 'Off' : `${sz}px`
+                    );
+                  })
+                ),
+                makeLgSlider({ propKey: 'pixelate', label: 'Tamanho do Pixel', min: 0, max: 64, step: 1, value: Math.round(lgCfg.pixelate ?? 0), displayFn: (v) => (Math.round(v) >= 2 ? `${Math.round(v)} px` : 'Desligado'), commitLabel: 'Liquid Glass: Tamanho do Pixel' }),
+                makeLgSlider({ propKey: 'pixelateOpacity', label: 'Intensidade da Pixelação', min: 0, max: 100, step: 1, value: Math.round((lgCfg.pixelateOpacity ?? 1.0) * 100), displayFn: (v) => `${Math.round(v)}%`, parseFn: (v) => v / 100, commitLabel: 'Liquid Glass: Intensidade da Pixelação' }),
+              ]),
             ])
           );
         } else if (lgActiveTab === 'lighting') {

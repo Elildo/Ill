@@ -29,6 +29,23 @@ import {
   OBJECT_CUTTER_DEFAULT_CONFIG,
   worldLoopsToSvgPath,
 } from '../geometry/objectCutterEngine.js';
+import {
+  SHAPE_BUILDER_DEFAULT_CONFIG,
+  applyShapeBuilderAction,
+  collectRegionsAlongStroke,
+  findShapeBuilderRegionAtPoint,
+} from '../geometry/shapeBuilderEngine.js';
+import {
+  BLEND_DEFAULT_CONFIG,
+  canObjectBeBlended,
+  projectPointOntoSpineArc,
+} from '../geometry/blendEngine.js';
+import {
+  ENVELOPE_DEFAULT_CONFIG,
+  canObjectBeEnveloped,
+  createDefaultCornerPoints,
+  createDefaultMeshPoints,
+} from '../geometry/envelopeDistortEngine.js';
 import { clamp, getMultiSelectionBBox, getObjectBBox } from '../geometry/math.js';
 import {
   applyAffineToPoint,
@@ -170,6 +187,12 @@ export function createSvgCanvas(callbacks) {
     },
     objectCutterConfig: { ...OBJECT_CUTTER_DEFAULT_CONFIG },
     objectCutterSession: null, // { cutterId, pickMode, liveOverrides: { transforms, objects } }
+    shapeBuilderConfig: { ...SHAPE_BUILDER_DEFAULT_CONFIG },
+    shapeBuilderAnalysis: null,
+    blendConfig: { ...BLEND_DEFAULT_CONFIG },
+    blendPreview: null,
+    envelopeConfig: { ...ENVELOPE_DEFAULT_CONFIG },
+    envelopePreview: null,
     eyedropperConfig: {
       captureMode: 'visible',
       sampleSize: 5,
@@ -246,6 +269,12 @@ export function createSvgCanvas(callbacks) {
   // Object Cutter real-time preview cache
   let objectCutterLastAnalysis = null;
   let objectCutterPreviewAt = 0;
+
+  // Shape Builder hover/drag state
+  let sbHoverRegionId = null;
+  let sbDragRegionIds = [];
+  let sbDragStroke = [];
+  let sbDragAlt = false;
 
   // Eyedropper precision state
   let eyedropperCursor = null; // { clientX, clientY, worldPt, isTouch, cellWorldSize, centerWorld, altKey }
@@ -2541,6 +2570,115 @@ export function createSvgCanvas(callbacks) {
       return;
     }
 
+    if (state.activeTool === 'shapeBuilder') {
+      const sbReady = Boolean(state.shapeBuilderAnalysis?.ok && state.shapeBuilderAnalysis.regions?.length > 0);
+      if (sbReady && !e.shiftKey) {
+        const world = clientToWorld(e.clientX, e.clientY);
+        const hitReg = findShapeBuilderRegionAtPoint(state.shapeBuilderAnalysis.regions, world);
+        if (hitReg) {
+          e.stopPropagation();
+          capturePointer(e);
+          sbDragAlt = Boolean(e.altKey);
+          sbDragRegionIds = [hitReg.id];
+          sbDragStroke = [world];
+          sbHoverRegionId = hitReg.id;
+          drag = { kind: 'shapeBuilder', baseDoc: doc, startWorld: world };
+          renderPreviewAndOverlays();
+          return;
+        }
+      }
+      e.stopPropagation();
+      const pickedId = resolveSelectableId(rawId);
+      const targetObj = doc.objects[pickedId];
+      if (!targetObj || !isObjectCanvasSelectable(doc, pickedId)) {
+        callbacks.onNotify?.('Objeto bloqueado ou protegido.', 'warning');
+        return;
+      }
+      if (e.shiftKey) {
+        const nextIds = state.selectedIds.includes(pickedId)
+          ? state.selectedIds.filter((id) => id !== pickedId)
+          : [...state.selectedIds, pickedId];
+        callbacks.onSelectIds?.(nextIds);
+      } else if (!state.selectedIds.includes(pickedId)) {
+        const nextIds = state.selectedIds.length === 1 ? [...state.selectedIds, pickedId] : [pickedId];
+        callbacks.onSelectIds?.(nextIds);
+      }
+      return;
+    }
+
+    if (state.activeTool === 'blend') {
+      e.stopPropagation();
+      const spineHandles = state.blendPreview?.ok ? (state.blendPreview.spineHandles || []) : [];
+      const world = clientToWorld(e.clientX, e.clientY);
+      const hitRad = (state.isTouchLayout || e.pointerType === 'touch' ? 24 : 15) / Math.max(0.1, state.zoom || 1);
+      const hitSpine = spineHandles.find((h) => Math.hypot(world.x - h.mid.x, world.y - h.mid.y) <= hitRad);
+      if (hitSpine) {
+        capturePointer(e);
+        drag = { kind: 'blendSpine', spineHandle: hitSpine, lastArc: hitSpine.arcCurve };
+        svg.style.cursor = 'grabbing';
+        renderPreviewAndOverlays();
+        return;
+      }
+      const pickedId = resolveSelectableId(rawId);
+      const targetObj = doc.objects[pickedId];
+      if (!targetObj || !canObjectBeBlended(targetObj)) {
+        callbacks.onNotify?.('Selecione formas ou caminhos vetoriais para mesclar.', 'warning');
+        return;
+      }
+      if (!isObjectCanvasSelectable(doc, pickedId)) {
+        callbacks.onNotify?.('Objeto bloqueado ou protegido.', 'warning');
+        return;
+      }
+      if (e.shiftKey) {
+        const nextIds = state.selectedIds.includes(pickedId)
+          ? state.selectedIds.filter((id) => id !== pickedId)
+          : [...state.selectedIds, pickedId];
+        callbacks.onSelectIds?.(nextIds);
+      } else if (state.selectedIds.includes(pickedId)) {
+        callbacks.onSelectIds?.(state.selectedIds.filter((id) => id !== pickedId));
+      } else {
+        callbacks.onSelectIds?.([...state.selectedIds, pickedId]);
+      }
+      return;
+    }
+
+    if (state.activeTool === 'envelopeDistort') {
+      e.stopPropagation();
+      const envHandles = state.envelopePreview?.ok ? (state.envelopePreview.handles || []) : [];
+      const world = clientToWorld(e.clientX, e.clientY);
+      const hitRad = (state.isTouchLayout || e.pointerType === 'touch' ? 24 : 15) / Math.max(0.1, state.zoom || 1);
+      const hitH = envHandles.find((h) => Math.hypot(world.x - h.x, world.y - h.y) <= hitRad);
+      if (hitH) {
+        capturePointer(e);
+        const basePts = hitH.kind === 'mesh'
+          ? (state.envelopePreview.gridPts || createDefaultMeshPoints(state.envelopePreview.bounds, state.envelopePreview.meshRows, state.envelopePreview.meshCols)).map((p) => ({ ...p }))
+          : (state.envelopePreview.cornerPts || createDefaultCornerPoints(state.envelopePreview.bounds)).map((p) => ({ ...p }));
+        drag = { kind: 'envelopeHandle', handleKind: hitH.kind, handleIndex: hitH.index, pts: basePts };
+        svg.style.cursor = 'grabbing';
+        renderPreviewAndOverlays();
+        return;
+      }
+      const pickedId = resolveSelectableId(rawId);
+      const targetObj = doc.objects[pickedId];
+      if (!targetObj || !canObjectBeEnveloped(targetObj)) {
+        callbacks.onNotify?.('Selecione formas, caminhos ou grupos vetoriais.', 'warning');
+        return;
+      }
+      if (!isObjectCanvasSelectable(doc, pickedId)) {
+        callbacks.onNotify?.('Objeto bloqueado ou protegido.', 'warning');
+        return;
+      }
+      if (e.shiftKey) {
+        const nextIds = state.selectedIds.includes(pickedId)
+          ? state.selectedIds.filter((id) => id !== pickedId)
+          : [...state.selectedIds, pickedId];
+        callbacks.onSelectIds?.(nextIds);
+      } else {
+        callbacks.onSelectIds?.([pickedId]);
+      }
+      return;
+    }
+
     if (state.activeTool !== 'select' && state.activeTool !== 'pathfinder' && state.activeTool !== 'direct') return;
     e.stopPropagation();
     capturePointer(e);
@@ -2778,6 +2916,46 @@ export function createSvgCanvas(callbacks) {
       const sample = updateEyedropperLoupe(e.clientX, e.clientY, world, true, e.altKey, isTouch);
       if (sample) callbacks.onEyedropperSample?.(sample, false);
       return;
+    }
+
+    if (tool === 'shapeBuilder' && state.shapeBuilderAnalysis?.ok && state.shapeBuilderAnalysis.regions?.length > 0 && !e.shiftKey) {
+      const hitReg = findShapeBuilderRegionAtPoint(state.shapeBuilderAnalysis.regions, world);
+      if (hitReg) {
+        sbDragAlt = Boolean(e.altKey);
+        sbDragRegionIds = [hitReg.id];
+        sbDragStroke = [world];
+        sbHoverRegionId = hitReg.id;
+        drag = { kind: 'shapeBuilder', baseDoc: state.doc, startWorld: world };
+        renderPreviewAndOverlays();
+        return;
+      }
+    }
+
+    if (tool === 'blend' && state.blendPreview?.ok) {
+      const spineHandles = state.blendPreview.spineHandles || [];
+      const hitRad = (state.isTouchLayout || e.pointerType === 'touch' ? 24 : 15) / Math.max(0.1, state.zoom || 1);
+      const hitSpine = spineHandles.find((h) => Math.hypot(world.x - h.mid.x, world.y - h.mid.y) <= hitRad);
+      if (hitSpine) {
+        drag = { kind: 'blendSpine', spineHandle: hitSpine, lastArc: hitSpine.arcCurve };
+        svg.style.cursor = 'grabbing';
+        renderPreviewAndOverlays();
+        return;
+      }
+    }
+
+    if (tool === 'envelopeDistort' && state.envelopePreview?.ok) {
+      const envHandles = state.envelopePreview.handles || [];
+      const hitRad = (state.isTouchLayout || e.pointerType === 'touch' ? 24 : 15) / Math.max(0.1, state.zoom || 1);
+      const hitH = envHandles.find((h) => Math.hypot(world.x - h.x, world.y - h.y) <= hitRad);
+      if (hitH) {
+        const basePts = hitH.kind === 'mesh'
+          ? (state.envelopePreview.gridPts || createDefaultMeshPoints(state.envelopePreview.bounds, state.envelopePreview.meshRows, state.envelopePreview.meshCols)).map((p) => ({ ...p }))
+          : (state.envelopePreview.cornerPts || createDefaultCornerPoints(state.envelopePreview.bounds)).map((p) => ({ ...p }));
+        drag = { kind: 'envelopeHandle', handleKind: hitH.kind, handleIndex: hitH.index, pts: basePts };
+        svg.style.cursor = 'grabbing';
+        renderPreviewAndOverlays();
+        return;
+      }
     }
 
     if (tool === 'compass') {
@@ -3325,10 +3503,19 @@ export function createSvgCanvas(callbacks) {
     const smartProp = altKey ? 'visual' : (cfg.smartProperty || 'auto');
     const sampleSize = cfg.sampleSize || 5;
 
-    const vectorInfo =
-      mode === 'object' || smartProp !== 'visual'
-        ? inspectVectorObjectAtClientPoint(state.doc, clientX, clientY, worldPt, getEffectiveObj)
-        : null;
+    let vectorInfo = null;
+    if (mode === 'object' || smartProp !== 'visual') {
+      const prevLayersPE = layersG.style.pointerEvents;
+      const prevUpperPE = upperLayersG.style.pointerEvents;
+      try {
+        if (prevLayersPE === 'none') layersG.style.pointerEvents = 'auto';
+        if (prevUpperPE === 'none') upperLayersG.style.pointerEvents = 'auto';
+        vectorInfo = inspectVectorObjectAtClientPoint(state.doc, clientX, clientY, worldPt, getEffectiveObj);
+      } finally {
+        layersG.style.pointerEvents = prevLayersPE;
+        upperLayersG.style.pointerEvents = prevUpperPE;
+      }
+    }
 
     const visualSample = compositeSampler.sampleCanvasPoint(state.doc, worldPt, {
       mode: mode === 'object' ? 'visible' : mode,
@@ -3405,6 +3592,7 @@ export function createSvgCanvas(callbacks) {
       clientY,
       worldPt,
       isTouch: Boolean(isTouch),
+      isSampling: drag.kind === 'eyedropperPoint' || drag.kind === 'eyedropperArea',
       loupeZoom: cfg.loupeZoom || 8,
       captureMode: cfg.captureMode || 'visible',
       sampleSize: cfg.sampleSize || 5,
@@ -3464,6 +3652,48 @@ export function createSvgCanvas(callbacks) {
           ? 'crosshair'
           : 'crosshair';
         renderPreviewAndOverlays();
+      }
+      return;
+    }
+
+    if (state.activeTool === 'shapeBuilder' && drag.kind === 'none') {
+      const regions = state.shapeBuilderAnalysis?.ok ? state.shapeBuilderAnalysis.regions : null;
+      const hit = regions ? findShapeBuilderRegionAtPoint(regions, world) : null;
+      const nextId = hit ? hit.id : null;
+      if (nextId !== sbHoverRegionId) {
+        sbHoverRegionId = nextId;
+        svg.style.cursor = nextId ? 'crosshair' : 'default';
+        renderPreviewAndOverlays();
+      }
+      return;
+    }
+
+    if (drag.kind === 'shapeBuilder') {
+      sbDragAlt = Boolean(ev.altKey);
+      sbDragStroke.push(world);
+      const regions = state.shapeBuilderAnalysis?.ok ? state.shapeBuilderAnalysis.regions : [];
+      sbDragRegionIds = collectRegionsAlongStroke(regions, sbDragStroke);
+      sbHoverRegionId = sbDragRegionIds[sbDragRegionIds.length - 1] || null;
+      renderPreviewAndOverlays();
+      return;
+    }
+
+    if (drag.kind === 'blendSpine') {
+      const nextArc = projectPointOntoSpineArc(drag.spineHandle, world, 8 / Math.max(0.25, state.zoom || 1));
+      if (nextArc !== drag.lastArc) {
+        drag.lastArc = nextArc;
+        callbacks.onBlendConfigChange?.({ arcCurve: nextArc });
+      }
+      return;
+    }
+
+    if (drag.kind === 'envelopeHandle') {
+      drag.pts[drag.handleIndex] = { x: world.x, y: world.y };
+      const cloned = drag.pts.map((p) => ({ x: p.x, y: p.y }));
+      if (drag.handleKind === 'mesh') {
+        callbacks.onEnvelopeConfigChange?.({ meshPoints: cloned });
+      } else {
+        callbacks.onEnvelopeConfigChange?.({ cornerPoints: cloned });
       }
       return;
     }
@@ -4698,6 +4928,7 @@ export function createSvgCanvas(callbacks) {
     const shouldProcessPencilHover = state.activeTool === 'pencil' && !isTouchPointer;
     const shouldProcessGlassHeatHover = state.activeTool === 'glassHeat' && !isTouchPointer;
     const shouldProcessCompassHover = state.activeTool === 'compass' && !isTouchPointer;
+    const shouldProcessShapeBuilderHover = state.activeTool === 'shapeBuilder' && !isTouchPointer;
     const shouldProcessLightEmitterHover =
       state.activeTool === 'light2d' && Boolean(state.lightToolConfig?.objectEmitterPick) && !isTouchPointer;
 
@@ -4722,7 +4953,7 @@ export function createSvgCanvas(callbacks) {
       }
     }
 
-    if (drag.kind === 'none' && !shouldProcessPenMove && !shouldProcessMultipointMove && !shouldProcessEyedropperHover && !shouldProcessPencilHover && !shouldProcessGlassHeatHover && !shouldProcessCompassHover && !shouldProcessLightEmitterHover) return;
+    if (drag.kind === 'none' && !shouldProcessPenMove && !shouldProcessMultipointMove && !shouldProcessEyedropperHover && !shouldProcessPencilHover && !shouldProcessGlassHeatHover && !shouldProcessCompassHover && !shouldProcessShapeBuilderHover && !shouldProcessLightEmitterHover) return;
 
     pendingMoveEvent = {
       clientX: e.clientX,
@@ -5109,6 +5340,32 @@ export function createSvgCanvas(callbacks) {
           callbacks.onSelectIds(hitIds);
         }
       }
+    } else if (finishedDrag.kind === 'shapeBuilder') {
+      const analysis = state.shapeBuilderAnalysis;
+      const cfg = state.shapeBuilderConfig || SHAPE_BUILDER_DEFAULT_CONFIG;
+      const pickedIds = [...sbDragRegionIds];
+      const useAlt = Boolean(e.altKey || sbDragAlt);
+      sbDragRegionIds = [];
+      sbDragStroke = [];
+      sbDragAlt = false;
+      if (analysis?.ok && pickedIds.length > 0) {
+        const effectiveAction = useAlt
+          ? (cfg.mode === 'erase' ? 'merge' : 'erase')
+          : (cfg.mode === 'erase' ? 'erase' : 'merge');
+        const res = applyShapeBuilderAction(doc, analysis, pickedIds, effectiveAction, cfg);
+        if (res.ok) {
+          callbacks.onShapeBuilderCommit?.(res);
+        } else if (res.message) {
+          callbacks.onNotify?.(res.message, 'warning');
+        }
+      }
+      renderPreviewAndOverlays();
+    } else if (finishedDrag.kind === 'blendSpine') {
+      svg.style.cursor = '';
+      renderPreviewAndOverlays();
+    } else if (finishedDrag.kind === 'envelopeHandle') {
+      svg.style.cursor = '';
+      renderPreviewAndOverlays();
     } else if (finishedDrag.kind === 'lasso') {
       lassoLiveAnalysis = null;
       const movedPx = finishedDrag.startClient
@@ -8720,6 +8977,250 @@ export function createSvgCanvas(callbacks) {
       });
     }
 
+    if (state.activeTool === 'shapeBuilder' && state.shapeBuilderAnalysis?.ok) {
+      const regions = state.shapeBuilderAnalysis.regions || [];
+      const cfg = state.shapeBuilderConfig || SHAPE_BUILDER_DEFAULT_CONFIG;
+      const dragSet = new Set(sbDragRegionIds);
+      const effectiveAction = sbDragAlt
+        ? (cfg.mode === 'erase' ? 'merge' : 'erase')
+        : (cfg.mode === 'erase' ? 'erase' : 'merge');
+      const isErase = effectiveAction === 'erase';
+      const activeFill = isErase ? 'rgba(244, 63, 94, 0.36)' : 'rgba(124, 110, 247, 0.34)';
+      const activeStroke = isErase ? '#FB7185' : '#A78BFA';
+      const hoverFill = isErase ? 'rgba(244, 63, 94, 0.22)' : 'rgba(56, 189, 248, 0.22)';
+      const hoverStroke = isErase ? '#FDA4AF' : '#38BDF8';
+
+      const sbG = svgEl('g', { 'pointer-events': 'none' });
+      regions.forEach((reg) => {
+        const isDragged = dragSet.has(reg.id);
+        const isHovered = reg.id === sbHoverRegionId && !isDragged;
+        sbG.appendChild(
+          svgEl('path', {
+            d: reg.svgD,
+            fill: isDragged ? activeFill : isHovered ? hoverFill : 'rgba(124, 110, 247, 0.04)',
+            stroke: isDragged ? activeStroke : isHovered ? hoverStroke : 'rgba(167, 139, 250, 0.55)',
+            'stroke-width': (isDragged ? 2.4 : isHovered ? 2.0 : 1.0) / zoom,
+            'stroke-dasharray': isDragged || isHovered ? 'none' : `${4 / zoom} ${3 / zoom}`,
+            'fill-rule': 'evenodd',
+          })
+        );
+        if (isDragged || isHovered) {
+          const glyph = isErase ? '−' : '+';
+          const lbl = svgEl('text', {
+            x: reg.centroid.x,
+            y: reg.centroid.y + 4 / zoom,
+            'text-anchor': 'middle',
+            fill: '#FFFFFF',
+            'font-family': 'Inter, sans-serif',
+            'font-size': 14 / zoom,
+            'font-weight': '800',
+            stroke: 'rgba(15, 23, 42, 0.78)',
+            'stroke-width': 3 / zoom,
+            'paint-order': 'stroke',
+          });
+          lbl.textContent = glyph;
+          sbG.appendChild(lbl);
+        }
+      });
+
+      if (sbDragStroke.length >= 2) {
+        const dTrail = sbDragStroke
+          .map((p, idx) => `${idx === 0 ? 'M' : 'L'} ${p.x.toFixed(1)} ${p.y.toFixed(1)}`)
+          .join(' ');
+        sbG.appendChild(
+          svgEl('path', {
+            d: dTrail,
+            fill: 'none',
+            stroke: activeStroke,
+            'stroke-width': 2.6 / zoom,
+            'stroke-linecap': 'round',
+            'stroke-linejoin': 'round',
+            opacity: 0.9,
+          })
+        );
+      }
+      previewG.appendChild(sbG);
+    }
+
+    if (state.activeTool === 'blend' && state.blendPreview?.ok) {
+      const blG = svgEl('g', { 'pointer-events': 'none' });
+      (state.blendPreview.items || []).forEach((it) => {
+        blG.appendChild(
+          svgEl('path', {
+            d: it.svgD,
+            fill: it.fillColor === 'none' || it.fillOpacity <= 0.001 ? 'none' : it.fillColor,
+            'fill-opacity': it.fillOpacity * it.opacity,
+            stroke: it.strokeWidth > 0.05 ? it.strokeColor : 'rgba(124, 110, 247, 0.55)',
+            'stroke-width': it.strokeWidth > 0.05 ? it.strokeWidth : 0.85 / zoom,
+            'stroke-opacity': it.strokeWidth > 0.05 ? it.strokeOpacity * it.opacity : 0.75,
+          })
+        );
+      });
+      (state.blendPreview.spines || []).forEach((spD) => {
+        blG.appendChild(
+          svgEl('path', {
+            d: spD,
+            fill: 'none',
+            stroke: '#38BDF8',
+            'stroke-width': 1.8 / zoom,
+            'stroke-dasharray': `${5 / zoom} ${4 / zoom}`,
+            opacity: 0.92,
+          })
+        );
+      });
+      // Draggable spine arc midpoint handles
+      const isDraggingSpine = drag.kind === 'blendSpine';
+      (state.blendPreview.spineHandles || []).forEach((sh) => {
+        const active = isDraggingSpine && drag.spineHandle?.pairIndex === sh.pairIndex;
+        // Subtle tether guide to straight midpoint when curved
+        if (Math.abs(sh.arcCurve) >= 2) {
+          const sx = (sh.start.x + sh.end.x) * 0.5;
+          const sy = (sh.start.y + sh.end.y) * 0.5;
+          blG.appendChild(
+            svgEl('line', {
+              x1: sx,
+              y1: sy,
+              x2: sh.mid.x,
+              y2: sh.mid.y,
+              stroke: 'rgba(56, 189, 248, 0.5)',
+              'stroke-width': 1 / zoom,
+              'stroke-dasharray': `${3 / zoom} ${3 / zoom}`,
+            })
+          );
+        }
+        blG.appendChild(
+          svgEl('circle', {
+            cx: sh.mid.x,
+            cy: sh.mid.y,
+            r: (active ? 11 : 9) / zoom,
+            fill: active ? 'rgba(56, 189, 248, 0.35)' : 'rgba(56, 189, 248, 0.18)',
+          })
+        );
+        blG.appendChild(
+          svgEl('circle', {
+            cx: sh.mid.x,
+            cy: sh.mid.y,
+            r: (active ? 6.2 : 5.2) / zoom,
+            fill: '#0EA5E9',
+            stroke: '#FFFFFF',
+            'stroke-width': 2 / zoom,
+          })
+        );
+        if (active || Math.abs(sh.arcCurve) >= 2) {
+          const arcLbl = svgEl('text', {
+            x: sh.mid.x,
+            y: sh.mid.y - 13 / zoom,
+            'text-anchor': 'middle',
+            fill: '#FFFFFF',
+            'font-family': 'Inter, sans-serif',
+            'font-size': 10.5 / zoom,
+            'font-weight': '700',
+            stroke: 'rgba(15, 23, 42, 0.85)',
+            'stroke-width': 3 / zoom,
+            'paint-order': 'stroke',
+          });
+          arcLbl.textContent = `Arco ${sh.arcCurve > 0 ? '+' : ''}${sh.arcCurve}`;
+          blG.appendChild(arcLbl);
+        }
+      });
+      // Numbered source order badges (1, 2, 3...)
+      (state.blendPreview.sourceCenters || []).forEach((sc) => {
+        blG.appendChild(
+          svgEl('circle', {
+            cx: sc.x,
+            cy: sc.y,
+            r: 9.5 / zoom,
+            fill: '#0F172A',
+            stroke: '#A78BFA',
+            'stroke-width': 1.8 / zoom,
+            opacity: 0.92,
+          })
+        );
+        const idxTxt = svgEl('text', {
+          x: sc.x,
+          y: sc.y + 3.5 / zoom,
+          'text-anchor': 'middle',
+          fill: '#FFFFFF',
+          'font-family': 'Inter, sans-serif',
+          'font-size': 10 / zoom,
+          'font-weight': '700',
+        });
+        idxTxt.textContent = String(sc.index);
+        blG.appendChild(idxTxt);
+      });
+      previewG.appendChild(blG);
+    }
+
+    if (state.activeTool === 'envelopeDistort' && state.envelopePreview?.ok) {
+      const envG = svgEl('g', { 'pointer-events': 'none' });
+      // Subtle dimmed original bounds frame
+      const b = state.envelopePreview.bounds;
+      if (b) {
+        envG.appendChild(
+          svgEl('rect', {
+            x: b.x,
+            y: b.y,
+            width: b.width,
+            height: b.height,
+            fill: 'none',
+            stroke: 'rgba(148, 163, 184, 0.45)',
+            'stroke-width': 1 / zoom,
+            'stroke-dasharray': `${4 / zoom} ${4 / zoom}`,
+          })
+        );
+      }
+      // Live warped vector preview paths
+      (state.envelopePreview.items || []).forEach((it) => {
+        envG.appendChild(
+          svgEl('path', {
+            d: it.svgD,
+            fill: it.fillColor === 'none' || it.fillOpacity <= 0.001 ? 'none' : it.fillColor,
+            'fill-opacity': it.fillOpacity * it.opacity * 0.92,
+            stroke: it.strokeWidth > 0.05 ? it.strokeColor : '#A78BFA',
+            'stroke-width': it.strokeWidth > 0.05 ? it.strokeWidth : 1 / zoom,
+            'stroke-opacity': it.strokeWidth > 0.05 ? it.strokeOpacity * it.opacity : 0.72,
+          })
+        );
+      });
+      // Wireframe cage grid
+      (state.envelopePreview.wireframePaths || []).forEach((wd) => {
+        envG.appendChild(
+          svgEl('path', {
+            d: wd,
+            fill: 'none',
+            stroke: '#38BDF8',
+            'stroke-width': 1.4 / zoom,
+            'stroke-dasharray': `${5 / zoom} ${3.5 / zoom}`,
+            opacity: 0.9,
+          })
+        );
+      });
+      // Draggable Mesh / Corner control handles
+      const draggingEnv = drag.kind === 'envelopeHandle';
+      (state.envelopePreview.handles || []).forEach((h) => {
+        const active = draggingEnv && drag.handleKind === h.kind && drag.handleIndex === h.index;
+        envG.appendChild(
+          svgEl('circle', {
+            cx: h.x,
+            cy: h.y,
+            r: (active ? 11.5 : 9) / zoom,
+            fill: active ? 'rgba(56, 189, 248, 0.35)' : 'rgba(56, 189, 248, 0.16)',
+          })
+        );
+        envG.appendChild(
+          svgEl('circle', {
+            cx: h.x,
+            cy: h.y,
+            r: (active ? 6.2 : 5) / zoom,
+            fill: h.kind === 'corner' ? '#8B5CF6' : '#0EA5E9',
+            stroke: '#FFFFFF',
+            'stroke-width': 1.9 / zoom,
+          })
+        );
+      });
+      previewG.appendChild(envG);
+    }
+
     if (state.activeTool === 'glassHeat' && glassHeatCursor?.worldPt) {
       const pt = glassHeatCursor.worldPt;
       const gCfg = { ...DEFAULT_GLASS_HEAT_TOOL_CONFIG, ...(state.glassHeatConfig || {}) };
@@ -8985,6 +9486,12 @@ export function createSvgCanvas(callbacks) {
     if (prevTool === 'compass' && state.activeTool !== 'compass') {
       compassHoverPart = null;
       compassSweepPreview = null;
+    }
+    if (prevTool === 'shapeBuilder' && state.activeTool !== 'shapeBuilder') {
+      sbHoverRegionId = null;
+      sbDragRegionIds = [];
+      sbDragStroke = [];
+      sbDragAlt = false;
     }
     if (state.activeTool === 'compass' && state.doc && (!state.compassConfig || !state.compassConfig.initialized)) {
       const activeArt = state.doc.artboards.find((a) => a.id === state.doc.activeArtboardId) || state.doc.artboards[0];

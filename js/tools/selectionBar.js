@@ -17,6 +17,8 @@ export function buildSelectionContextBar(ctx) {
     isLiquidGlassActive = false,
     canIdentifyColors = false,
     canPathfinder = false,
+    canCreateMask = false,
+    isMaskGroup = false,
     isMobile = false,
     onToggleProp,
     onClearProps,
@@ -24,6 +26,7 @@ export function buildSelectionContextBar(ctx) {
     onToggleLiquidGlass,
     onOpenIdentifyColors,
     onOpenPathfinder,
+    onMaskAction,
   } = ctx;
 
   if (activeTool !== 'select') return null;
@@ -155,6 +158,24 @@ export function buildSelectionContextBar(ctx) {
           onClick: () => onOpenPathfinder(),
         },
         [icon('pathfinder', 12), el('span', {}, isMobile ? 'Pathf.' : 'Pathfinder')]
+      )
+    );
+  }
+
+  if ((canCreateMask || isMaskGroup) && onMaskAction) {
+    bar.appendChild(el('span', { className: 'node-ctx-sep' }));
+    bar.appendChild(
+      el(
+        'button',
+        {
+          className: `node-ctx-btn ${isMaskGroup ? 'primary' : ''} ${isMobile ? 'touch-target' : ''}`,
+          'data-sel-mask-action': 'true',
+          title: isMaskGroup
+            ? 'Editar o objeto máscara (ou Alt+clique para liberar a máscara)'
+            : 'Criar Máscara de Recorte usando o objeto do topo',
+          onClick: (e) => onMaskAction(Boolean(e.altKey)),
+        },
+        [icon('mask', 12), el('span', {}, isMaskGroup ? (isMobile ? 'Másc.' : 'Editar Máscara') : 'Máscara')]
       )
     );
   }
