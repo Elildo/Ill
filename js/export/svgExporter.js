@@ -1,5 +1,8 @@
 import { cloneDeep } from '../core/objectManager.js';
 import { anchorsToSvgPath, pathObjectToSvgPath, shapeToAnchors } from '../geometry/pathParser.js';
+import { buildFontFeatureSettingsCss } from '../typography/fontOutlineEngine.js';
+import { buildVariableWidthOutlinePath, hasActiveWidthProfile } from '../geometry/widthProfileEngine.js';
+import { evaluateObjectPathEffects, hasActivePathDistortEffects } from '../geometry/pathDistortEffects.js';
 import {
   getSvgMarkerDescriptor,
   getTrimmedObjectSvgPath,
@@ -466,11 +469,30 @@ export function exportArtboardToSvg(doc, artboard, options = {}) {
     }
 
     if (obj.kind === 'shape' || obj.kind === 'path') {
-      const d = obj.kind === 'shape'
-        ? (() => { const { anchors, closed } = shapeToAnchors(obj); return anchorsToSvgPath(anchors, closed); })()
-        : pathObjectToSvgPath(obj);
+      const hasPathFx = hasActivePathDistortEffects(obj);
+      const fxEval = hasPathFx ? evaluateObjectPathEffects(obj) : null;
+      const d = fxEval
+        ? fxEval.outlineD
+        : (obj.kind === 'shape'
+          ? (() => { const { anchors, closed } = shapeToAnchors(obj); return anchorsToSvgPath(anchors, closed); })()
+          : pathObjectToSvgPath(obj));
       const effectiveRule = obj.fillRule || (obj.subpaths && obj.subpaths.length > 1 ? 'evenodd' : '');
       const fillRule = effectiveRule && (obj.kind === 'path' || effectiveRule !== 'nonzero') ? ` fill-rule="${effectiveRule}"` : '';
+
+      if (hasStroke && hasActiveWidthProfile(obj)) {
+        const ribbonD = buildVariableWidthOutlinePath(fxEval ? { ...obj, kind: 'path', subpaths: fxEval.subpaths } : obj);
+        const fillPath = fillInfo.attr !== 'none' && !fxEval?.scribbleD
+          ? `<path d="${d}"${fillRule} ${fillOnlyAttrs} stroke="none"/>`
+          : '';
+        const scribblePath = fxEval?.scribbleD
+          ? `<path d="${fxEval.scribbleD}" fill="none" stroke="${escapeXml(fillInfo.attr !== 'none' ? fillInfo.attr : strokeColor)}" stroke-width="${fmtNum(Math.max(1.2, (obj.stroke?.width || 2) * 0.7), precision)}" stroke-linecap="round" stroke-linejoin="round"/>`
+          : '';
+        const ribbonPath = ribbonD
+          ? `<path d="${ribbonD}" fill="${escapeXml(strokeColor)}" fill-opacity="${obj.stroke?.opacity ?? 1}" fill-rule="evenodd" stroke="none"/>`
+          : '';
+        if (extraCtx.onRenderedObj) extraCtx.onRenderedObj(objOutId, obj);
+        return `<g id="${objOutId}" ${commonAttrs}>${accMarkup}${fillPath}${scribblePath}${ribbonPath}</g>`;
+      }
 
       if (hasStroke && hasActiveStrokeTrim(obj.stroke)) {
         const trimmedD = getTrimmedObjectSvgPath(obj);
@@ -485,6 +507,13 @@ export function exportArtboardToSvg(doc, artboard, options = {}) {
           return `<path id="${objOutId}" d="${trimmedD || ''}" fill="none" ${trimmedD ? strokeParts : 'stroke="none"'} ${commonAttrs}>${accMarkup}</path>`;
         }
         return `<path id="${objOutId}" d="${trimmedD || ''}" fill="none" ${trimmedD ? strokeParts : 'stroke="none"'} ${commonAttrs}/>`;
+      }
+
+      if (fxEval?.scribbleD) {
+        const scribblePath = `<path d="${fxEval.scribbleD}" fill="none" stroke="${escapeXml(fillInfo.attr !== 'none' ? fillInfo.attr : strokeColor)}" stroke-width="${fmtNum(Math.max(1.2, (obj.stroke?.width || 2) * 0.8), precision)}" stroke-linecap="round" stroke-linejoin="round"/>`;
+        const outlinePath = `<path d="${d}" fill="none" ${hasStroke ? strokeParts : 'stroke="none"'}/>`;
+        if (extraCtx.onRenderedObj) extraCtx.onRenderedObj(objOutId, obj);
+        return `<g id="${objOutId}" ${commonAttrs}>${accMarkup}${outlinePath}${scribblePath}</g>`;
       }
 
       if (extraCtx.onRenderedObj) extraCtx.onRenderedObj(objOutId, obj);
@@ -1076,7 +1105,15 @@ function renderTextObjectToSvgString(obj, objOutId, defs, commonAttrs, doc, allo
     }
   });
 
-  return `<g id="${objOutId}" ${commonAttrs} ${textFilter}>${bgRects.join('')}${lineEls.join('')}</g>`;
+  const extraTextStyles = [];
+  if (t.writingMode === 'vertical-rl' || t.writingMode === 'vertical-lr') {
+    extraTextStyles.push(`writing-mode:${t.writingMode}`);
+    extraTextStyles.push(`text-orientation:${t.textOrientation === 'upright' ? 'upright' : 'mixed'}`);
+  }
+  const otCss = buildFontFeatureSettingsCss(t.openTypeFeatures);
+  if (otCss) extraTextStyles.push(`font-feature-settings:${escapeXml(otCss)}`);
+  const textStyleAttr = extraTextStyles.length > 0 ? ` style="${extraTextStyles.join(';')}"` : '';
+  return `<g id="${objOutId}" ${commonAttrs} ${textFilter}${textStyleAttr}>${bgRects.join('')}${lineEls.join('')}</g>`;
 }
 
 export function validateSvgMarkup(svgString) {

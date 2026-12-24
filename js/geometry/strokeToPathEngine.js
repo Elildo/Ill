@@ -15,6 +15,7 @@ import {
   worldLoopsToPathObject,
 } from './objectCutterEngine.js';
 import { buildMarkerWorldLoops, getTrimmedObjectSubpaths } from './strokeEndingsEngine.js';
+import { buildVariableWidthOutlineLoops, hasActiveWidthProfile } from './widthProfileEngine.js';
 
 const ZERO_LEN_EPS = 1e-4;
 const MIN_LOOP_AREA = 0.25;
@@ -710,6 +711,25 @@ export function extractObjectStrokeWorldLoops(doc, obj, overridesMap = null) {
   if (!Number.isFinite(strokeWidth) || strokeWidth <= 0) return null;
   if ((stroke?.opacity ?? 1) <= 0) return null;
   if (stroke?.color === 'none' || stroke?.color === 'transparent') return null;
+
+  if (hasActiveWidthProfile(obj)) {
+    const localLoops = buildVariableWidthOutlineLoops(obj);
+    if (localLoops.length > 0) {
+      const worldLoops = localLoops
+        .filter((lp) => lp.length >= 3)
+        .map((lp) => {
+          const wPts = lp.map((pt) => leafLocalToWorld(doc, obj, pt, overridesMap));
+          const segs = [];
+          for (let i = 0; i < wPts.length; i++) {
+            const p0 = wPts[i];
+            const p3 = wPts[(i + 1) % wPts.length];
+            segs.push({ p0, p1: p0, p2: p3, p3, isCurved: false });
+          }
+          return segs;
+        });
+      if (worldLoops.length > 0) return worldLoops;
+    }
+  }
 
   const subpaths = getTrimmedObjectSubpaths(obj);
   if (!subpaths || subpaths.length === 0) return null;

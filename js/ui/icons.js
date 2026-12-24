@@ -162,6 +162,10 @@ const ICON_PATHS = {
   shapeBuilder: '<circle cx="9.5" cy="9.5" r="5.5" fill="currentColor" fill-opacity="0.22"/><circle cx="15" cy="14.5" r="5" stroke-dasharray="2.4 1.8"/><path d="m14.5 5 5 5-2 2-5-5Z" fill="currentColor" fill-opacity="0.85" stroke="none"/><path d="M9.5 14.5a5 5 0 0 1 5-5"/>',
   blend: '<rect x="3" y="4" width="7" height="7" rx="1.5" fill="currentColor" fill-opacity="0.85"/><rect x="7" y="7.5" width="7" height="7" rx="2.2" fill="currentColor" fill-opacity="0.45"/><circle cx="16.5" cy="16" r="4.5" fill="currentColor" fill-opacity="0.18"/>',
   envelopeDistort: '<path d="M3.5 6.5Q12 2 20.5 6.5v11Q12 22 3.5 17.5Z" fill="currentColor" fill-opacity="0.14"/><path d="M3.5 12Q12 7.5 20.5 12" stroke-dasharray="2 1.8"/><path d="M9.5 4.3Q10.5 12 9.5 19.7M14.5 4.3Q13.5 12 14.5 19.7" opacity="0.72"/><circle cx="3.5" cy="6.5" r="1.4" fill="currentColor" stroke="none"/><circle cx="20.5" cy="6.5" r="1.4" fill="currentColor" stroke="none"/><circle cx="20.5" cy="17.5" r="1.4" fill="currentColor" stroke="none"/><circle cx="3.5" cy="17.5" r="1.4" fill="currentColor" stroke="none"/>',
+  pathEraser: '<path d="m7 21-4.3-4.3c-1-1-1-2.5 0-3.4l9.6-9.6c1-1 2.5-1 3.4 0l5.6 5.6c1 1 1 2.5 0 3.4L13 21"/><path d="M22 21H7"/><path d="m5 11 9 9"/>',
+  livePaint: '<path d="m19 11-8-8-8.6 8.6a2 2 0 0 0 0 2.8l5.2 5.2c.8.8 2 .8 2.8 0L19 11Z"/><path d="m5 2 5 5"/><path d="M2 13h15"/><path d="M22 20a2 2 0 1 1-4 0c0-1.6 1.7-2.4 2-4 .3 1.6 2 2.4 2 4Z"/>',
+  widthTool: '<path d="M3 12c4-5 14-5 18 0-4 5-14 5-18 0Z" fill="currentColor" fill-opacity="0.2"/><line x1="12" y1="3" x2="12" y2="21"/><polyline points="9 6 12 3 15 6"/><polyline points="9 18 12 21 15 18"/>',
+  livePattern: '<rect x="3" y="3" width="7" height="7" rx="1"/><rect x="14" y="3" width="7" height="7" rx="1"/><rect x="3" y="14" width="7" height="7" rx="1"/><circle cx="17.5" cy="17.5" r="3.5"/>',
 };
 
 export function icon(name, size = 16, className = '') {

@@ -1,6 +1,9 @@
 import { svgEl } from '../core/dom.js';
 import { getStrokeDashArray, resolveColorWithVars } from '../export/svgExporter.js';
+import { buildFontFeatureSettingsCss } from '../typography/fontOutlineEngine.js';
 import { anchorsToSvgPath, pathObjectToSvgPath, shapeToAnchors } from '../geometry/pathParser.js';
+import { buildVariableWidthOutlinePath, hasActiveWidthProfile } from '../geometry/widthProfileEngine.js';
+import { evaluateObjectPathEffects, hasActivePathDistortEffects } from '../geometry/pathDistortEffects.js';
 import {
   getSvgMarkerDescriptor,
   getTrimmedObjectSvgPath,
@@ -395,7 +398,15 @@ function buildTextContent(obj, doc, lowComplexity) {
 
   const { lines } = layoutTextBox(t, width, height);
   const bgGroup = svgEl('g');
-  const textGroup = svgEl('g');
+  const isVerticalText = t.writingMode === 'vertical-rl' || t.writingMode === 'vertical-lr';
+  const otCss = buildFontFeatureSettingsCss(t.openTypeFeatures);
+  const textStyleObj = {};
+  if (isVerticalText) {
+    textStyleObj.writingMode = t.writingMode;
+    textStyleObj.textOrientation = t.textOrientation === 'upright' ? 'upright' : 'mixed';
+  }
+  if (otCss) textStyleObj.fontFeatureSettings = otCss;
+  const textGroup = svgEl('g', Object.keys(textStyleObj).length > 0 ? { style: textStyleObj } : {});
 
   lines.forEach((line) => {
     computeLineHighlightRects(line).forEach((hr) => {
@@ -535,7 +546,11 @@ export function buildSvgObjectNode(obj, doc, handlers = {}, options = {}) {
   const useWaterDrop = !isMaskClone && hasActiveWaterDrop(obj) && !obj.waterDrop?.compareOriginal;
 
   if (obj.kind === 'shape' || obj.kind === 'path') {
-    const d = pathObjectToSvgPath(obj);
+    const hasPathFx = hasActivePathDistortEffects(obj);
+    const fxEval = hasPathFx ? evaluateObjectPathEffects(obj) : null;
+    const d = fxEval ? fxEval.outlineD : pathObjectToSvgPath(obj);
+    const hasTrim = (obj.stroke?.width || 0) > 0 && hasActiveStrokeTrim(obj.stroke);
+    const useWidthProf = !hasTrim && hasActiveWidthProfile(obj);
     const fillOpacityVal = obj.fill?.type === 'pattern' && obj.fill?.patternId
       ? (obj.fill?.opacity ?? 1) * (obj.fill?.patternInstance?.opacity ?? 1)
       : (obj.fill?.opacity ?? 1);
@@ -581,7 +596,39 @@ export function buildSvgObjectNode(obj, doc, handlers = {}, options = {}) {
       return g;
     }
     const fillRuleVal = obj.fillRule || (obj.subpaths && obj.subpaths.length > 1 ? 'evenodd' : undefined);
-    const hasTrim = (obj.stroke?.width || 0) > 0 && hasActiveStrokeTrim(obj.stroke);
+
+    if (useWidthProf) {
+      const ribbonD = buildVariableWidthOutlinePath(fxEval ? { ...obj, kind: 'path', subpaths: fxEval.subpaths } : obj);
+      if (fillAttr !== 'none') {
+        g.appendChild(svgEl('path', {
+          d,
+          fill: fillAttr,
+          'fill-opacity': fillOpacityVal,
+          'fill-rule': fillRuleVal,
+          stroke: 'none',
+        }));
+      }
+      if (fxEval?.scribbleD) {
+        g.appendChild(svgEl('path', {
+          d: fxEval.scribbleD,
+          fill: 'none',
+          stroke: fillAttr !== 'none' ? fillAttr : resolvedStrokeColor,
+          'stroke-width': Math.max(1.2, (obj.stroke?.width || 2) * 0.7),
+          'stroke-linecap': 'round',
+          'stroke-linejoin': 'round',
+        }));
+      }
+      if (ribbonD) {
+        g.appendChild(svgEl('path', {
+          d: ribbonD,
+          fill: resolvedStrokeColor,
+          'fill-opacity': obj.stroke?.opacity ?? 1,
+          'fill-rule': 'evenodd',
+          stroke: 'none',
+        }));
+      }
+      return g;
+    }
 
     if (hasTrim) {
       if (fillAttr !== 'none') {
@@ -623,7 +670,7 @@ export function buildSvgObjectNode(obj, doc, handlers = {}, options = {}) {
 
     g.appendChild(svgEl('path', {
       d,
-      fill: fillAttr,
+      fill: fxEval?.scribbleD ? 'none' : fillAttr,
       'fill-opacity': fillOpacityVal,
       'fill-rule': fillRuleVal,
       stroke: obj.stroke?.width > 0 ? resolvedStrokeColor : 'transparent',
@@ -638,6 +685,17 @@ export function buildSvgObjectNode(obj, doc, handlers = {}, options = {}) {
       'marker-start': obj.stroke?.width > 0 && startMarkerId ? `url(#${startMarkerId})` : undefined,
       'marker-end': obj.stroke?.width > 0 && endMarkerId ? `url(#${endMarkerId})` : undefined,
     }));
+    if (fxEval?.scribbleD) {
+      g.appendChild(svgEl('path', {
+        d: fxEval.scribbleD,
+        fill: 'none',
+        stroke: fillAttr !== 'none' ? fillAttr : resolvedStrokeColor,
+        'stroke-width': Math.max(1.2, (obj.stroke?.width || 2) * 0.8),
+        'stroke-linecap': 'round',
+        'stroke-linejoin': 'round',
+        'stroke-opacity': fillOpacityVal,
+      }));
+    }
     if (!isMaskClone && !lowComplexity && obj.fill?.type === 'deformable' && obj.fill.adgs?.showMesh && adgsRenderData) {
       const meshOverlay = buildAdgsMeshOverlaySvgNode(svgEl, adgsRenderData);
       if (meshOverlay) g.appendChild(meshOverlay);
@@ -1040,6 +1098,26 @@ export function buildSvgObjectNode(obj, doc, handlers = {}, options = {}) {
         applyOutlineStyle(outlineNode);
         g.appendChild(outlineNode);
       }
+    }
+    if (obj.livePaint?.enabled && Array.isArray(obj.livePaint.cells)) {
+      const lpG = svgEl('g', {
+        'data-live-paint-overlay': obj.id,
+        style: { pointerEvents: 'none' },
+      });
+      const gx = obj.transform?.x || 0;
+      const gy = obj.transform?.y || 0;
+      obj.livePaint.cells.forEach((cell) => {
+        if (!cell?.d || !cell?.fill || cell.fill.type === 'none') return;
+        lpG.appendChild(svgEl('path', {
+          d: cell.d,
+          transform: `translate(${-gx}, ${-gy})`,
+          fill: cell.fill.color || '#38BDF8',
+          'fill-opacity': cell.fill.opacity ?? 1,
+          'fill-rule': 'evenodd',
+          stroke: 'none',
+        }));
+      });
+      g.insertBefore(lpG, g.firstChild);
     }
     return g;
   }

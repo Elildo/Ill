@@ -140,6 +140,40 @@ import {
   executeEnvelopeDistortInDoc,
 } from './geometry/envelopeDistortEngine.js';
 import { buildEnvelopeDistortContextBar } from './tools/envelopeDistortBar.js';
+import { applyGraphicStyleToObject } from './style/graphicStylesEngine.js';
+import { loadAnnotations } from './collab/annotationEngine.js';
+import {
+  openAnnotationsModal,
+  openColorHarmonyModal,
+  openGraphicStylesModal,
+  openNamedVersionsModal,
+} from './ui/studioExtrasModals.js';
+import { PATH_ERASER_DEFAULT_CONFIG, applyPathEraserToDoc } from './geometry/pathEraserEngine.js';
+import { buildPathEraserContextBar } from './tools/pathEraserBar.js';
+import {
+  LIVE_PAINT_DEFAULT_CONFIG,
+  applyLivePaintFillToDoc,
+  computeLivePaintCells,
+  findLivePaintCellAtPoint,
+  refreshAllLivePaintGroups,
+} from './geometry/livePaintEngine.js';
+import { buildLivePaintContextBar } from './tools/livePaintBar.js';
+import { openRecolorArtworkModal } from './color/recolorModal.js';
+import {
+  applyWidthProfilePreset,
+  hasActiveWidthProfile,
+  projectPointOntoPathStroke,
+  upsertWidthProfilePoint,
+} from './geometry/widthProfileEngine.js';
+import { worldToLocal } from './geometry/nodeEngine.js';
+import { buildWidthToolContextBar } from './tools/widthToolBar.js';
+import { applyStrokeToPathInDoc } from './geometry/strokeToPathEngine.js';
+import { openRepeatPanelModal } from './tools/repeatPanel.js';
+import { applyLivePatternToSelection, buildLivePatternContextBar } from './tools/livePatternBar.js';
+import { openDistortEffectsModal } from './tools/distortEffectsPanel.js';
+import { importPdfOrEpsBuffer } from './import/pdfImporter.js';
+import { openImageTraceModal } from './tools/imageTraceModal.js';
+import { openAssetLibraryModal } from './library/assetLibraryModal.js';
 import { buildSelectionContextBar } from './tools/selectionBar.js';
 import { createSelectionDialController } from './tools/selectionDial.js';
 import {
@@ -282,6 +316,12 @@ function bootstrapStudio() {
   let envelopeKey = '';
   let envelopeSelKey = '';
   let envelopeDocRef = null;
+  let showAnnotations = true;
+  let pathEraserConfig = { ...PATH_ERASER_DEFAULT_CONFIG };
+  let livePaintConfig = { ...LIVE_PAINT_DEFAULT_CONFIG };
+  let livePaintCells = [];
+  let widthToolConfig = { side: 'both' };
+  let livePatternState = { tileSize: 48, scale: 1, rotation: 0, spacing: 0, dotColor: '#A78BFA', bgColor: '#1E2438', shape: 'dots' };
   let waterDropClipboard = null;
   let lastCapturedSample = null;
   let colorTarget = { kind: 'fill', stopIndex: 0 };
@@ -563,6 +603,7 @@ function bootstrapStudio() {
 
   function commitDoc(nextDoc, label, meta = null) {
     nextDoc.updatedAt = Date.now();
+    refreshAllLivePaintGroups(nextDoc);
     optPreviewObj = null;
     const hm = getHistory(nextDoc);
     hm.push(nextDoc, label, meta);
@@ -3409,8 +3450,187 @@ function bootstrapStudio() {
               mobileToolsVisible = !mobileToolsVisible;
               syncLayoutShell();
             }),
+            buildMenuItem('Harmonia Cromática...', () => {
+              const curDoc = getActiveDoc();
+              const obj = selectedIds.length > 0 ? curDoc?.objects?.[selectedIds[0]] : null;
+              openColorHarmonyModal({
+                initialHex: obj?.fill?.type === 'solid' ? obj.fill.color : '#7C6EF7',
+                onApplyColor: (hex) => {
+                  if (selectedIds.length === 0) {
+                    notify('Selecione um objeto para aplicar a cor.', 'info');
+                    return;
+                  }
+                  const next = cloneDeep(curDoc);
+                  selectedIds.forEach((id) => {
+                    const o = next.objects[id];
+                    if (o?.fill) {
+                      o.fill.type = 'solid';
+                      o.fill.color = hex;
+                    }
+                  });
+                  commitDoc(next, 'Aplicar cor harmônica');
+                },
+                onNotify: notify,
+              });
+            }),
+            buildMenuItem('Estilos Gráficos...', () => openGraphicStylesModal({
+              getDoc: getActiveDoc,
+              getSelectedIds: () => selectedIds,
+              onApplyStyle: (st) => {
+                const curDoc = getActiveDoc();
+                if (!curDoc || selectedIds.length === 0) return;
+                const next = cloneDeep(curDoc);
+                selectedIds.forEach((id) => {
+                  if (next.objects[id]) next.objects[id] = applyGraphicStyleToObject(next.objects[id], st);
+                });
+                commitDoc(next, `Aplicar estilo "${st.name}"`);
+              },
+              onNotify: notify,
+            })),
+            buildMenuItem('Notas / Comentários...', () => openAnnotationsModal({
+              getDoc: getActiveDoc,
+              getSelectedIds: () => selectedIds,
+              showAnnotations,
+              onToggleVisibility: (v) => { showAnnotations = v; syncCanvasAndTopbar(); },
+              onChanged: () => syncCanvasAndTopbar(),
+              onNotify: notify,
+            })),
+            buildMenuItem('Versões Salvas...', () => openNamedVersionsModal({
+              historyManager: getHistory(activeDoc),
+              getDoc: getActiveDoc,
+              onRestoreDoc: (restored, verName) => commitDoc(restored, `Restaurar "${verName}"`),
+              onNotify: notify,
+            })),
+            el('div', { className: 'menu-sep' }),
+            buildMenuItem('Borracha de Caminho', () => {
+              activeTool = 'pathEraser';
+              openMenu = null;
+              syncAllViews();
+            }),
+            buildMenuItem('Live Paint (Balde de Regiões)', () => {
+              activeTool = 'livePaint';
+              const res = computeLivePaintCells(getActiveDoc(), selectedIds, livePaintConfig);
+              livePaintCells = res.ok ? res.cells : [];
+              notify(res.message, res.ok ? 'success' : 'info');
+              openMenu = null;
+              syncAllViews();
+            }),
+            buildMenuItem('Largura de Traço (Width Tool)', () => {
+              activeTool = 'widthTool';
+              openMenu = null;
+              syncAllViews();
+            }),
+            buildMenuItem('Pattern ao Vivo', () => {
+              activeTool = 'livePattern';
+              openMenu = null;
+              syncAllViews();
+            }),
+            buildMenuItem('Recolorir Arte (Antes/Depois)...', () => openRecolorArtworkModal({
+              getDoc: getActiveDoc,
+              getSelectedIds: () => selectedIds,
+              onPreviewDoc: (previewDoc) => liveDoc(previewDoc),
+              onCommitDoc: commitDoc,
+              onNotify: notify,
+            })),
+            buildMenuItem('Efeitos de Distorção (Roughen/Zigzag/Scribble)...', () => openDistortEffectsModal({
+              getDoc: getActiveDoc,
+              getSelectedIds: () => selectedIds,
+              onCommitDoc: commitDoc,
+              onNotify: notify,
+            })),
+            buildMenuItem('Repetição Radial / Grade...', () => openRepeatPanelModal({
+              getDoc: getActiveDoc,
+              getSelectedIds: () => selectedIds,
+              onCommitDoc: commitDoc,
+              onSelectIds: (nextIds) => { selectedIds = nextIds; syncAllViews(); },
+              onNotify: notify,
+            })),
+            buildMenuItem('Importar PDF / EPS Vetorial...', () => {
+              const inp = document.createElement('input');
+              inp.type = 'file';
+              inp.accept = '.pdf,.eps,.ps,application/pdf,application/postscript';
+              inp.onchange = async () => {
+                const f = inp.files?.[0];
+                if (!f) return;
+                const buf = await f.arrayBuffer();
+                const res = await importPdfOrEpsBuffer(buf, f.name);
+                if (!res.ok) {
+                  notify(res.message, 'error');
+                  return;
+                }
+                const next = cloneDeep(getActiveDoc());
+                const layer = next.layers?.[0];
+                const newIds = [];
+                res.objects.forEach((o) => {
+                  next.objects[o.id] = o;
+                  if (layer) layer.objectIds.push(o.id);
+                  newIds.push(o.id);
+                });
+                selectedIds = newIds;
+                commitDoc(next, `Importar ${res.format.toUpperCase()}`);
+                notify(res.message, 'success');
+              };
+              inp.click();
+            }),
+            buildMenuItem('Rastrear Imagem (Image Trace)...', () => openImageTraceModal({
+              onInsertVectorObjects: (objs) => {
+                const next = cloneDeep(getActiveDoc());
+                const layer = next.layers?.[0];
+                const newIds = [];
+                objs.forEach((o) => {
+                  next.objects[o.id] = o;
+                  if (layer) layer.objectIds.push(o.id);
+                  newIds.push(o.id);
+                });
+                selectedIds = newIds;
+                commitDoc(next, 'Vetorizar imagem (Image Trace)');
+                notify(`${objs.length} forma(s) vetorizada(s)!`, 'success');
+              },
+              onInsertReferenceImage: ({ id, src, width, height }) => {
+                const next = cloneDeep(getActiveDoc());
+                const layer = next.layers?.[0];
+                next.objects[id] = {
+                  id,
+                  kind: 'image',
+                  name: 'Referência (Template)',
+                  visible: true,
+                  locked: true,
+                  opacity: 0.4,
+                  blendMode: 'normal',
+                  parentId: null,
+                  src,
+                  crop: { x: 0, y: 0, width: 1, height: 1 },
+                  transform: { x: 40, y: 40, width, height, rotation: 0, skewX: 0, skewY: 0, flipX: false, flipY: false, pivotX: 0.5, pivotY: 0.5 },
+                  fill: { type: 'none' },
+                  stroke: { width: 0 },
+                  effects: [],
+                };
+                if (layer) layer.objectIds.unshift(id);
+                activeTool = 'pen';
+                commitDoc(next, 'Inserir camada de referência');
+                notify('Imagem inserida como camada de referência — use a Caneta!', 'info');
+              },
+              onNotify: notify,
+            })),
+            buildMenuItem('Biblioteca de Ativos...', () => openAssetLibraryModal({
+              getDoc: getActiveDoc,
+              getSelectedIds: () => selectedIds,
+              onInsertAsset: (asset) => {
+                if (!asset?.payload) return;
+                const next = cloneDeep(getActiveDoc());
+                const copy = cloneDeep(asset.payload);
+                copy.id = createId('obj');
+                copy.parentId = null;
+                copy.transform = { ...copy.transform, x: (copy.transform?.x || 40) + 20, y: (copy.transform?.y || 40) + 20 };
+                next.objects[copy.id] = copy;
+                next.layers?.[0]?.objectIds.push(copy.id);
+                selectedIds = [copy.id];
+                commitDoc(next, `Inserir ativo "${asset.name}"`);
+              },
+              onNotify: notify,
+            })),
             buildMenuItem(
-              `Tema: ${getThemeLabel(prefs.theme)}`,
+              `Tema da interface: ${getThemeLabel(prefs.theme)}`,
               () => {
                 setTheme(cycleThemeId(prefs.theme));
               },
@@ -3483,6 +3703,172 @@ function bootstrapStudio() {
           dd.append(
             buildMenuItem('Novo / Abrir / Modelos...', () => openDocumentsModal({ currentDoc: activeDoc, onOpenDoc: openDocumentInTab, onNotify: notify })),
             buildMenuItem('Salvar Projeto (Ctrl+S)', saveManual),
+            buildMenuItem('Versões Salvas (Restauração)...', () => openNamedVersionsModal({
+              historyManager: getHistory(activeDoc),
+              getDoc: getActiveDoc,
+              onRestoreDoc: (restored, verName) => commitDoc(restored, `Restaurar "${verName}"`),
+              onNotify: notify,
+            })),
+            buildMenuItem('Notas / Comentários no Canvas...', () => openAnnotationsModal({
+              getDoc: getActiveDoc,
+              getSelectedIds: () => selectedIds,
+              showAnnotations,
+              onToggleVisibility: (v) => { showAnnotations = v; syncCanvasAndTopbar(); },
+              onChanged: () => syncCanvasAndTopbar(),
+              onNotify: notify,
+            })),
+            buildMenuItem('Harmonia Cromática...', () => {
+              const curDoc = getActiveDoc();
+              const obj = selectedIds.length > 0 ? curDoc?.objects?.[selectedIds[0]] : null;
+              openColorHarmonyModal({
+                initialHex: obj?.fill?.type === 'solid' ? obj.fill.color : '#7C6EF7',
+                onApplyColor: (hex) => {
+                  if (selectedIds.length === 0) {
+                    notify('Selecione um objeto para aplicar a cor.', 'info');
+                    return;
+                  }
+                  const next = cloneDeep(curDoc);
+                  selectedIds.forEach((id) => {
+                    const o = next.objects[id];
+                    if (o?.fill) {
+                      o.fill.type = 'solid';
+                      o.fill.color = hex;
+                    }
+                  });
+                  commitDoc(next, 'Aplicar cor harmônica');
+                },
+                onNotify: notify,
+              });
+            }),
+            buildMenuItem('Estilos Gráficos...', () => openGraphicStylesModal({
+              getDoc: getActiveDoc,
+              getSelectedIds: () => selectedIds,
+              onApplyStyle: (st) => {
+                const curDoc = getActiveDoc();
+                if (!curDoc || selectedIds.length === 0) return;
+                const next = cloneDeep(curDoc);
+                selectedIds.forEach((id) => {
+                  if (next.objects[id]) next.objects[id] = applyGraphicStyleToObject(next.objects[id], st);
+                });
+                commitDoc(next, `Aplicar estilo "${st.name}"`);
+              },
+              onNotify: notify,
+            })),
+            buildMenuItem('Biblioteca de Ativos...', () => openAssetLibraryModal({
+              getDoc: getActiveDoc,
+              getSelectedIds: () => selectedIds,
+              onInsertAsset: (asset) => {
+                if (!asset?.payload) return;
+                const next = cloneDeep(getActiveDoc());
+                const copy = cloneDeep(asset.payload);
+                copy.id = createId('obj');
+                copy.parentId = null;
+                copy.transform = { ...copy.transform, x: (copy.transform?.x || 40) + 20, y: (copy.transform?.y || 40) + 20 };
+                next.objects[copy.id] = copy;
+                next.layers?.[0]?.objectIds.push(copy.id);
+                selectedIds = [copy.id];
+                commitDoc(next, `Inserir ativo "${asset.name}"`);
+              },
+              onNotify: notify,
+            })),
+            buildMenuItem('Recolorir Arte (Antes/Depois)...', () => openRecolorArtworkModal({
+              getDoc: getActiveDoc,
+              getSelectedIds: () => selectedIds,
+              onPreviewDoc: (previewDoc) => liveDoc(previewDoc),
+              onCommitDoc: commitDoc,
+              onNotify: notify,
+            })),
+            buildMenuItem('Efeitos de Distorção (Roughen/Zigzag/Scribble)...', () => openDistortEffectsModal({
+              getDoc: getActiveDoc,
+              getSelectedIds: () => selectedIds,
+              onCommitDoc: commitDoc,
+              onNotify: notify,
+            })),
+            buildMenuItem('Repetição Radial / Grade...', () => openRepeatPanelModal({
+              getDoc: getActiveDoc,
+              getSelectedIds: () => selectedIds,
+              onCommitDoc: commitDoc,
+              onSelectIds: (nextIds) => { selectedIds = nextIds; syncAllViews(); },
+              onNotify: notify,
+            })),
+            buildMenuItem('Importar PDF / EPS Vetorial...', () => {
+              const inp = document.createElement('input');
+              inp.type = 'file';
+              inp.accept = '.pdf,.eps,.ps,application/pdf,application/postscript';
+              inp.onchange = async () => {
+                const f = inp.files?.[0];
+                if (!f) return;
+                const buf = await f.arrayBuffer();
+                const res = await importPdfOrEpsBuffer(buf, f.name);
+                if (!res.ok) {
+                  notify(res.message, 'error');
+                  return;
+                }
+                const next = cloneDeep(getActiveDoc());
+                const layer = next.layers?.[0];
+                const newIds = [];
+                res.objects.forEach((o) => {
+                  next.objects[o.id] = o;
+                  if (layer) layer.objectIds.push(o.id);
+                  newIds.push(o.id);
+                });
+                selectedIds = newIds;
+                commitDoc(next, `Importar ${res.format.toUpperCase()}`);
+                notify(res.message, 'success');
+              };
+              inp.click();
+            }),
+            buildMenuItem('Rastrear Imagem (Image Trace)...', () => openImageTraceModal({
+              onInsertVectorObjects: (objs) => {
+                const next = cloneDeep(getActiveDoc());
+                const layer = next.layers?.[0];
+                const newIds = [];
+                objs.forEach((o) => {
+                  next.objects[o.id] = o;
+                  if (layer) layer.objectIds.push(o.id);
+                  newIds.push(o.id);
+                });
+                selectedIds = newIds;
+                commitDoc(next, 'Vetorizar imagem (Image Trace)');
+                notify(`${objs.length} forma(s) vetorizada(s)!`, 'success');
+              },
+              onInsertReferenceImage: ({ id, src, width, height }) => {
+                const next = cloneDeep(getActiveDoc());
+                const layer = next.layers?.[0];
+                next.objects[id] = {
+                  id,
+                  kind: 'image',
+                  name: 'Referência (Template)',
+                  visible: true,
+                  locked: true,
+                  opacity: 0.4,
+                  blendMode: 'normal',
+                  parentId: null,
+                  src,
+                  crop: { x: 0, y: 0, width: 1, height: 1 },
+                  transform: { x: 40, y: 40, width, height, rotation: 0, skewX: 0, skewY: 0, flipX: false, flipY: false, pivotX: 0.5, pivotY: 0.5 },
+                  fill: { type: 'none' },
+                  stroke: { width: 0 },
+                  effects: [],
+                };
+                if (layer) layer.objectIds.unshift(id);
+                activeTool = 'pen';
+                commitDoc(next, 'Inserir camada de referência');
+                notify('Imagem inserida como camada de referência — use a Caneta!', 'info');
+              },
+              onNotify: notify,
+            })),
+            buildMenuItem('Borracha de Caminho', () => { activeTool = 'pathEraser'; openMenu = null; syncAllViews(); }),
+            buildMenuItem('Live Paint (Balde de Regiões)', () => {
+              activeTool = 'livePaint';
+              const res = computeLivePaintCells(getActiveDoc(), selectedIds, livePaintConfig);
+              livePaintCells = res.ok ? res.cells : [];
+              notify(res.message, res.ok ? 'success' : 'info');
+              openMenu = null;
+              syncAllViews();
+            }),
+            buildMenuItem('Largura de Traço (Width Tool)', () => { activeTool = 'widthTool'; openMenu = null; syncAllViews(); }),
+            buildMenuItem('Pattern ao Vivo', () => { activeTool = 'livePattern'; openMenu = null; syncAllViews(); }),
             buildMenuItem('Renomear Documento...', openRenameDialog),
             buildMenuItem('Duplicar Documento', () => {
               const dup = cloneDeep(activeDoc);
@@ -3589,7 +3975,7 @@ function bootstrapStudio() {
             el('div', { className: 'menu-sep' }),
             ...THEME_OPTIONS.map((t) =>
               buildMenuItem(
-                `Tema: ${t.label}`,
+                `Tema da interface: ${t.label}`,
                 () => setTheme(t.id),
                 normalizeThemeId(prefs.theme) === t.id ? 'accent' : ''
               )
@@ -4462,6 +4848,102 @@ function bootstrapStudio() {
               syncAllViews();
             },
           })
+        : activeTool === 'pathEraser'
+        ? buildPathEraserContextBar({
+            activeTool,
+            config: pathEraserConfig,
+            isMobile: device === 'mobile',
+            onUpdateConfig: (patch) => {
+              pathEraserConfig = { ...pathEraserConfig, ...patch };
+              renderNodeContextBar();
+            },
+            onExit: () => { activeTool = 'select'; syncAllViews(); },
+          })
+        : activeTool === 'livePaint'
+        ? buildLivePaintContextBar({
+            activeTool,
+            config: livePaintConfig,
+            cellCount: livePaintCells.length,
+            selectedCount: selectedIds.length,
+            isMobile: device === 'mobile',
+            onUpdateConfig: (patch) => {
+              livePaintConfig = { ...livePaintConfig, ...patch };
+              renderNodeContextBar();
+            },
+            onRefreshCells: () => {
+              const res = computeLivePaintCells(getActiveDoc(), selectedIds, livePaintConfig);
+              livePaintCells = res.ok ? res.cells : [];
+              notify(res.message, res.ok ? 'success' : 'info');
+              renderNodeContextBar();
+            },
+            onExit: () => { activeTool = 'select'; syncAllViews(); },
+          })
+        : activeTool === 'widthTool'
+        ? buildWidthToolContextBar({
+            activeTool,
+            config: widthToolConfig,
+            hasSelection: selectedIds.length > 0,
+            hasProfile: selectedIds.some((id) => hasActiveWidthProfile(getActiveDoc()?.objects?.[id])),
+            isMobile: device === 'mobile',
+            onUpdateConfig: (patch) => {
+              widthToolConfig = { ...widthToolConfig, ...patch };
+              renderNodeContextBar();
+            },
+            onApplyPreset: (presetId) => {
+              const next = cloneDeep(getActiveDoc());
+              selectedIds.forEach((id) => {
+                const o = next.objects[id];
+                if (!o || (o.kind !== 'path' && o.kind !== 'shape')) return;
+                if (!o.stroke || o.stroke.width <= 0) o.stroke = { ...(o.stroke || {}), width: 8, color: '#E2E8F0', opacity: 1 };
+                const prof = applyWidthProfilePreset(o, presetId);
+                if (prof) o.widthProfile = prof;
+                else delete o.widthProfile;
+              });
+              commitDoc(next, 'Aplicar perfil de largura');
+            },
+            onResetProfile: () => {
+              const next = cloneDeep(getActiveDoc());
+              selectedIds.forEach((id) => {
+                if (next.objects[id]) delete next.objects[id].widthProfile;
+              });
+              commitDoc(next, 'Remover perfil de largura');
+            },
+            onOutlineStroke: () => {
+              const res = applyStrokeToPathInDoc(getActiveDoc(), selectedIds);
+              if (res?.ok && res.nextDoc) {
+                selectedIds = res.selectedIds || selectedIds;
+                commitDoc(res.nextDoc, 'Expandir traço variável');
+                notify('Perfil de largura convertido em geometria real.', 'success');
+              }
+            },
+            onExit: () => { activeTool = 'select'; syncAllViews(); },
+          })
+        : activeTool === 'livePattern'
+        ? buildLivePatternContextBar({
+            activeTool,
+            patternState: livePatternState,
+            hasTarget: selectedIds.length > 0,
+            isMobile: device === 'mobile',
+            onUpdatePattern: (patch) => {
+              livePatternState = { ...livePatternState, ...patch };
+              if (selectedIds.length > 0) {
+                const next = applyLivePatternToSelection(getActiveDoc(), selectedIds, livePatternState);
+                commitDoc(next, 'Atualizar pattern ao vivo');
+              } else {
+                renderNodeContextBar();
+              }
+            },
+            onStampPreset: (shape) => {
+              livePatternState = { ...livePatternState, shape };
+              if (selectedIds.length > 0) {
+                const next = applyLivePatternToSelection(getActiveDoc(), selectedIds, livePatternState);
+                commitDoc(next, `Pattern ao vivo: ${shape}`);
+              } else {
+                renderNodeContextBar();
+              }
+            },
+            onExit: () => { activeTool = 'select'; syncAllViews(); },
+          })
         : activeTool === 'compass'
         ? buildCompassContextBar({
             activeTool,
@@ -5066,6 +5548,8 @@ function bootstrapStudio() {
       blendPreview,
       envelopeConfig,
       envelopePreview,
+      annotations: loadAnnotations(getActiveDoc()?.id),
+      showAnnotations,
       liquidGlassRenderer: prefs.liquidGlassRenderer || 'auto',
       renderQualityLevel: prefs.renderQualityLevel || 'balanced',
       previewResolutionScale: prefs.previewResolutionScale ?? 1.0,
@@ -5119,6 +5603,8 @@ function bootstrapStudio() {
       blendPreview,
       envelopeConfig,
       envelopePreview,
+      annotations: loadAnnotations(getActiveDoc()?.id),
+      showAnnotations,
       liquidGlassRenderer: prefs.liquidGlassRenderer || 'auto',
       renderQualityLevel: prefs.renderQualityLevel || 'balanced',
       previewResolutionScale: prefs.previewResolutionScale ?? 1.0,
@@ -5279,6 +5765,167 @@ function bootstrapStudio() {
     if (openMenu) {
       openMenu = null;
       renderTopbar();
+    }
+  });
+
+  // Helper: convert client pointer position to document world coords
+  const clientToWorld = (clientX, clientY) => {
+    const svgNode = svgCanvas.el.querySelector('svg');
+    const rect = (svgNode || svgCanvas.el).getBoundingClientRect();
+    const curDoc = getActiveDoc();
+    const vp = curDoc?.viewport || { zoom: 1, panX: 0, panY: 0 };
+    const z = Math.max(0.05, Number(vp.zoom) || 1);
+    return {
+      x: (clientX - rect.left - (vp.panX || 0)) / z,
+      y: (clientY - rect.top - (vp.panY || 0)) / z,
+    };
+  };
+
+  // Interactive handlers for Path Eraser, Live Paint, and Width Tool
+  let toolGesture = null;
+  svgCanvas.el.addEventListener('pointerdown', (e) => {
+    if (activeTool !== 'pathEraser' && activeTool !== 'livePaint' && activeTool !== 'widthTool') return;
+    if (e.button !== 0) return;
+    const pt = clientToWorld(e.clientX, e.clientY);
+
+    if (activeTool === 'livePaint') {
+      e.stopPropagation();
+      e.preventDefault();
+      const curDoc = getActiveDoc();
+      if (livePaintCells.length === 0 && selectedIds.length > 0) {
+        const res = computeLivePaintCells(curDoc, selectedIds, livePaintConfig);
+        livePaintCells = res.ok ? res.cells : [];
+      }
+      const cell = findLivePaintCellAtPoint(livePaintCells, pt);
+      if (cell) {
+        const targetRef = selectedIds.length === 1 && curDoc.objects[selectedIds[0]]?.kind === 'group'
+          ? selectedIds[0]
+          : selectedIds;
+        const nextDoc = applyLivePaintFillToDoc(curDoc, targetRef, cell.id, livePaintCells, livePaintConfig.fillColor);
+        cell.fill = { type: 'solid', color: livePaintConfig.fillColor, opacity: 1 };
+        commitDoc(nextDoc, 'Preencher região (Live Paint)');
+        notify('Região preenchida!', 'success');
+      } else {
+        notify('Clique dentro de uma região fechada dos objetos selecionados.', 'info');
+      }
+      return;
+    }
+
+    if (activeTool === 'pathEraser') {
+      e.stopPropagation();
+      e.preventDefault();
+      toolGesture = { kind: 'pathEraser', points: [pt] };
+      try { svgCanvas.el.setPointerCapture(e.pointerId); } catch {}
+      return;
+    }
+
+    if (activeTool === 'widthTool') {
+      const curDoc = getActiveDoc();
+      const targetId = selectedIds.find((id) => {
+        const o = curDoc.objects[id];
+        return o && (o.kind === 'path' || o.kind === 'shape');
+      });
+      if (!targetId) {
+        notify('Selecione uma forma ou caminho vetorial primeiro.', 'info');
+        return;
+      }
+      e.stopPropagation();
+      e.preventDefault();
+      const obj = curDoc.objects[targetId];
+      const localPt = worldToLocal(obj, pt);
+      const proj = projectPointOntoPathStroke(obj, localPt);
+      if (proj) {
+        toolGesture = {
+          kind: 'widthTool',
+          targetId,
+          t: proj.t,
+          startSigned: proj.signedDist,
+          baseHalf: Math.max(1, (obj.stroke?.width || 4) * 0.5),
+          baseDoc: cloneDeep(curDoc),
+        };
+        try { svgCanvas.el.setPointerCapture(e.pointerId); } catch {}
+      }
+    }
+  }, true);
+
+  svgCanvas.el.addEventListener('pointermove', (e) => {
+    if (!toolGesture) return;
+    const pt = clientToWorld(e.clientX, e.clientY);
+    if (toolGesture.kind === 'pathEraser') {
+      const last = toolGesture.points[toolGesture.points.length - 1];
+      if (!last || Math.hypot(pt.x - last.x, pt.y - last.y) >= 3) {
+        toolGesture.points.push(pt);
+      }
+    } else if (toolGesture.kind === 'widthTool') {
+      const obj = toolGesture.baseDoc.objects[toolGesture.targetId];
+      if (!obj) return;
+      const localPt = worldToLocal(obj, pt);
+      const proj = projectPointOntoPathStroke(obj, localPt);
+      if (!proj) return;
+      const delta = Math.abs(proj.signedDist) - Math.abs(toolGesture.startSigned);
+      const targetWidth = Math.max(0.5, toolGesture.baseHalf + delta);
+      const side = widthToolConfig.side || 'both';
+      const wL = side === 'right' ? toolGesture.baseHalf : targetWidth;
+      const wR = side === 'left' ? toolGesture.baseHalf : targetWidth;
+      const previewDoc = cloneDeep(toolGesture.baseDoc);
+      const po = previewDoc.objects[toolGesture.targetId];
+      if (!po.stroke || po.stroke.width <= 0) po.stroke = { ...(po.stroke || {}), width: 4, color: '#E2E8F0', opacity: 1 };
+      po.widthProfile = upsertWidthProfilePoint(po, toolGesture.t, wL, wR);
+      toolGesture.latestDoc = previewDoc;
+      liveDoc(previewDoc);
+    }
+  }, true);
+
+  svgCanvas.el.addEventListener('pointerup', (e) => {
+    if (!toolGesture) return;
+    const g = toolGesture;
+    toolGesture = null;
+    try { svgCanvas.el.releasePointerCapture(e.pointerId); } catch {}
+    if (g.kind === 'pathEraser' && g.points.length >= 1) {
+      const res = applyPathEraserToDoc(getActiveDoc(), selectedIds, g.points, pathEraserConfig);
+      if (res.ok) {
+        selectedIds = res.selectedIds;
+        commitDoc(res.nextDoc, 'Apagar segmentos de caminho');
+        notify(
+          res.erasedCount > 0 ? `${res.erasedCount} objeto(s) apagado(s), ${res.modifiedCount} cortado(s).` : `${res.modifiedCount} caminho(s) cortado(s).`,
+          'success'
+        );
+      }
+    } else if (g.kind === 'widthTool' && g.latestDoc) {
+      commitDoc(g.latestDoc, 'Ajustar largura do traço');
+    }
+  }, true);
+
+  // Drag-and-drop Asset Library insertion directly onto canvas
+  canvasHost.addEventListener('dragover', (e) => {
+    if (e.dataTransfer?.types?.includes('application/x-vecstudio-asset')) {
+      e.preventDefault();
+    }
+  });
+  canvasHost.addEventListener('drop', (e) => {
+    const raw = e.dataTransfer?.getData('application/x-vecstudio-asset');
+    if (!raw) return;
+    e.preventDefault();
+    try {
+      const asset = JSON.parse(raw);
+      if (!asset?.payload) return;
+      const pt = clientToWorld(e.clientX, e.clientY);
+      const next = cloneDeep(getActiveDoc());
+      const copy = cloneDeep(asset.payload);
+      copy.id = createId('obj');
+      copy.parentId = null;
+      copy.transform = {
+        ...copy.transform,
+        x: pt.x - (copy.transform?.width || 40) * 0.5,
+        y: pt.y - (copy.transform?.height || 40) * 0.5,
+      };
+      next.objects[copy.id] = copy;
+      next.layers?.[0]?.objectIds.push(copy.id);
+      selectedIds = [copy.id];
+      commitDoc(next, `Inserir ativo "${asset.name}"`);
+      notify(`Ativo "${asset.name}" solto no canvas.`, 'success');
+    } catch {
+      // ignore invalid drag payload
     }
   });
 

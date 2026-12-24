@@ -1,6 +1,7 @@
 import { el } from '../core/dom.js';
 import { AVAILABLE_FONTS, BUILT_IN_TYPOGRAPHIC_PRESETS } from './presets.js';
 import { getRunBounds, inspectRangeStyles, isMixed } from './richTextEngine.js';
+import { OPENTYPE_FEATURES, getCachedOpenTypeFeatures } from './fontOutlineEngine.js';
 import { icon } from '../ui/icons.js';
 
 export function createRichTextPanelController(callbacks) {
@@ -541,6 +542,71 @@ export function createRichTextPanelController(callbacks) {
         );
       });
       card.appendChild(alignRow);
+
+      // Vertical Text (writing-mode: vertical-rl) & Glyph Orientation (Item 11)
+      const isVert = t.writingMode === 'vertical-rl' || t.writingMode === 'vertical-lr';
+      const orientVal = t.textOrientation === 'upright' ? 'upright' : 'mixed';
+      card.appendChild(
+        el('div', { style: { display: 'flex', gap: '4px', marginTop: '4px', alignItems: 'center' } }, [
+          el('button', {
+            className: 'node-ctx-btn',
+            'data-active': String(isVert),
+            style: { flex: '1', justifyContent: 'center', fontSize: '11px' },
+            title: 'Alternar Texto Vertical (writing-mode: vertical-rl)',
+            onClick: () => callbacks.onUpdateTextObject((o) => {
+              o.text.writingMode = (o.text.writingMode === 'vertical-rl' ? 'horizontal-tb' : 'vertical-rl');
+              if (o.text.writingMode === 'vertical-rl' && !o.text.textOrientation) o.text.textOrientation = 'mixed';
+            }, isVert ? 'Voltar texto horizontal' : 'Ativar texto vertical'),
+          }, isVert ? '↕ Texto Vertical: ON' : '→ Texto Vertical: OFF'),
+          ...(isVert
+            ? [el('select', {
+                className: 'studio-input',
+                style: { width: '108px', fontSize: '11px' },
+                title: 'Orientação dos glifos no texto vertical',
+                onChange: (ev) => callbacks.onUpdateTextObject((o) => {
+                  o.text.textOrientation = ev.target.value;
+                }, 'Orientação de glifos'),
+              }, [
+                el('option', { value: 'mixed', selected: orientVal === 'mixed' }, 'Misto (mixed)'),
+                el('option', { value: 'upright', selected: orientVal === 'upright' }, 'Vertical (upright)'),
+              ])]
+            : []),
+        ])
+      );
+
+      // OpenType Features Toggles (Item 12)
+      const activeFamily = isMixed(vals.fontFamily) ? (t.fontFamily || 'Inter') : (vals.fontFamily || t.fontFamily || 'Inter');
+      const otSupport = getCachedOpenTypeFeatures(activeFamily);
+      const supportedTags = new Set(otSupport.tags || []);
+      const visibleFeats = OPENTYPE_FEATURES.filter((f) => supportedTags.size === 0 || supportedTags.has(f.tag));
+      if (visibleFeats.length > 0) {
+        const otMap = t.openTypeFeatures || {};
+        card.appendChild(el('div', {
+          className: 'panel-title',
+          style: { marginTop: '8px', display: 'flex', justifyContent: 'space-between', alignItems: 'center' },
+        }, [
+          el('span', {}, 'Recursos OpenType'),
+          el('span', { style: { fontSize: '9.5px', opacity: '0.68', fontWeight: '500' } }, otSupport.verified ? 'Detectado (GSUB/GPOS)' : 'Padrão CSS'),
+        ]));
+        const otGrid = el('div', { style: { display: 'flex', flexWrap: 'wrap', gap: '4px' } });
+        visibleFeats.forEach((feat) => {
+          const isOn = otMap[feat.tag] === true;
+          otGrid.appendChild(
+            el('button', {
+              className: 'node-ctx-btn',
+              'data-active': String(isOn),
+              style: { fontSize: '10.5px', padding: '3px 7px' },
+              title: `${feat.label} ("${feat.tag}")`,
+              onClick: () => callbacks.onUpdateTextObject((o) => {
+                if (!o.text.openTypeFeatures) o.text.openTypeFeatures = {};
+                if (o.text.openTypeFeatures[feat.tag] === true) delete o.text.openTypeFeatures[feat.tag];
+                else o.text.openTypeFeatures[feat.tag] = true;
+              }, `OpenType: ${feat.label}`),
+            }, `${feat.label} (${feat.tag})`)
+          );
+        });
+        card.appendChild(otGrid);
+      }
 
       // List & Hyphenation quick row
       card.appendChild(

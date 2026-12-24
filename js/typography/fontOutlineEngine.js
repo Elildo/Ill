@@ -1290,3 +1290,123 @@ export async function resolveFontForVectorization(fontFamily, weight = 400, styl
     warning: `A fonte do sistema "${family}" requer acesso às fontes locais ou envio do arquivo (.ttf/.otf/.woff) para extrair contornos reais.`,
   };
 }
+
+// --- OpenType Features Catalog & Feature Detection ---
+
+export const OPENTYPE_FEATURES = [
+  { tag: 'liga', label: 'Ligaduras padrão', group: 'ligatures' },
+  { tag: 'dlig', label: 'Ligaduras discricionárias', group: 'ligatures' },
+  { tag: 'calt', label: 'Alternativas contextuais', group: 'ligatures' },
+  { tag: 'onum', label: 'Números old-style', group: 'figures' },
+  { tag: 'lnum', label: 'Números lining', group: 'figures' },
+  { tag: 'tnum', label: 'Números tabulares', group: 'figures' },
+  { tag: 'zero', label: 'Zero cortado', group: 'figures' },
+  { tag: 'smcp', label: 'Versalete (Small Caps)', group: 'caps' },
+  { tag: 'swsh', label: 'Swashes (floreios)', group: 'stylistic' },
+  { tag: 'ss01', label: 'Variante estilística 1', group: 'stylistic' },
+  { tag: 'ss02', label: 'Variante estilística 2', group: 'stylistic' },
+];
+
+/**
+ * Formats an OpenType features toggle map (`{ liga: true, onum: true }`) into a valid CSS `font-feature-settings` string.
+ */
+export function buildFontFeatureSettingsCss(featuresMap) {
+  if (!featuresMap || typeof featuresMap !== 'object') return '';
+  const parts = [];
+  for (const feat of OPENTYPE_FEATURES) {
+    if (featuresMap[feat.tag] === true) parts.push(`"${feat.tag}" 1`);
+    else if (featuresMap[feat.tag] === false) parts.push(`"${feat.tag}" 0`);
+  }
+  return parts.join(', ');
+}
+
+/**
+ * Scans raw TTF/OTF/WOFF1 binary bytes for OpenType feature tags inside GSUB/GPOS tables.
+ */
+export function detectOpenTypeFeaturesFromBuffer(arrayBuffer) {
+  const knownTags = new Set(OPENTYPE_FEATURES.map((f) => f.tag));
+  const found = new Set();
+  if (!arrayBuffer || arrayBuffer.byteLength < 12) return [];
+  try {
+    const view = new DataView(arrayBuffer);
+    const numTables = view.getUint16(4, false);
+    const tableOffsets = [];
+    for (let i = 0; i < Math.min(numTables, 64); i++) {
+      const base = 12 + i * 16;
+      if (base + 16 > arrayBuffer.byteLength) break;
+      const tag = String.fromCharCode(
+        view.getUint8(base),
+        view.getUint8(base + 1),
+        view.getUint8(base + 2),
+        view.getUint8(base + 3)
+      );
+      if (tag === 'GSUB' || tag === 'GPOS') {
+        const offset = view.getUint32(base + 8, false);
+        const length = view.getUint32(base + 12, false);
+        if (offset + 10 <= arrayBuffer.byteLength && length > 10) {
+          tableOffsets.push(offset);
+        }
+      }
+    }
+
+    for (const tblOff of tableOffsets) {
+      const featListRel = view.getUint16(tblOff + 6, false);
+      const featListOff = tblOff + featListRel;
+      if (featListOff + 2 > arrayBuffer.byteLength) continue;
+      const featCount = view.getUint16(featListOff, false);
+      for (let j = 0; j < Math.min(featCount, 256); j++) {
+        const recOff = featListOff + 2 + j * 6;
+        if (recOff + 6 > arrayBuffer.byteLength) break;
+        const fTag = String.fromCharCode(
+          view.getUint8(recOff),
+          view.getUint8(recOff + 1),
+          view.getUint8(recOff + 2),
+          view.getUint8(recOff + 3)
+        );
+        if (knownTags.has(fTag)) found.add(fTag);
+      }
+    }
+  } catch {
+    return [];
+  }
+  return Array.from(found);
+}
+
+const openTypeFeatureCache = new Map();
+
+/**
+ * Returns supported OpenType feature tags for a font family.
+ * Uses binary GSUB/GPOS inspection if cached or loaded; falls back to standard supported set when unverified.
+ */
+export function getCachedOpenTypeFeatures(fontFamily) {
+  const key = (fontFamily || '').trim().toLowerCase();
+  if (!key) return { tags: ['liga', 'calt', 'onum', 'lnum', 'tnum', 'smcp'], verified: false };
+  if (openTypeFeatureCache.has(key)) return openTypeFeatureCache.get(key);
+  // Check if any rawBufferCache entry matches family name hint
+  for (const [url, buf] of rawBufferCache.entries()) {
+    if (url.toLowerCase().includes(key.replace(/\s+/g, ''))) {
+      const tags = detectOpenTypeFeaturesFromBuffer(buf);
+      if (tags.length > 0) {
+        const entry = { tags, verified: true };
+        openTypeFeatureCache.set(key, entry);
+        return entry;
+      }
+    }
+  }
+  return { tags: ['liga', 'dlig', 'calt', 'onum', 'lnum', 'tnum', 'zero', 'smcp', 'ss01', 'ss02'], verified: false };
+}
+
+export async function probeOpenTypeFeaturesForFont(fontFamily, weight = 400, style = 'normal') {
+  const key = (fontFamily || '').trim().toLowerCase();
+  if (!key) return { tags: [], verified: false };
+  if (openTypeFeatureCache.has(key)) return openTypeFeatureCache.get(key);
+  try {
+    await resolveFontForVectorization(fontFamily, weight, style);
+    const res = getCachedOpenTypeFeatures(fontFamily);
+    openTypeFeatureCache.set(key, res);
+    return res;
+  } catch {
+    return { tags: ['liga', 'calt', 'lnum', 'onum', 'tnum', 'smcp'], verified: false };
+  }
+}
+

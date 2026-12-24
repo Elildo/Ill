@@ -1,6 +1,6 @@
 const DB_NAME = 'illustra_studio_db';
-const DB_VERSION = 2;
-const STORES = ['projects', 'templates', 'recovery', 'textStyles', 'exportProfiles', 'patterns'];
+const DB_VERSION = 3;
+const STORES = ['projects', 'templates', 'recovery', 'textStyles', 'exportProfiles', 'patterns', 'assets'];
 
 function openDB() {
   return new Promise((resolve, reject) => {
@@ -70,4 +70,7 @@ export const studioDB = {
   savePattern: (pat) => putItem('patterns', pat),
   getAllPatterns: () => getAllItems('patterns'),
   deletePattern: (id) => deleteItem('patterns', id),
+  saveAsset: (asset) => putItem('assets', asset),
+  getAllAssets: () => getAllItems('assets'),
+  deleteAsset: (id) => deleteItem('assets', id),
 };

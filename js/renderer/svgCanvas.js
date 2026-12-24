@@ -46,6 +46,7 @@ import {
   createDefaultCornerPoints,
   createDefaultMeshPoints,
 } from '../geometry/envelopeDistortEngine.js';
+import { resolveAnnotationPosition } from '../collab/annotationEngine.js';
 import { clamp, getMultiSelectionBBox, getObjectBBox } from '../geometry/math.js';
 import {
   applyAffineToPoint,
@@ -193,6 +194,8 @@ export function createSvgCanvas(callbacks) {
     blendPreview: null,
     envelopeConfig: { ...ENVELOPE_DEFAULT_CONFIG },
     envelopePreview: null,
+    annotations: [],
+    showAnnotations: true,
     eyedropperConfig: {
       captureMode: 'visible',
       sampleSize: 5,
@@ -6894,6 +6897,62 @@ export function createSvgCanvas(callbacks) {
         overlayG.appendChild(piv);
       }
 
+      // Unified Free Transform edge skew strips (drag along top/bottom for skewX, left/right for skewY — no Alt needed)
+      const skewBand = Math.max(8 / zoom, hs * 0.9);
+      const skewInset = hs * 0.85;
+      const skewEdges = [];
+      if (width > skewInset * 2.5) {
+        skewEdges.push(
+          { id: 'n', sx: x + skewInset, sy: y - skewBand * 0.55, sw: width - skewInset * 2, sh: skewBand, cursor: 'ew-resize', dx: x + width * 0.25, dy: y, title: 'Arraste lateralmente para inclinar (Skew X)' },
+          { id: 's', sx: x + skewInset, sy: y + height - skewBand * 0.45, sw: width - skewInset * 2, sh: skewBand, cursor: 'ew-resize', dx: x + width * 0.75, dy: y + height, title: 'Arraste lateralmente para inclinar (Skew X)' }
+        );
+      }
+      if (height > skewInset * 2.5) {
+        skewEdges.push(
+          { id: 'e', sx: x + width - skewBand * 0.45, sy: y + skewInset, sw: skewBand, sh: height - skewInset * 2, cursor: 'ns-resize', dx: x + width, dy: y + height * 0.25, title: 'Arraste verticalmente para inclinar (Skew Y)' },
+          { id: 'w', sx: x - skewBand * 0.55, sy: y + skewInset, sw: skewBand, sh: height - skewInset * 2, cursor: 'ns-resize', dx: x, dy: y + height * 0.75, title: 'Arraste verticalmente para inclinar (Skew Y)' }
+        );
+      }
+      skewEdges.forEach((se) => {
+        const strip = svgEl('rect', {
+          x: se.sx,
+          y: se.sy,
+          width: se.sw,
+          height: se.sh,
+          fill: 'transparent',
+          style: { cursor: se.cursor },
+        });
+        const titleEl = document.createElementNS('http://www.w3.org/2000/svg', 'title');
+        titleEl.textContent = se.title;
+        strip.appendChild(titleEl);
+        strip.addEventListener('pointerdown', (e) => {
+          e.stopPropagation();
+          capturePointer(e);
+          const { origTransforms, roots } = collectResizeSnapshot(effectiveDoc, selectedObjects.map((o) => o.id));
+          drag = {
+            kind: 'skew',
+            isCutterDrag,
+            baseDoc: doc,
+            handle: se.id,
+            startWorld: clientToWorld(e.clientX, e.clientY),
+            origBox: { x, y, width, height },
+            origTransforms,
+            roots,
+          };
+        });
+        overlayG.appendChild(strip);
+
+        // Subtle diamond cue marking the skew zone on each edge
+        const dr = 2.6 / zoom;
+        overlayG.appendChild(svgEl('polygon', {
+          points: `${se.dx},${se.dy - dr} ${se.dx + dr},${se.dy} ${se.dx},${se.dy + dr} ${se.dx - dr},${se.dy}`,
+          fill: 'rgba(56, 189, 248, 0.85)',
+          stroke: '#FFFFFF',
+          'stroke-width': 0.8 / zoom,
+          'pointer-events': 'none',
+        }));
+      });
+
       [
         { id: 'nw', hx: x, hy: y, cursor: 'nwse-resize' },
         { id: 'n', hx: x + width / 2, hy: y, cursor: 'ns-resize' },
@@ -9219,6 +9278,36 @@ export function createSvgCanvas(callbacks) {
         );
       });
       previewG.appendChild(envG);
+    }
+
+    // Collaborative annotation pins (Item 15 — overlay only, NEVER exported to SVG)
+    if (state.showAnnotations !== false && Array.isArray(state.annotations) && state.annotations.length > 0 && state.doc) {
+      const annG = svgEl('g', { 'pointer-events': 'none' });
+      state.annotations.forEach((note, idx) => {
+        if (note.resolved) return;
+        const pos = resolveAnnotationPosition(state.doc, note);
+        annG.appendChild(svgEl('circle', {
+          cx: pos.x,
+          cy: pos.y,
+          r: 10 / zoom,
+          fill: note.color || '#38BDF8',
+          stroke: '#FFFFFF',
+          'stroke-width': 2 / zoom,
+          opacity: 0.94,
+        }));
+        const lbl = svgEl('text', {
+          x: pos.x,
+          y: pos.y + 3.5 / zoom,
+          'text-anchor': 'middle',
+          fill: '#0F172A',
+          'font-family': 'Inter, sans-serif',
+          'font-size': 10 / zoom,
+          'font-weight': '800',
+        });
+        lbl.textContent = String(idx + 1);
+        annG.appendChild(lbl);
+      });
+      previewG.appendChild(annG);
     }
 
     if (state.activeTool === 'glassHeat' && glassHeatCursor?.worldPt) {
