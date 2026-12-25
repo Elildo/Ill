@@ -9,7 +9,22 @@ import {
   getLightOrigin,
   normalizeLightConfig,
 } from '../core/objectManager.js';
-import { DIMENSION_PRESETS, resizeArtboardWithOptionalScale } from '../document/presets.js';
+import { DIMENSION_PRESETS } from '../document/presets.js';
+import {
+  DEFAULT_ARTBOARD_CONFIG,
+  arrangeArtboardsInDoc,
+  createArtboardInDoc,
+  deleteArtboardInDoc,
+  duplicateArtboardInDoc,
+  fitArtboardToArtwork,
+  flipArtboardOrientation,
+  getArtboardObjects,
+  getFirstLayerIdForArtboard,
+  moveArtboardInDoc,
+  renameArtboardInDoc,
+  reorderArtboardInDoc,
+  resizeArtboardRectInDoc,
+} from '../document/artboardEngine.js';
 import { clamp, evalCubicBezier } from '../geometry/math.js';
 import {
   LIGHT_LUMINANCE_PRESETS,
@@ -688,22 +703,34 @@ export function createPropertiesPanel(callbacks) {
     return knifeSec;
   }
 
-  function renderNoSelection() {
-    catBar.classList.add('hidden');
-    body.innerHTML = '';
-
-    if (state.activeTool === 'knife') {
-      body.appendChild(renderKnifeSection());
-    }
-    if (state.activeTool === 'waterDrop') {
-      body.appendChild(renderWaterDropSection(null));
-    }
-
+  function renderArtboardManagerSection() {
     const doc = state.doc;
     const activeArt = getActiveArt();
+    const cfg = state.artboardConfig || DEFAULT_ARTBOARD_CONFIG;
+    const updateCfg = (patch) => {
+      const nextCfg = { ...cfg, ...patch };
+      if (callbacks.onArtboardConfigChange) {
+        callbacks.onArtboardConfigChange(nextCfg);
+      } else {
+        state.artboardConfig = nextCfg;
+        if (typeof patch.scaleObjectsOnResize === 'boolean') {
+          scaleObjectsOnArtResize = patch.scaleObjectsOnResize;
+        }
+        render();
+      }
+    };
+    const scaleObjs = Boolean(cfg.scaleObjectsOnResize);
+    const moveObjs = cfg.moveObjectsWithArtboard !== false;
+    const dupWithObjs = cfg.duplicateWithObjects !== false;
 
-    const artSec = el('div', { className: 'panel-section' });
-    artSec.appendChild(el('div', { className: 'panel-title' }, 'Prancheta Ativa'));
+    const artSec = el('div', { className: 'panel-section art-panel-section' });
+    const artIndex = Math.max(0, doc.artboards.findIndex((a) => a.id === activeArt.id));
+    artSec.appendChild(
+      el('div', { className: 'panel-title', style: { display: 'flex', alignItems: 'center', justifyContent: 'space-between' } }, [
+        el('span', {}, `Prancheta Ativa · ${String(artIndex + 1).padStart(2, '0')}`),
+        el('span', { className: 'font-mono-num', style: { fontSize: '10px', color: 'var(--text-tertiary)' } }, `${doc.artboards.length} no doc`),
+      ])
+    );
 
     const nameInput = commitEnter(
       el('input', {
@@ -711,10 +738,8 @@ export function createPropertiesPanel(callbacks) {
         className: 'studio-input',
         value: activeArt.name,
         onChange: (e) => {
-          const next = cloneDeep(doc);
-          const a = next.artboards.find((i) => i.id === activeArt.id);
-          if (a) a.name = e.target.value;
-          callbacks.onCommitDoc(next, 'Renomear prancheta');
+          const next = renameArtboardInDoc(doc, activeArt.id, e.target.value);
+          if (next !== doc) callbacks.onCommitDoc(next, 'Renomear prancheta');
         },
       })
     );
@@ -729,10 +754,11 @@ export function createPropertiesPanel(callbacks) {
             className: 'studio-input font-mono-num',
             value: Math.round(activeArt.x),
             onChange: (e) => {
-              const next = cloneDeep(doc);
-              const a = next.artboards.find((i) => i.id === activeArt.id);
-              if (a) a.x = Number(e.target.value) || 0;
-              callbacks.onCommitDoc(next, 'Posição prancheta');
+              const x = Number(e.target.value) || 0;
+              callbacks.onCommitDoc(
+                moveArtboardInDoc(doc, activeArt.id, x, activeArt.y, { moveObjects: moveObjs }),
+                'Posição prancheta'
+              );
             },
           })
         ),
@@ -745,10 +771,11 @@ export function createPropertiesPanel(callbacks) {
             className: 'studio-input font-mono-num',
             value: Math.round(activeArt.y),
             onChange: (e) => {
-              const next = cloneDeep(doc);
-              const a = next.artboards.find((i) => i.id === activeArt.id);
-              if (a) a.y = Number(e.target.value) || 0;
-              callbacks.onCommitDoc(next, 'Posição prancheta');
+              const y = Number(e.target.value) || 0;
+              callbacks.onCommitDoc(
+                moveArtboardInDoc(doc, activeArt.id, activeArt.x, y, { moveObjects: moveObjs }),
+                'Posição prancheta'
+              );
             },
           })
         ),
@@ -760,11 +787,14 @@ export function createPropertiesPanel(callbacks) {
             type: 'number',
             min: '32',
             className: 'studio-input font-mono-num',
-            value: activeArt.width,
+            value: Math.round(activeArt.width),
             onChange: (e) => {
               const w = Math.max(32, Number(e.target.value) || 100);
+              const h = cfg.lockAspectRatio && activeArt.width > 0
+                ? Math.max(32, Math.round((w * activeArt.height) / activeArt.width))
+                : activeArt.height;
               callbacks.onCommitDoc(
-                resizeArtboardWithOptionalScale(doc, activeArt.id, w, activeArt.height, scaleObjectsOnArtResize),
+                resizeArtboardRectInDoc(doc, activeArt.id, { x: activeArt.x, y: activeArt.y, width: w, height: h }, { scaleObjects: scaleObjs }),
                 'Redimensionar prancheta'
               );
             },
@@ -778,11 +808,14 @@ export function createPropertiesPanel(callbacks) {
             type: 'number',
             min: '32',
             className: 'studio-input font-mono-num',
-            value: activeArt.height,
+            value: Math.round(activeArt.height),
             onChange: (e) => {
               const h = Math.max(32, Number(e.target.value) || 100);
+              const w = cfg.lockAspectRatio && activeArt.height > 0
+                ? Math.max(32, Math.round((h * activeArt.width) / activeArt.height))
+                : activeArt.width;
               callbacks.onCommitDoc(
-                resizeArtboardWithOptionalScale(doc, activeArt.id, activeArt.width, h, scaleObjectsOnArtResize),
+                resizeArtboardRectInDoc(doc, activeArt.id, { x: activeArt.x, y: activeArt.y, width: w, height: h }, { scaleObjects: scaleObjs }),
                 'Redimensionar prancheta'
               );
             },
@@ -793,95 +826,193 @@ export function createPropertiesPanel(callbacks) {
     artSec.appendChild(coordsGrid);
 
     artSec.appendChild(
-      el('label', { className: 'checkbox-row' }, [
-        el('input', {
-          type: 'checkbox',
-          checked: scaleObjectsOnArtResize,
-          onChange: (e) => {
-            scaleObjectsOnArtResize = e.target.checked;
+      el('div', { style: { display: 'flex', gap: '6px' } }, [
+        el(
+          'button',
+          {
+            className: 'studio-btn',
+            style: { flex: '1' },
+            'data-active': String(Boolean(cfg.lockAspectRatio)),
+            title: 'Travar proporção ao alterar largura/altura ou redimensionar no canvas',
+            onClick: () => updateCfg({ lockAspectRatio: !cfg.lockAspectRatio }),
           },
-        }),
-        'Escalar objetos proporcionalmente',
+          [icon(cfg.lockAspectRatio ? 'lock' : 'unlock', 13), 'Proporção']
+        ),
+        el(
+          'button',
+          {
+            className: 'studio-btn',
+            style: { flex: '1' },
+            title: 'Inverter largura e altura (Retrato ↔ Paisagem)',
+            onClick: () => {
+              callbacks.onCommitDoc(
+                flipArtboardOrientation(doc, activeArt.id, { scaleObjects: scaleObjs }),
+                'Inverter orientação da prancheta'
+              );
+            },
+          },
+          [icon('swap', 13), activeArt.width >= activeArt.height ? 'Retrato' : 'Paisagem']
+        ),
       ])
     );
 
+    const presetCats = new Map();
+    DIMENSION_PRESETS.forEach((p) => {
+      const c = p.category || 'Outros';
+      if (!presetCats.has(c)) presetCats.set(c, []);
+      presetCats.get(c).push(p);
+    });
     const presetSel = el(
       'select',
       {
         className: 'studio-input',
         onChange: (e) => {
           const preset = DIMENSION_PRESETS.find((p) => p.id === e.target.value);
+          e.target.value = '';
           if (!preset) return;
           callbacks.onCommitDoc(
-            resizeArtboardWithOptionalScale(doc, activeArt.id, preset.width, preset.height, scaleObjectsOnArtResize),
+            resizeArtboardRectInDoc(
+              doc,
+              activeArt.id,
+              { x: activeArt.x, y: activeArt.y, width: preset.width, height: preset.height },
+              { scaleObjects: scaleObjs }
+            ),
             `Dimensão: ${preset.label}`
           );
         },
       },
       [
-        el('option', { value: '' }, 'Aplicar dimensão predefinida...'),
-        ...DIMENSION_PRESETS.map((p) => el('option', { value: p.id }, p.label)),
+        el('option', { value: '' }, 'Aplicar dimensão predefinida…'),
+        ...Array.from(presetCats.entries()).map(([catName, items]) =>
+          el(
+            'optgroup',
+            { label: catName },
+            items.map((p) => el('option', { value: p.id }, p.label))
+          )
+        ),
       ]
     );
     presetSel.value = '';
     artSec.appendChild(el('label', { className: 'field-label' }, ['Predefinição de dimensão', presetSel]));
 
+    const bgSwatches = ['#1E2028', '#FFFFFF', '#0F172A', '#F1F5F9', '#000000'];
+    const bgColorInput = el('input', {
+      type: 'color',
+      value: activeArt.background,
+      style: { width: '28px', height: '28px', border: 'none', background: 'transparent', cursor: 'pointer', padding: '0' },
+      onChange: (e) => {
+        const next = cloneDeep(doc);
+        const a = next.artboards.find((i) => i.id === activeArt.id);
+        if (a) a.background = e.target.value;
+        callbacks.onCommitDoc(next, 'Alterar fundo da prancheta');
+      },
+    });
     artSec.appendChild(
-      el(
-        'label',
-        {
-          style: { display: 'flex', alignItems: 'center', justifyContent: 'space-between', color: 'var(--text-secondary)' },
-        },
-        [
-          'Fundo da Prancheta',
-          el('input', {
-            type: 'color',
-            value: activeArt.background,
-            style: { width: '32px', height: '32px', border: 'none', background: 'transparent', cursor: 'pointer' },
-            onChange: (e) => {
-              const next = cloneDeep(doc);
-              const a = next.artboards.find((i) => i.id === activeArt.id);
-              if (a) a.background = e.target.value;
-              callbacks.onCommitDoc(next, 'Alterar fundo da prancheta');
-            },
-          }),
-        ]
-      )
+      el('div', { style: { display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '8px' } }, [
+        el('span', { style: { fontSize: '12px', color: 'var(--text-secondary)' } }, 'Fundo'),
+        el('div', { style: { display: 'flex', alignItems: 'center', gap: '4px' } }, [
+          ...bgSwatches.map((hex) =>
+            el('button', {
+              className: 'art-bg-swatch',
+              title: hex,
+              'data-active': String((activeArt.background || '').toUpperCase() === hex.toUpperCase()),
+              style: { background: hex },
+              onClick: () => {
+                const next = cloneDeep(doc);
+                const a = next.artboards.find((i) => i.id === activeArt.id);
+                if (a) a.background = hex;
+                callbacks.onCommitDoc(next, 'Alterar fundo da prancheta');
+              },
+            })
+          ),
+          bgColorInput,
+        ]),
+      ])
     );
 
-    const artBtns = el('div', { style: { display: 'flex', gap: '6px', paddingTop: '4px' } }, [
+    // Behavior toggles
+    const optsBox = el('div', { className: 'art-panel-toggles' }, [
+      el('label', { className: 'checkbox-row' }, [
+        el('input', {
+          type: 'checkbox',
+          checked: moveObjs,
+          onChange: (e) => updateCfg({ moveObjectsWithArtboard: e.target.checked }),
+        }),
+        'Mover objetos junto com a prancheta',
+      ]),
+      el('label', { className: 'checkbox-row' }, [
+        el('input', {
+          type: 'checkbox',
+          checked: scaleObjs,
+          onChange: (e) => updateCfg({ scaleObjectsOnResize: e.target.checked }),
+        }),
+        'Escalar objetos proporcionalmente',
+      ]),
+      el('label', { className: 'checkbox-row' }, [
+        el('input', {
+          type: 'checkbox',
+          checked: dupWithObjs,
+          onChange: (e) => updateCfg({ duplicateWithObjects: e.target.checked }),
+        }),
+        'Duplicar prancheta com conteúdo',
+      ]),
+      el('label', { className: 'checkbox-row' }, [
+        el('input', {
+          type: 'checkbox',
+          checked: cfg.showCenterGuides !== false,
+          onChange: (e) => updateCfg({ showCenterGuides: e.target.checked }),
+        }),
+        'Mostrar guias centrais ao editar',
+      ]),
+    ]);
+    artSec.appendChild(optsBox);
+
+    // Fit to artwork with padding
+    const fitPadInput = commitEnter(
+      el('input', {
+        type: 'number',
+        min: '0',
+        max: '500',
+        className: 'studio-input font-mono-num',
+        style: { width: '62px', textAlign: 'center' },
+        title: 'Margem interna (px) ao ajustar ao conteúdo',
+        value: cfg.fitPadding ?? 40,
+        onChange: (e) => updateCfg({ fitPadding: Math.max(0, Math.min(500, Number(e.target.value) || 0)) }),
+      })
+    );
+    artSec.appendChild(
+      el('div', { style: { display: 'flex', alignItems: 'center', gap: '6px' } }, [
+        el(
+          'button',
+          {
+            className: 'studio-btn',
+            style: { flex: '1' },
+            title: 'Ajustar limites da prancheta ao redor dos objetos visíveis',
+            onClick: () => {
+              const fitted = fitArtboardToArtwork(doc, activeArt.id, { padding: cfg.fitPadding ?? 40 });
+              if (!fitted) {
+                callbacks.onNotify?.('Nenhum objeto visível nesta prancheta para ajustar.', 'info');
+                return;
+              }
+              callbacks.onCommitDoc(fitted, 'Ajustar prancheta ao conteúdo');
+            },
+          },
+          [icon('focus', 14), 'Ajustar ao conteúdo']
+        ),
+        fitPadInput,
+      ])
+    );
+
+    // Primary CRUD buttons
+    const artBtns = el('div', { style: { display: 'flex', gap: '6px', paddingTop: '2px' } }, [
       el(
         'button',
         {
-          className: 'studio-btn',
+          className: 'studio-btn primary',
           style: { flex: '1' },
           onClick: () => {
-            const next = cloneDeep(doc);
-            const id = createId('art');
-            const lyrId = createId('lyr');
-            const maxRight = Math.max(...next.artboards.map((a) => a.x + a.width));
-            next.artboards.push({
-              id,
-              name: `Prancheta ${next.artboards.length + 1}`,
-              x: maxRight + 100,
-              y: activeArt.y,
-              width: activeArt.width,
-              height: activeArt.height,
-              background: activeArt.background,
-            });
-            next.layers.push({
-              id: lyrId,
-              name: 'Camada 1',
-              artboardId: id,
-              color: '#8B5CF6',
-              visible: true,
-              locked: false,
-              expanded: true,
-              objectIds: [],
-            });
-            next.activeArtboardId = id;
-            next.activeLayerId = lyrId;
-            callbacks.onCommitDoc(next, 'Nova prancheta');
+            const res = createArtboardInDoc(doc, { spacing: cfg.arrangeSpacing ?? 100 });
+            callbacks.onCommitDoc(res.nextDoc, 'Nova prancheta');
           },
         },
         [icon('plus', 14), 'Nova']
@@ -892,28 +1023,11 @@ export function createPropertiesPanel(callbacks) {
           className: 'studio-btn',
           style: { flex: '1' },
           onClick: () => {
-            const next = cloneDeep(doc);
-            const id = createId('art');
-            const lyrId = createId('lyr');
-            next.artboards.push({
-              ...cloneDeep(activeArt),
-              id,
-              name: `${activeArt.name} (Cópia)`,
-              x: activeArt.x + activeArt.width + 100,
+            const res = duplicateArtboardInDoc(doc, activeArt.id, {
+              withObjects: dupWithObjs,
+              spacing: cfg.arrangeSpacing ?? 100,
             });
-            next.layers.push({
-              id: lyrId,
-              name: 'Camada 1',
-              artboardId: id,
-              color: '#8B5CF6',
-              visible: true,
-              locked: false,
-              expanded: true,
-              objectIds: [],
-            });
-            next.activeArtboardId = id;
-            next.activeLayerId = lyrId;
-            callbacks.onCommitDoc(next, 'Duplicar prancheta');
+            callbacks.onCommitDoc(res.nextDoc, 'Duplicar prancheta');
           },
         },
         [icon('copy', 14), 'Duplicar']
@@ -926,26 +1040,172 @@ export function createPropertiesPanel(callbacks) {
           'button',
           {
             className: 'studio-btn danger',
-            title: 'Excluir prancheta',
+            title: 'Excluir prancheta ativa',
             onClick: () => {
-              const next = cloneDeep(doc);
-              next.artboards = next.artboards.filter((a) => a.id !== activeArt.id);
-              next.layers = next.layers.filter((l) => l.artboardId !== activeArt.id);
-              Object.values(next.objects).forEach((o) => {
-                if (o.artboardId === activeArt.id) delete next.objects[o.id];
-              });
-              next.activeArtboardId = next.artboards[0].id;
-              next.activeLayerId = next.layers[0].id;
-              callbacks.onCommitDoc(next, 'Excluir prancheta');
+              const next = deleteArtboardInDoc(doc, activeArt.id);
+              if (next) callbacks.onCommitDoc(next, 'Excluir prancheta');
             },
           },
           icon('trash', 14)
         )
       );
     }
-
     artSec.appendChild(artBtns);
-    body.appendChild(artSec);
+
+    // Arrange + Artboards list when multiple artboards exist (or always show list for clarity)
+    if (doc.artboards.length > 1) {
+      const gapInput = commitEnter(
+        el('input', {
+          type: 'number',
+          min: '0',
+          max: '1000',
+          className: 'studio-input font-mono-num',
+          style: { width: '58px', textAlign: 'center' },
+          title: 'Espaçamento entre pranchetas (px)',
+          value: cfg.arrangeSpacing ?? 100,
+          onChange: (e) => updateCfg({ arrangeSpacing: Math.max(0, Math.min(1000, Number(e.target.value) || 0)) }),
+        })
+      );
+      artSec.appendChild(
+        el('div', { className: 'art-arrange-row' }, [
+          el('span', { style: { fontSize: '11px', color: 'var(--text-secondary)' } }, 'Organizar'),
+          el(
+            'button',
+            {
+              className: 'studio-btn',
+              style: { padding: '4px 7px', fontSize: '11px' },
+              onClick: () =>
+                callbacks.onCommitDoc(
+                  arrangeArtboardsInDoc(doc, { layout: 'row', spacing: cfg.arrangeSpacing ?? 100, moveObjects: moveObjs }),
+                  'Organizar pranchetas em linha'
+                ),
+            },
+            'Linha'
+          ),
+          el(
+            'button',
+            {
+              className: 'studio-btn',
+              style: { padding: '4px 7px', fontSize: '11px' },
+              onClick: () =>
+                callbacks.onCommitDoc(
+                  arrangeArtboardsInDoc(doc, { layout: 'column', spacing: cfg.arrangeSpacing ?? 100, moveObjects: moveObjs }),
+                  'Organizar pranchetas em coluna'
+                ),
+            },
+            'Coluna'
+          ),
+          el(
+            'button',
+            {
+              className: 'studio-btn',
+              style: { padding: '4px 7px', fontSize: '11px' },
+              onClick: () =>
+                callbacks.onCommitDoc(
+                  arrangeArtboardsInDoc(doc, { layout: 'grid', spacing: cfg.arrangeSpacing ?? 100, moveObjects: moveObjs }),
+                  'Organizar pranchetas em grade'
+                ),
+            },
+            'Grade'
+          ),
+          gapInput,
+        ])
+      );
+    }
+
+    // Artboards list
+    const listWrap = el('div', { className: 'art-list' });
+    doc.artboards.forEach((art, idx) => {
+      const isAct = art.id === activeArt.id;
+      const objCount = getArtboardObjects(doc, art.id).filter((o) => o.kind !== 'group').length;
+      const row = el(
+        'div',
+        {
+          className: 'art-list-row',
+          'data-active': String(isAct),
+          onClick: () => {
+            if (!isAct) {
+              const next = cloneDeep(doc);
+              next.activeArtboardId = art.id;
+              const lyrId = getFirstLayerIdForArtboard(next, art.id);
+              if (lyrId) next.activeLayerId = lyrId;
+              callbacks.onCommitDoc(next, 'Selecionar prancheta ativa');
+            }
+          },
+        },
+        [
+          el('span', { className: 'art-list-idx font-mono-num' }, String(idx + 1).padStart(2, '0')),
+          el('div', { className: 'art-list-meta' }, [
+            el('div', { className: 'art-list-name' }, art.name),
+            el('div', { className: 'art-list-sub font-mono-num' }, `${Math.round(art.width)}×${Math.round(art.height)} · ${objCount} obj.`),
+          ]),
+          el('div', { className: 'art-list-actions' }, [
+            el(
+              'button',
+              {
+                className: 'icon-btn',
+                title: 'Focar na tela',
+                onClick: (e) => {
+                  e.stopPropagation();
+                  callbacks.onZoomToArtboard?.(art.id);
+                },
+              },
+              icon('focus', 12)
+            ),
+            doc.artboards.length > 1 && idx > 0
+              ? el(
+                  'button',
+                  {
+                    className: 'icon-btn',
+                    title: 'Subir ordem',
+                    onClick: (e) => {
+                      e.stopPropagation();
+                      callbacks.onCommitDoc(reorderArtboardInDoc(doc, art.id, 'up'), 'Reordenar pranchetas');
+                    },
+                  },
+                  icon('arrowUp', 12)
+                )
+              : null,
+            doc.artboards.length > 1 && idx < doc.artboards.length - 1
+              ? el(
+                  'button',
+                  {
+                    className: 'icon-btn',
+                    title: 'Descer ordem',
+                    onClick: (e) => {
+                      e.stopPropagation();
+                      callbacks.onCommitDoc(reorderArtboardInDoc(doc, art.id, 'down'), 'Reordenar pranchetas');
+                    },
+                  },
+                  icon('arrowDown', 12)
+                )
+              : null,
+          ]),
+        ]
+      );
+      listWrap.appendChild(row);
+    });
+    artSec.appendChild(el('div', { className: 'field-label', style: { gap: '6px' } }, [
+      el('span', {}, 'Todas as pranchetas'),
+      listWrap,
+    ]));
+
+    return artSec;
+  }
+
+  function renderNoSelection() {
+    catBar.classList.add('hidden');
+    body.innerHTML = '';
+
+    if (state.activeTool === 'knife') {
+      body.appendChild(renderKnifeSection());
+    }
+    if (state.activeTool === 'waterDrop') {
+      body.appendChild(renderWaterDropSection(null));
+    }
+
+    const doc = state.doc;
+    body.appendChild(renderArtboardManagerSection());
 
     if (state.activeTool === 'pen' || state.activeTool === 'segmentPen') {
       const pCfg = resolvePenConfig(doc, state.activeTool);
@@ -6961,7 +7221,12 @@ export function createPropertiesPanel(callbacks) {
       body,
       nextKey,
       () => {
-        if (state.selectedIds.length === 0) {
+        if (state.activeTool === 'artboard') {
+          catBar.classList.add('hidden');
+          body.innerHTML = '';
+          stickyPreview.update(state.doc, [], state.activeArtboardId);
+          body.appendChild(renderArtboardManagerSection());
+        } else if (state.selectedIds.length === 0) {
           stickyPreview.update(state.doc, [], state.activeArtboardId);
           renderNoSelection();
         } else {

@@ -16,6 +16,35 @@ import {
 import { icon } from './icons.js';
 import { bindPanelScrollMemory, preserveScrollDuring } from './scrollMemory.js';
 
+function getMeshCacheKey(cfg) {
+  return [
+    cfg.mode,
+    cfg.depth,
+    cfg.taper,
+    cfg.bevelSize,
+    cfg.bevelSegments,
+    cfg.bevelProfile,
+    cfg.latheSegments,
+    cfg.latheAngle,
+    cfg.latheAxis,
+    cfg.latheOffset,
+    cfg.inflateBulge,
+    cfg.inflateSteps,
+    cfg.inflateDoubleSided ? 1 : 0,
+  ].join('|');
+}
+
+function getPresetSwatch(preset) {
+  if (preset.swatch) return preset.swatch;
+  if (preset.id === 'bevelGold') return 'linear-gradient(135deg,#FDE68A,#D97706)';
+  if (preset.id === 'chromeMetal') return 'linear-gradient(135deg,#F8FAFC,#475569)';
+  if (preset.id === 'glassCrystal') return 'linear-gradient(135deg,rgba(224,242,254,.95),rgba(56,189,248,.45))';
+  if (preset.id === 'celToon') return 'linear-gradient(135deg,#38BDF8 50%,#0F172A 50%)';
+  if (preset.id === 'inflatePop') return 'linear-gradient(135deg,#C084FC,#6366F1)';
+  if (preset.id === 'latheSculpt') return 'linear-gradient(135deg,#34D399,#059669)';
+  return 'linear-gradient(135deg,#A78BFA,#4F46E5)';
+}
+
 /**
  * Opens the Pure-JS 2D-to-3D Vector Conversion Studio modal.
  * Supports fresh selection of 2D objects OR non-destructive re-editing of an existing 3D group.
@@ -41,20 +70,38 @@ export async function openConvert3dModal({
     return;
   }
 
+  const isMobileQuery = window.matchMedia?.('(max-width: 780px)');
+  const checkMobile = () => Boolean(isMobileQuery?.matches);
+
   let cfg = normalize3dConfig(editingObj?.meta3d?.config || DEFAULT_3D_CONFIG);
+  let activePresetId = null;
   let activeTab = 'geometria';
+  let previewZoom = 1;
+  let stageExpanded = false;
   let autoSpin = false;
   let spinRaf = 0;
   let renderRaf = 0;
   let cachedMesh = build3dMesh(sceneData, cfg);
-  let cachedMeshKey = `${cfg.mode}|${cfg.depth}|${cfg.bevelSize}|${cfg.bevelSegments}|${cfg.bevelProfile}|${cfg.latheSegments}|${cfg.latheAngle}|${cfg.latheAxis}|${cfg.inflateBulge}|${cfg.inflateSteps}`;
+  let cachedMeshKey = getMeshCacheKey(cfg);
   let lastScrollKey = `modal:c3d:${activeTab}`;
+  const liveSliderRefs = new Map();
+  let updateLightPadUi = null;
 
-  const backdrop = el('div', { className: 'modal-backdrop' });
+  const backdrop = el('div', { className: 'modal-backdrop c3d-backdrop' });
   const dialog = el('div', { className: 'modal-dialog studio-card c3d-dialog' });
 
+  const stopSpin = () => {
+    if (!autoSpin && !spinRaf) return;
+    autoSpin = false;
+    spinBtn.dataset.active = 'false';
+    if (spinRaf) {
+      cancelAnimationFrame(spinRaf);
+      spinRaf = 0;
+    }
+  };
+
   const close = () => {
-    if (spinRaf) cancelAnimationFrame(spinRaf);
+    stopSpin();
     if (renderRaf) cancelAnimationFrame(renderRaf);
     window.removeEventListener('keydown', onKeyDown);
     backdrop.remove();
@@ -73,42 +120,114 @@ export async function openConvert3dModal({
   });
 
   // Header
-  const presetRow = el('div', { className: 'c3d-preset-strip' });
-  STYLE_PRESETS_3D.forEach((p) => {
-    presetRow.appendChild(
-      el(
-        'button',
-        {
-          className: 'c3d-preset-chip',
-          title: `Aplicar estilo ${p.label}`,
-          onClick: () => {
-            cfg = normalize3dConfig({ ...cfg, ...p.patch });
-            refreshAll();
-          },
-        },
-        p.label
-      )
-    );
-  });
+  const resetAllBtn = el(
+    'button',
+    {
+      className: 'icon-btn c3d-header-action',
+      title: 'Restaurar parâmetros padrão',
+      'aria-label': 'Restaurar parâmetros padrão',
+      onClick: () => {
+        stopSpin();
+        activePresetId = null;
+        previewZoom = 1;
+        cfg = normalize3dConfig({ ...DEFAULT_3D_CONFIG, replaceOriginal: cfg.replaceOriginal });
+        refreshAll();
+      },
+    },
+    icon('rotateCcw', 15)
+  );
 
-  const header = el('div', { className: 'modal-header' }, [
-    el('div', { style: { display: 'flex', alignItems: 'center', gap: '8px' } }, [
+  const header = el('div', { className: 'modal-header c3d-header' }, [
+    el('div', { className: 'c3d-header-lead' }, [
       el('span', { className: 'c3d-header-icon' }, icon('convert3d', 16)),
-      el('div', { style: { display: 'flex', flexDirection: 'column', gap: '1px' } }, [
+      el('div', { className: 'c3d-header-copy' }, [
         el('h2', {}, editingObj ? `Editar 3D · ${editingObj.name}` : 'Converter 2D para 3D'),
-        el('span', { className: 'c3d-subtitle' }, `${sceneData.shapes.length} contorno(s) vetorial(is) • Motor 3D JavaScript`),
+        el('span', { className: 'c3d-subtitle' }, `${sceneData.shapes.length} contorno(s) vetorial(is)`),
       ]),
     ]),
-    el('button', { className: 'icon-btn', title: 'Fechar', onClick: close }, icon('close', 16)),
+    el('div', { className: 'c3d-header-actions' }, [
+      resetAllBtn,
+      el('button', { className: 'icon-btn c3d-close-btn', title: 'Fechar', 'aria-label': 'Fechar', onClick: close }, icon('close', 17)),
+    ]),
   ]);
 
+  // Preset strip
+  const presetButtons = new Map();
+  const presetRow = el('div', { className: 'c3d-preset-strip', role: 'list', 'aria-label': 'Estilos rápidos 3D' });
+  STYLE_PRESETS_3D.forEach((p) => {
+    const btn = el(
+      'button',
+      {
+        className: 'c3d-preset-chip',
+        title: `Aplicar estilo ${p.label}`,
+        'data-active': 'false',
+        onClick: () => {
+          activePresetId = p.id;
+          cfg = normalize3dConfig({ ...cfg, ...p.patch });
+          refreshAll();
+        },
+      },
+      [
+        el('span', { className: 'c3d-swatch-dot', style: { background: getPresetSwatch(p) } }),
+        p.label,
+      ]
+    );
+    presetButtons.set(p.id, btn);
+    presetRow.appendChild(btn);
+  });
+
   // Preview Stage
-  const stageBox = el('div', { className: 'c3d-stage-canvas', title: 'Arraste para girar o objeto em 3D' });
+  const stageBox = el('div', { className: 'c3d-stage-canvas', title: 'Arraste para girar · Pinça ou scroll para zoom' });
   const hudLabel = el('span', { className: 'c3d-hud-chip font-mono-num' }, '');
+  const hudPolyChip = el('span', { className: 'c3d-hud-chip c3d-hud-poly font-mono-num' }, '');
+
+  const resetCamBtn = el(
+    'button',
+    {
+      className: 'c3d-hud-btn',
+      title: 'Centralizar câmera e zoom',
+      'aria-label': 'Centralizar câmera e zoom',
+      onClick: (e) => {
+        e.stopPropagation();
+        stopSpin();
+        previewZoom = 1;
+        cfg = normalize3dConfig({
+          ...cfg,
+          rotX: DEFAULT_3D_CONFIG.rotX,
+          rotY: DEFAULT_3D_CONFIG.rotY,
+          rotZ: DEFAULT_3D_CONFIG.rotZ,
+          fov: DEFAULT_3D_CONFIG.fov,
+        });
+        syncLiveCameraControls();
+        refreshPreview();
+      },
+    },
+    icon('focus', 13)
+  );
+
+  const expandStageBtn = el(
+    'button',
+    {
+      className: 'c3d-hud-btn c3d-expand-btn',
+      title: 'Expandir visualização 3D',
+      'aria-label': 'Expandir visualização 3D',
+      'data-active': 'false',
+      onClick: (e) => {
+        e.stopPropagation();
+        stageExpanded = !stageExpanded;
+        dialog.dataset.stageExpanded = String(stageExpanded);
+        expandStageBtn.dataset.active = String(stageExpanded);
+        expandStageBtn.innerHTML = '';
+        expandStageBtn.appendChild(icon(stageExpanded ? 'chevronUp' : 'chevronDown', 14));
+      },
+    },
+    icon('chevronDown', 14)
+  );
+
   const spinBtn = el(
     'button',
     {
-      className: 'c3d-cam-btn',
+      className: 'c3d-cam-btn c3d-spin-btn',
       'data-active': 'false',
       title: 'Alternar rotação automática contínua',
       onClick: () => {
@@ -124,13 +243,16 @@ export async function openConvert3dModal({
     [icon('rotateCcw', 12), 'Girar']
   );
 
-  const camBar = el('div', { className: 'c3d-cam-bar' }, [
-    ...CAMERA_PRESETS_3D.map((cp) =>
-      el(
+  const camButtons = new Map();
+  const camBar = el('div', { className: 'c3d-cam-bar', role: 'list', 'aria-label': 'Ângulos de câmera' }, [
+    ...CAMERA_PRESETS_3D.map((cp) => {
+      const b = el(
         'button',
         {
           className: 'c3d-cam-btn',
+          'data-active': 'false',
           onClick: () => {
+            stopSpin();
             cfg = normalize3dConfig({
               ...cfg,
               rotX: cp.rotX,
@@ -139,77 +261,148 @@ export async function openConvert3dModal({
               projection: cp.projection,
               fov: cp.fov,
             });
+            syncLiveCameraControls();
             refreshPreview();
             if (activeTab === 'camera') renderControls();
           },
         },
         cp.label
-      )
+      );
+      camButtons.set(cp.id, { btn: b, preset: cp });
+      return b;
+    }),
+    el(
+      'button',
+      {
+        className: 'c3d-cam-btn',
+        title: 'Girar objeto 90° no eixo Y',
+        onClick: () => {
+          stopSpin();
+          let nextY = cfg.rotY + 90;
+          if (nextY > 180) nextY -= 360;
+          cfg = { ...cfg, rotY: Math.round(nextY) };
+          syncLiveCameraControls();
+          refreshPreview();
+        },
+      },
+      '+90°'
     ),
     spinBtn,
   ]);
 
+  const stageFrame = el('div', { className: 'c3d-stage-frame' }, [
+    stageBox,
+    el('div', { className: 'c3d-hud-top' }, [
+      hudPolyChip,
+      el('div', { className: 'c3d-hud-actions' }, [resetCamBtn, expandStageBtn]),
+    ]),
+    el('div', { className: 'c3d-hud-overlay' }, [
+      hudLabel,
+      el('span', { className: 'c3d-hud-hint' }, checkMobile() ? 'Arraste · Pinça zoom' : 'Arraste p/ orbitar · Scroll zoom'),
+    ]),
+  ]);
+
   const viewportPane = el('div', { className: 'c3d-viewport-pane' }, [
     presetRow,
-    el('div', { className: 'c3d-stage-frame' }, [
-      stageBox,
-      el('div', { className: 'c3d-hud-overlay' }, [
-        hudLabel,
-        el('span', { className: 'c3d-hud-hint' }, 'Arraste para orbitar'),
-      ]),
-    ]),
+    stageFrame,
     camBar,
   ]);
 
-  // Interactive Pointer Orbit on Preview Stage
+  // Multi-touch Orbit + Pinch-to-Zoom + Double-tap Reset
+  const activePointers = new Map();
   let dragOrbit = null;
+  let pinchState = null;
+  let lastTapTime = 0;
+
+  const getPinchDist = () => {
+    const pts = Array.from(activePointers.values());
+    if (pts.length < 2) return 0;
+    return Math.hypot(pts[1].x - pts[0].x, pts[1].y - pts[0].y);
+  };
+
   stageBox.addEventListener('pointerdown', (e) => {
-    if (e.button !== 0) return;
-    if (autoSpin) {
-      autoSpin = false;
-      spinBtn.dataset.active = 'false';
-      if (spinRaf) {
-        cancelAnimationFrame(spinRaf);
-        spinRaf = 0;
-      }
-    }
+    if (e.pointerType === 'mouse' && e.button !== 0) return;
+    stopSpin();
     stageBox.setPointerCapture?.(e.pointerId);
-    dragOrbit = {
-      startX: e.clientX,
-      startY: e.clientY,
-      origRotY: cfg.rotY,
-      origRotX: cfg.rotX,
-    };
-    stageBox.dataset.dragging = 'true';
+    activePointers.set(e.pointerId, { x: e.clientX, y: e.clientY });
+
+    if (activePointers.size === 1) {
+      const now = performance.now();
+      if (now - lastTapTime < 280) {
+        previewZoom = 1;
+        cfg = normalize3dConfig({
+          ...cfg,
+          rotX: DEFAULT_3D_CONFIG.rotX,
+          rotY: DEFAULT_3D_CONFIG.rotY,
+          rotZ: DEFAULT_3D_CONFIG.rotZ,
+        });
+        syncLiveCameraControls();
+        refreshPreview();
+        lastTapTime = 0;
+        return;
+      }
+      lastTapTime = now;
+      dragOrbit = {
+        startX: e.clientX,
+        startY: e.clientY,
+        origRotY: cfg.rotY,
+        origRotX: cfg.rotX,
+      };
+      pinchState = null;
+      stageBox.dataset.dragging = 'true';
+    } else if (activePointers.size === 2) {
+      dragOrbit = null;
+      pinchState = {
+        startDist: Math.max(12, getPinchDist()),
+        startZoom: previewZoom,
+      };
+    }
   });
 
   stageBox.addEventListener('pointermove', (e) => {
+    if (!activePointers.has(e.pointerId)) return;
+    activePointers.set(e.pointerId, { x: e.clientX, y: e.clientY });
+
+    if (activePointers.size >= 2 && pinchState) {
+      const dist = getPinchDist();
+      previewZoom = Math.max(0.55, Math.min(2.25, pinchState.startZoom * (dist / pinchState.startDist)));
+      schedulePreviewRender();
+      return;
+    }
+
     if (!dragOrbit) return;
     const dx = e.clientX - dragOrbit.startX;
     const dy = e.clientY - dragOrbit.startY;
-    const wrapAngle = (deg) => {
-      let a = ((deg + 180) % 360 + 360) % 360 - 180;
-      return Math.round(a);
-    };
+    const wrapAngle = (deg) => (((deg + 180) % 360) + 360) % 360 - 180;
     cfg = {
       ...cfg,
-      rotY: wrapAngle(dragOrbit.origRotY + dx * 0.65),
+      rotY: Math.round(wrapAngle(dragOrbit.origRotY + dx * 0.65)),
       rotX: Math.max(-180, Math.min(180, Math.round(dragOrbit.origRotX + dy * 0.55))),
     };
+    syncLiveCameraControls();
     schedulePreviewRender();
   });
 
-  const endOrbitDrag = () => {
-    if (!dragOrbit) return;
-    dragOrbit = null;
-    delete stageBox.dataset.dragging;
-    if (activeTab === 'camera') renderControls();
+  const endPointer = (e) => {
+    activePointers.delete(e.pointerId);
+    if (activePointers.size < 2) pinchState = null;
+    if (activePointers.size === 0) {
+      dragOrbit = null;
+      delete stageBox.dataset.dragging;
+    }
   };
-  stageBox.addEventListener('pointerup', endOrbitDrag);
-  stageBox.addEventListener('pointercancel', endOrbitDrag);
+  stageBox.addEventListener('pointerup', endPointer);
+  stageBox.addEventListener('pointercancel', endPointer);
+
+  stageBox.addEventListener('wheel', (e) => {
+    e.preventDefault();
+    const factor = e.deltaY < 0 ? 1.09 : 0.92;
+    previewZoom = Math.max(0.55, Math.min(2.25, previewZoom * factor));
+    schedulePreviewRender();
+  }, { passive: false });
 
   // Controls Pane
-  const tabStrip = el('div', { className: 'tab-strip c3d-tabs' });
+  const tabStrip = el('div', { className: 'tab-strip c3d-tabs', role: 'tablist' });
   const controlsScroll = el('div', { className: 'c3d-controls-scroll panel-scroll' });
   bindPanelScrollMemory(controlsScroll, lastScrollKey, { restore: false });
 
@@ -228,7 +421,7 @@ export async function openConvert3dModal({
   const confirmBtn = el(
     'button',
     {
-      className: 'studio-btn primary',
+      className: 'studio-btn primary c3d-confirm-btn',
       onClick: () => {
         const result = bake3dResultToDocument(doc, sourceIds, sceneData, cfg, {
           editingGroupId: editingObj ? editingObj.id : null,
@@ -237,13 +430,17 @@ export async function openConvert3dModal({
         onConfirm?.(result);
       },
     },
-    [icon('convert3d', 14), editingObj ? 'Atualizar Objeto 3D' : 'Gerar Objeto 3D Vetorial']
+    [
+      icon('convert3d', 14),
+      el('span', { className: 'c3d-cta-desktop' }, editingObj ? 'Atualizar Objeto 3D' : 'Gerar Objeto 3D Vetorial'),
+      el('span', { className: 'c3d-cta-mobile' }, editingObj ? 'Atualizar 3D' : 'Gerar 3D'),
+    ]
   );
 
   const footer = el('div', { className: 'modal-footer c3d-footer' }, [
     statsSpan,
-    el('div', { style: { display: 'flex', gap: '8px' } }, [
-      el('button', { className: 'studio-btn', onClick: close }, 'Cancelar'),
+    el('div', { className: 'c3d-footer-btns' }, [
+      el('button', { className: 'studio-btn c3d-cancel-btn', onClick: close }, 'Cancelar'),
       confirmBtn,
     ]),
   ]);
@@ -253,7 +450,7 @@ export async function openConvert3dModal({
   document.body.appendChild(backdrop);
 
   function ensureMeshFresh() {
-    const key = `${cfg.mode}|${cfg.depth}|${cfg.bevelSize}|${cfg.bevelSegments}|${cfg.bevelProfile}|${cfg.latheSegments}|${cfg.latheAngle}|${cfg.latheAxis}|${cfg.inflateBulge}|${cfg.inflateSteps}`;
+    const key = getMeshCacheKey(cfg);
     if (key !== cachedMeshKey) {
       cachedMeshKey = key;
       cachedMesh = build3dMesh(sceneData, cfg);
@@ -261,14 +458,64 @@ export async function openConvert3dModal({
     return cachedMesh;
   }
 
+  function syncHeaderChips() {
+    presetButtons.forEach((btn, id) => {
+      btn.dataset.active = String(activePresetId === id);
+    });
+    camButtons.forEach(({ btn, preset }) => {
+      const match =
+        Math.abs(cfg.rotX - preset.rotX) < 1.5 &&
+        Math.abs(cfg.rotY - preset.rotY) < 1.5 &&
+        Math.abs(cfg.rotZ - preset.rotZ) < 1.5 &&
+        cfg.projection === preset.projection;
+      btn.dataset.active = String(match);
+    });
+  }
+
+  function syncLiveCameraControls() {
+    const rx = liveSliderRefs.get('rotX');
+    if (rx) {
+      rx.input.value = String(Math.round(cfg.rotX));
+      rx.valEl.textContent = `${Math.round(cfg.rotX)}°`;
+    }
+    const ry = liveSliderRefs.get('rotY');
+    if (ry) {
+      ry.input.value = String(Math.round(cfg.rotY));
+      ry.valEl.textContent = `${Math.round(cfg.rotY)}°`;
+    }
+    const rz = liveSliderRefs.get('rotZ');
+    if (rz) {
+      rz.input.value = String(Math.round(cfg.rotZ));
+      rz.valEl.textContent = `${Math.round(cfg.rotZ)}°`;
+    }
+    const az = liveSliderRefs.get('lightAzimuth');
+    if (az) {
+      az.input.value = String(Math.round(cfg.lightAzimuth));
+      az.valEl.textContent = `${Math.round(cfg.lightAzimuth)}°`;
+    }
+    const elv = liveSliderRefs.get('lightElevation');
+    if (elv) {
+      elv.input.value = String(Math.round(cfg.lightElevation));
+      elv.valEl.textContent = `${Math.round(cfg.lightElevation)}°`;
+    }
+    updateLightPadUi?.();
+  }
+
   function refreshPreview() {
     const mesh = ensureMeshFresh();
-    const svg = build3dPreviewSvgMarkup(sceneData, cfg, 560, 380);
-    stageBox.innerHTML = svg;
+    // Single projection pass shared by both SVG markup and stats HUD
     const proj = project3dMeshTo2d(sceneData, cfg, { mesh });
+    stageBox.innerHTML = build3dPreviewSvgMarkup(sceneData, cfg, 560, 380, {
+      mesh,
+      proj,
+      zoom: previewZoom,
+    });
     const modeLabel = MODE_3D_OPTIONS.find((m) => m.id === cfg.mode)?.label || cfg.mode;
-    hudLabel.textContent = `X ${Math.round(cfg.rotX)}° · Y ${Math.round(cfg.rotY)}° · Z ${Math.round(cfg.rotZ)}°`;
+    const zoomStr = Math.abs(previewZoom - 1) > 0.04 ? ` · ${Math.round(previewZoom * 100)}%` : '';
+    hudLabel.textContent = `X ${Math.round(cfg.rotX)}° · Y ${Math.round(cfg.rotY)}°${zoomStr}`;
+    hudPolyChip.textContent = `${proj.faces.length} faces`;
     statsSpan.textContent = `${modeLabel} · ${proj.faces.length} faces visíveis · ${mesh.faces.length} polígonos`;
+    syncHeaderChips();
   }
 
   function schedulePreviewRender() {
@@ -284,12 +531,14 @@ export async function openConvert3dModal({
     let nextY = cfg.rotY + 1.1;
     if (nextY > 180) nextY -= 360;
     cfg = { ...cfg, rotY: nextY };
+    syncLiveCameraControls();
     refreshPreview();
     spinRaf = requestAnimationFrame(tickSpin);
   }
 
-  function makeSliderRow(label, value, min, max, step, unit, onChangeVal) {
-    const valEl = el('span', { className: 'font-mono-num c3d-slider-val' }, `${value}${unit}`);
+  function makeSliderRow(key, label, value, min, max, step, unit, onChangeVal) {
+    const formatted = step < 1 ? Number(value).toFixed(2) : String(Math.round(value));
+    const valEl = el('span', { className: 'font-mono-num c3d-slider-val' }, `${formatted}${unit}`);
     const input = el('input', {
       type: 'range',
       min: String(min),
@@ -299,11 +548,16 @@ export async function openConvert3dModal({
       className: 'c3d-range',
       onInput: (e) => {
         const v = Number(e.target.value);
+        activePresetId = null;
         valEl.textContent = `${step < 1 ? v.toFixed(2) : Math.round(v)}${unit}`;
         onChangeVal(v);
+        if (key === 'lightAzimuth' || key === 'lightElevation') updateLightPadUi?.();
         schedulePreviewRender();
       },
     });
+    if (key) {
+      liveSliderRefs.set(key, { input, valEl, step, unit });
+    }
     return el('div', { className: 'c3d-control-row' }, [
       el('div', { className: 'c3d-control-head' }, [
         el('span', {}, label),
@@ -313,20 +567,86 @@ export async function openConvert3dModal({
     ]);
   }
 
+  function makeLightDirectionPad() {
+    const pad = el('div', { className: 'c3d-light-pad', title: 'Arraste para posicionar a direção da luz 3D' });
+    const orb = el('div', { className: 'c3d-light-orb' });
+    const readout = el('div', { className: 'c3d-light-readout font-mono-num' }, '');
+    pad.append(el('div', { className: 'c3d-light-cross-h' }), el('div', { className: 'c3d-light-cross-v' }), orb, readout);
+
+    const syncOrb = () => {
+      // Map azimuth (-180..180) and elevation (5..88) to polar disk coordinates
+      const azRad = (cfg.lightAzimuth * Math.PI) / 180;
+      const dist = Math.max(0.06, Math.min(1, 1 - (cfg.lightElevation - 5) / 83));
+      const xPct = 50 + Math.sin(azRad) * dist * 40;
+      const yPct = 50 - Math.cos(azRad) * dist * 40;
+      orb.style.left = `${xPct.toFixed(1)}%`;
+      orb.style.top = `${yPct.toFixed(1)}%`;
+      readout.textContent = `Az ${Math.round(cfg.lightAzimuth)}° · El ${Math.round(cfg.lightElevation)}°`;
+    };
+    updateLightPadUi = syncOrb;
+    syncOrb();
+
+    const applyPointer = (clientX, clientY) => {
+      const rect = pad.getBoundingClientRect();
+      const nx = (clientX - (rect.left + rect.width * 0.5)) / (rect.width * 0.42);
+      const ny = (clientY - (rect.top + rect.height * 0.5)) / (rect.height * 0.42);
+      const r = Math.min(1, Math.hypot(nx, ny));
+      const az = Math.round((Math.atan2(nx, -ny) * 180) / Math.PI);
+      const elev = Math.round(5 + (1 - r) * 83);
+      activePresetId = null;
+      cfg = {
+        ...cfg,
+        lightAzimuth: Math.max(-180, Math.min(180, az)),
+        lightElevation: Math.max(5, Math.min(88, elev)),
+      };
+      syncLiveCameraControls();
+      schedulePreviewRender();
+    };
+
+    let draggingLight = false;
+    pad.addEventListener('pointerdown', (e) => {
+      draggingLight = true;
+      pad.setPointerCapture?.(e.pointerId);
+      applyPointer(e.clientX, e.clientY);
+    });
+    pad.addEventListener('pointermove', (e) => {
+      if (!draggingLight) return;
+      applyPointer(e.clientX, e.clientY);
+    });
+    const endLight = () => {
+      draggingLight = false;
+    };
+    pad.addEventListener('pointerup', endLight);
+    pad.addEventListener('pointercancel', endLight);
+
+    return el('div', { className: 'c3d-light-widget' }, [
+      pad,
+      el('div', { className: 'c3d-light-sliders' }, [
+        makeSliderRow('lightAzimuth', 'Azimute', Math.round(cfg.lightAzimuth), -180, 180, 2, '°', (v) => {
+          cfg = { ...cfg, lightAzimuth: v };
+        }),
+        makeSliderRow('lightElevation', 'Elevação', Math.round(cfg.lightElevation), 5, 88, 1, '°', (v) => {
+          cfg = { ...cfg, lightElevation: v };
+        }),
+      ]),
+    ]);
+  }
+
   function renderTabs() {
     tabStrip.innerHTML = '';
     const defs = [
-      ['geometria', 'Geometria'],
-      ['camera', 'Câmera & Luz'],
-      ['material', 'Material & Cores'],
+      ['geometria', 'Geometria', 'convert3d'],
+      ['camera', 'Câmera & Luz', 'sun'],
+      ['material', 'Material', 'palette'],
     ];
-    defs.forEach(([id, label]) => {
+    defs.forEach(([id, label, iconName]) => {
       tabStrip.appendChild(
         el(
           'button',
           {
-            className: 'tab-btn',
-            style: { flex: '1', justifyContent: 'center' },
+            className: 'tab-btn c3d-tab-btn',
+            role: 'tab',
+            'aria-selected': String(activeTab === id),
             'data-active': String(activeTab === id),
             onClick: () => {
               activeTab = id;
@@ -334,7 +654,7 @@ export async function openConvert3dModal({
               renderControls();
             },
           },
-          label
+          [icon(iconName, 14), el('span', {}, label)]
         )
       );
     });
@@ -349,6 +669,8 @@ export async function openConvert3dModal({
 
   function renderControlsContent() {
     controlsScroll.innerHTML = '';
+    liveSliderRefs.clear();
+    updateLightPadUi = null;
 
     if (activeTab === 'geometria') {
       controlsScroll.appendChild(el('div', { className: 'c3d-section-title' }, 'Modo de Conversão 3D'));
@@ -361,6 +683,7 @@ export async function openConvert3dModal({
               className: 'c3d-mode-card',
               'data-active': String(cfg.mode === m.id),
               onClick: () => {
+                activePresetId = null;
                 cfg = normalize3dConfig({ ...cfg, mode: m.id });
                 refreshAll();
               },
@@ -376,33 +699,38 @@ export async function openConvert3dModal({
 
       if (cfg.mode === 'extrude') {
         controlsScroll.append(
-          makeSliderRow('Profundidade 3D', cfg.depth, 4, 360, 2, ' px', (v) => {
+          makeSliderRow('depth', 'Profundidade 3D', cfg.depth, 4, 360, 2, ' px', (v) => {
             cfg = normalize3dConfig({ ...cfg, depth: v });
+          }),
+          makeSliderRow('taper', 'Afinação da Base (Taper)', Number(cfg.taper.toFixed(2)), 0.4, 1.4, 0.02, '×', (v) => {
+            cfg = normalize3dConfig({ ...cfg, taper: v });
           })
         );
       } else if (cfg.mode === 'bevel') {
         controlsScroll.append(
-          makeSliderRow('Profundidade Total', cfg.depth, 10, 360, 2, ' px', (v) => {
+          makeSliderRow('depth', 'Profundidade Total', cfg.depth, 10, 360, 2, ' px', (v) => {
             cfg = normalize3dConfig({ ...cfg, depth: v });
           }),
-          makeSliderRow('Tamanho do Chanfro', cfg.bevelSize, 1, 40, 1, ' px', (v) => {
+          makeSliderRow('bevelSize', 'Tamanho do Chanfro', cfg.bevelSize, 1, 40, 1, ' px', (v) => {
             cfg = normalize3dConfig({ ...cfg, bevelSize: v });
           }),
-          makeSliderRow('Subdivisões do Chanfro', cfg.bevelSegments, 1, 5, 1, '', (v) => {
+          makeSliderRow('bevelSegments', 'Subdivisões do Chanfro', cfg.bevelSegments, 1, 5, 1, '', (v) => {
             cfg = normalize3dConfig({ ...cfg, bevelSegments: v });
           }),
           el('div', { className: 'c3d-control-row' }, [
             el('div', { className: 'c3d-control-head' }, el('span', {}, 'Perfil do Chanfro')),
-            el('div', { className: 'grid-3' }, [
+            el('div', { className: 'grid-4' }, [
               ['round', 'Redondo'],
-              ['straight', 'Reto 45°'],
+              ['straight', '45°'],
               ['concave', 'Côncavo'],
+              ['stepped', 'Degrau'],
             ].map(([pid, plabel]) =>
               el(
                 'button',
                 {
-                  className: `studio-btn ${cfg.bevelProfile === pid ? 'primary' : ''}`,
+                  className: `studio-btn c3d-seg-btn ${cfg.bevelProfile === pid ? 'primary' : ''}`,
                   onClick: () => {
+                    activePresetId = null;
                     cfg = normalize3dConfig({ ...cfg, bevelProfile: pid });
                     refreshAll();
                   },
@@ -414,11 +742,14 @@ export async function openConvert3dModal({
         );
       } else if (cfg.mode === 'lathe') {
         controlsScroll.append(
-          makeSliderRow('Segmentos Radiais', cfg.latheSegments, 8, 48, 2, '', (v) => {
+          makeSliderRow('latheSegments', 'Segmentos Radiais', cfg.latheSegments, 8, 48, 2, '', (v) => {
             cfg = normalize3dConfig({ ...cfg, latheSegments: v });
           }),
-          makeSliderRow('Ângulo de Revolução', cfg.latheAngle, 45, 360, 5, '°', (v) => {
+          makeSliderRow('latheAngle', 'Ângulo de Revolução', cfg.latheAngle, 45, 360, 5, '°', (v) => {
             cfg = normalize3dConfig({ ...cfg, latheAngle: v });
+          }),
+          makeSliderRow('latheOffset', 'Afastamento do Eixo (Anel)', cfg.latheOffset, 0, 140, 2, ' px', (v) => {
+            cfg = normalize3dConfig({ ...cfg, latheOffset: v });
           }),
           el('div', { className: 'c3d-control-row' }, [
             el('div', { className: 'c3d-control-head' }, el('span', {}, 'Eixo do Torno')),
@@ -430,8 +761,9 @@ export async function openConvert3dModal({
               el(
                 'button',
                 {
-                  className: `studio-btn ${cfg.latheAxis === aid ? 'primary' : ''}`,
+                  className: `studio-btn c3d-seg-btn ${cfg.latheAxis === aid ? 'primary' : ''}`,
                   onClick: () => {
+                    activePresetId = null;
                     cfg = normalize3dConfig({ ...cfg, latheAxis: aid });
                     refreshAll();
                   },
@@ -443,15 +775,27 @@ export async function openConvert3dModal({
         );
       } else if (cfg.mode === 'inflate') {
         controlsScroll.append(
-          makeSliderRow('Volume / Relevo (Bulge)', cfg.inflateBulge, 4, 120, 2, ' px', (v) => {
+          makeSliderRow('inflateBulge', 'Volume / Relevo (Bulge)', cfg.inflateBulge, 4, 120, 2, ' px', (v) => {
             cfg = normalize3dConfig({ ...cfg, inflateBulge: v });
           }),
-          makeSliderRow('Anéis de Curvatura', cfg.inflateSteps, 2, 6, 1, '', (v) => {
+          makeSliderRow('inflateSteps', 'Anéis de Curvatura', cfg.inflateSteps, 2, 6, 1, '', (v) => {
             cfg = normalize3dConfig({ ...cfg, inflateSteps: v });
           }),
-          makeSliderRow('Borda Lateral', cfg.depth, 4, 120, 2, ' px', (v) => {
+          makeSliderRow('depth', 'Borda Lateral', cfg.depth, 4, 120, 2, ' px', (v) => {
             cfg = normalize3dConfig({ ...cfg, depth: v });
-          })
+          }),
+          el('label', { className: 'checkbox-row c3d-checkbox' }, [
+            el('input', {
+              type: 'checkbox',
+              checked: cfg.inflateDoubleSided,
+              onChange: (e) => {
+                activePresetId = null;
+                cfg = { ...cfg, inflateDoubleSided: e.target.checked };
+                refreshPreview();
+              },
+            }),
+            'Inflar frente e verso (desmarque para selo/ícone plano atrás)',
+          ])
         );
       }
 
@@ -472,11 +816,11 @@ export async function openConvert3dModal({
     } else if (activeTab === 'camera') {
       controlsScroll.append(
         el('div', { className: 'c3d-section-title' }, 'Projeção & Câmera'),
-        el('div', { className: 'grid-2', style: { marginBottom: '8px' } }, [
+        el('div', { className: 'grid-2', style: { marginBottom: '2px' } }, [
           el(
             'button',
             {
-              className: `studio-btn ${cfg.projection === 'perspective' ? 'primary' : ''}`,
+              className: `studio-btn c3d-seg-btn ${cfg.projection === 'perspective' ? 'primary' : ''}`,
               onClick: () => {
                 cfg = normalize3dConfig({ ...cfg, projection: 'perspective' });
                 refreshAll();
@@ -487,7 +831,7 @@ export async function openConvert3dModal({
           el(
             'button',
             {
-              className: `studio-btn ${cfg.projection === 'ortho' ? 'primary' : ''}`,
+              className: `studio-btn c3d-seg-btn ${cfg.projection === 'ortho' ? 'primary' : ''}`,
               onClick: () => {
                 cfg = normalize3dConfig({ ...cfg, projection: 'ortho' });
                 refreshAll();
@@ -496,49 +840,55 @@ export async function openConvert3dModal({
             'Ortográfica / Iso'
           ),
         ]),
-        makeSliderRow('Rotação X (Inclinação)', Math.round(cfg.rotX), -180, 180, 1, '°', (v) => {
+        makeSliderRow('rotX', 'Rotação X (Inclinação)', Math.round(cfg.rotX), -180, 180, 1, '°', (v) => {
           cfg = { ...cfg, rotX: v };
         }),
-        makeSliderRow('Rotação Y (Giro)', Math.round(cfg.rotY), -180, 180, 1, '°', (v) => {
+        makeSliderRow('rotY', 'Rotação Y (Giro)', Math.round(cfg.rotY), -180, 180, 1, '°', (v) => {
           cfg = { ...cfg, rotY: v };
         }),
-        makeSliderRow('Rotação Z (Rolagem)', Math.round(cfg.rotZ), -180, 180, 1, '°', (v) => {
+        makeSliderRow('rotZ', 'Rotação Z (Rolagem)', Math.round(cfg.rotZ), -180, 180, 1, '°', (v) => {
           cfg = { ...cfg, rotZ: v };
         })
       );
       if (cfg.projection === 'perspective') {
         controlsScroll.appendChild(
-          makeSliderRow('Abertura Focal (FOV)', cfg.fov, 18, 95, 1, '°', (v) => {
+          makeSliderRow('fov', 'Abertura Focal (FOV)', cfg.fov, 18, 95, 1, '°', (v) => {
             cfg = normalize3dConfig({ ...cfg, fov: v });
           })
         );
       }
       controlsScroll.append(
-        el('div', { className: 'c3d-section-title', style: { marginTop: '6px' } }, 'Iluminação 3D de Estúdio'),
-        makeSliderRow('Azimute da Luz', Math.round(cfg.lightAzimuth), -180, 180, 2, '°', (v) => {
-          cfg = { ...cfg, lightAzimuth: v };
-        }),
-        makeSliderRow('Elevação da Luz', Math.round(cfg.lightElevation), 5, 88, 1, '°', (v) => {
-          cfg = { ...cfg, lightElevation: v };
-        }),
-        makeSliderRow('Luz Ambiente', Number(cfg.ambient.toFixed(2)), 0.05, 0.85, 0.02, '', (v) => {
+        el('div', { className: 'c3d-section-title', style: { marginTop: '4px' } }, 'Direção da Luz'),
+        makeLightDirectionPad(),
+        el('div', { className: 'c3d-section-title', style: { marginTop: '4px' } }, 'Intensidades de Estúdio'),
+        makeSliderRow('ambient', 'Luz Ambiente', Number(cfg.ambient.toFixed(2)), 0.05, 0.85, 0.02, '', (v) => {
           cfg = { ...cfg, ambient: v };
         }),
-        makeSliderRow('Brilho Especular', Number(cfg.specular.toFixed(2)), 0, 1.2, 0.05, '', (v) => {
+        makeSliderRow('diffuse', 'Luz Difusa', Number(cfg.diffuse.toFixed(2)), 0.05, 1.3, 0.05, '', (v) => {
+          cfg = { ...cfg, diffuse: v };
+        }),
+        makeSliderRow('specular', 'Brilho Especular', Number(cfg.specular.toFixed(2)), 0, 1.2, 0.05, '', (v) => {
           cfg = { ...cfg, specular: v };
+        }),
+        makeSliderRow('shininess', 'Foco do Reflexo', Math.round(cfg.shininess), 4, 96, 2, '', (v) => {
+          cfg = { ...cfg, shininess: v };
+        }),
+        makeSliderRow('rimLight', 'Contraluz (Rim Light)', Number(cfg.rimLight.toFixed(2)), 0, 1, 0.04, '', (v) => {
+          cfg = { ...cfg, rimLight: v };
         })
       );
     } else if (activeTab === 'material') {
       controlsScroll.appendChild(el('div', { className: 'c3d-section-title' }, 'Acabamento & Material'));
-      const matGrid = el('div', { className: 'c3d-mode-grid' });
+      const matGrid = el('div', { className: 'c3d-mode-grid c3d-material-grid' });
       MATERIAL_3D_OPTIONS.forEach((mat) => {
         matGrid.appendChild(
           el(
             'button',
             {
-              className: 'c3d-mode-card',
+              className: 'c3d-mode-card c3d-mat-card',
               'data-active': String(cfg.material === mat.id),
               onClick: () => {
+                activePresetId = null;
                 cfg = normalize3dConfig({
                   ...cfg,
                   material: mat.id,
@@ -548,8 +898,11 @@ export async function openConvert3dModal({
               },
             },
             [
-              el('strong', {}, mat.label),
-              el('span', {}, mat.desc),
+              el('span', { className: 'c3d-mat-swatch', style: { background: mat.swatch } }),
+              el('div', { className: 'c3d-mat-copy' }, [
+                el('strong', {}, mat.label),
+                el('span', {}, mat.desc),
+              ]),
             ]
           )
         );
@@ -560,13 +913,13 @@ export async function openConvert3dModal({
         const isCustom = cfg[modeKey] === 'custom';
         return el('div', { className: 'c3d-color-row' }, [
           el('span', { className: 'c3d-color-label' }, title),
-          el('div', { style: { display: 'flex', alignItems: 'center', gap: '6px' } }, [
+          el('div', { className: 'c3d-color-controls' }, [
             el(
               'button',
               {
-                className: `studio-btn ${!isCustom ? 'primary' : ''}`,
-                style: { padding: '4px 8px', fontSize: '11px' },
+                className: `studio-btn c3d-mini-btn ${!isCustom ? 'primary' : ''}`,
                 onClick: () => {
+                  activePresetId = null;
                   cfg = { ...cfg, [modeKey]: modeKey === 'baseColorMode' ? 'object' : 'auto' };
                   refreshAll();
                 },
@@ -576,9 +929,9 @@ export async function openConvert3dModal({
             el(
               'button',
               {
-                className: `studio-btn ${isCustom ? 'primary' : ''}`,
-                style: { padding: '4px 8px', fontSize: '11px' },
+                className: `studio-btn c3d-mini-btn ${isCustom ? 'primary' : ''}`,
                 onClick: () => {
+                  activePresetId = null;
                   cfg = { ...cfg, [modeKey]: 'custom' };
                   refreshAll();
                 },
@@ -591,6 +944,7 @@ export async function openConvert3dModal({
                   value: cfg[customKey],
                   className: 'c3d-color-swatch',
                   onInput: (e) => {
+                    activePresetId = null;
                     cfg = { ...cfg, [customKey]: e.target.value };
                     schedulePreviewRender();
                   },
@@ -601,23 +955,24 @@ export async function openConvert3dModal({
       };
 
       controlsScroll.append(
-        el('div', { className: 'c3d-section-title', style: { marginTop: '6px' } }, 'Cores das Faces'),
+        el('div', { className: 'c3d-section-title', style: { marginTop: '4px' } }, 'Cores das Faces'),
         renderColorModeRow('Face Frontal', 'baseColorMode', 'customBaseColor', 'Do Objeto'),
         renderColorModeRow('Laterais 3D', 'sideColorMode', 'customSideColor', 'Auto'),
         (cfg.mode === 'bevel' || cfg.mode === 'inflate')
           ? renderColorModeRow('Chanfro / Borda', 'bevelColorMode', 'customBevelColor', 'Auto')
           : null,
-        el('div', { className: 'c3d-section-title', style: { marginTop: '6px' } }, 'Arestas & Sombra'),
+        el('div', { className: 'c3d-section-title', style: { marginTop: '4px' } }, 'Arestas & Sombra'),
         el('label', { className: 'checkbox-row c3d-checkbox' }, [
           el('input', {
             type: 'checkbox',
             checked: cfg.showEdges,
             onChange: (e) => {
+              activePresetId = null;
               cfg = { ...cfg, showEdges: e.target.checked };
               refreshAll();
             },
           }),
-          'Exibir arestas vetoriais de contorno',
+          'Exibir arestas vetoriais visíveis',
         ]),
         cfg.showEdges
           ? el('div', { className: 'c3d-color-row' }, [
@@ -634,8 +989,13 @@ export async function openConvert3dModal({
             ])
           : null,
         cfg.showEdges
-          ? makeSliderRow('Espessura das Arestas', Number(cfg.edgeWidth.toFixed(1)), 0.4, 3.0, 0.1, ' px', (v) => {
+          ? makeSliderRow('edgeWidth', 'Espessura das Arestas', Number(cfg.edgeWidth.toFixed(1)), 0.4, 3.0, 0.1, ' px', (v) => {
               cfg = { ...cfg, edgeWidth: v };
+            })
+          : null,
+        cfg.showEdges
+          ? makeSliderRow('edgeOpacity', 'Opacidade das Arestas', Number(cfg.edgeOpacity.toFixed(2)), 0.05, 1.0, 0.05, '', (v) => {
+              cfg = { ...cfg, edgeOpacity: v };
             })
           : null,
         el('label', { className: 'checkbox-row c3d-checkbox' }, [
@@ -644,11 +1004,16 @@ export async function openConvert3dModal({
             checked: cfg.groundShadow,
             onChange: (e) => {
               cfg = { ...cfg, groundShadow: e.target.checked };
-              refreshPreview();
+              refreshAll();
             },
           }),
           'Incluir sombra suave no solo',
-        ])
+        ]),
+        cfg.groundShadow
+          ? makeSliderRow('groundShadowOpacity', 'Intensidade da Sombra', Number(cfg.groundShadowOpacity.toFixed(2)), 0.05, 0.68, 0.02, '', (v) => {
+              cfg = { ...cfg, groundShadowOpacity: v };
+            })
+          : null
       );
     }
   }

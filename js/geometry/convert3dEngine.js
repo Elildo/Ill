@@ -23,11 +23,13 @@ export const MODE_3D_OPTIONS = [
 ];
 
 export const MATERIAL_3D_OPTIONS = [
-  { id: 'solid', label: 'Sólido', desc: 'Acabamento fosco/acetinado clássico' },
-  { id: 'metallic', label: 'Metálico', desc: 'Brilho especular intenso e contraste' },
-  { id: 'glass', label: 'Vidro', desc: 'Translúcido com refração nas bordas' },
-  { id: 'cel', label: 'Cel-Shaded', desc: 'Sombreamento em faixas estilo ilustração' },
-  { id: 'wireframe', label: 'Wireframe', desc: 'Malha estrutural e arestas técnicas' },
+  { id: 'solid', label: 'Sólido', desc: 'Acabamento acetinado clássico', swatch: 'linear-gradient(135deg,#A78BFA,#4F46E5)' },
+  { id: 'clay', label: 'Argila', desc: 'Fosco suave estilo ícone 3D', swatch: 'linear-gradient(135deg,#FDE68A,#D97757)' },
+  { id: 'plastic', label: 'Plástico', desc: 'Brilho intenso e cores vivas', swatch: 'linear-gradient(135deg,#F472B6,#7C3AED)' },
+  { id: 'metallic', label: 'Metálico', desc: 'Reflexos e brilho especular', swatch: 'linear-gradient(135deg,#F8FAFC,#475569)' },
+  { id: 'glass', label: 'Vidro', desc: 'Translúcido com borda Fresnel', swatch: 'linear-gradient(135deg,rgba(224,242,254,.95),rgba(56,189,248,.35))' },
+  { id: 'cel', label: 'Cel-Shaded', desc: 'Sombreamento em faixas cartoon', swatch: 'linear-gradient(135deg,#38BDF8 50%,#0284C7 50%)' },
+  { id: 'wireframe', label: 'Wireframe', desc: 'Malha estrutural e arestas', swatch: 'repeating-linear-gradient(45deg,#38BDF8 0 2px,#0F172A 2px 6px)' },
 ];
 
 export const CAMERA_PRESETS_3D = [
@@ -162,8 +164,49 @@ export const STYLE_PRESETS_3D = [
     },
   },
   {
+    id: 'clayIcon',
+    label: 'Clay Ícone',
+    swatch: 'linear-gradient(135deg,#FDE68A,#D97757)',
+    patch: {
+      mode: 'inflate',
+      inflateBulge: 38,
+      inflateSteps: 5,
+      inflateDoubleSided: false,
+      depth: 22,
+      material: 'clay',
+      ambient: 0.42,
+      diffuse: 0.72,
+      rimLight: 0.32,
+      specular: 0.14,
+      showEdges: false,
+      groundShadow: true,
+      groundShadowOpacity: 0.26,
+    },
+  },
+  {
+    id: 'plasticPop',
+    label: 'Plástico Pop',
+    swatch: 'linear-gradient(135deg,#F472B6,#7C3AED)',
+    patch: {
+      mode: 'bevel',
+      depth: 66,
+      bevelSize: 12,
+      bevelSegments: 3,
+      bevelProfile: 'round',
+      material: 'plastic',
+      ambient: 0.32,
+      diffuse: 0.85,
+      specular: 0.96,
+      shininess: 60,
+      rimLight: 0.35,
+      showEdges: false,
+      groundShadow: true,
+    },
+  },
+  {
     id: 'wireTech',
     label: 'Wireframe CAD',
+    swatch: 'repeating-linear-gradient(45deg,#38BDF8 0 2px,#0F172A 2px 6px)',
     patch: {
       mode: 'bevel',
       depth: 74,
@@ -182,20 +225,23 @@ export const STYLE_PRESETS_3D = [
 export const DEFAULT_3D_CONFIG = {
   mode: 'extrude',
   depth: 72,
+  taper: 1, // 0.4 .. 1.4 back-face scale for extrude
   bevelSize: 10,
   bevelSegments: 2,
-  bevelProfile: 'round', // 'straight' | 'round' | 'concave'
+  bevelProfile: 'round', // 'straight' | 'round' | 'concave' | 'stepped'
   latheSegments: 24,
   latheAngle: 360,
   latheAxis: 'left', // 'left' | 'center' | 'right'
+  latheOffset: 0,
   inflateBulge: 36,
   inflateSteps: 4,
+  inflateDoubleSided: true,
   rotX: -24,
   rotY: 32,
   rotZ: -4,
   projection: 'perspective', // 'perspective' | 'ortho'
   fov: 42,
-  material: 'solid', // 'solid' | 'metallic' | 'glass' | 'cel' | 'wireframe'
+  material: 'solid', // 'solid' | 'clay' | 'plastic' | 'metallic' | 'glass' | 'cel' | 'wireframe'
   baseColorMode: 'object', // 'object' | 'custom'
   customBaseColor: '#8B5CF6',
   sideColorMode: 'auto', // 'auto' | 'custom'
@@ -208,6 +254,7 @@ export const DEFAULT_3D_CONFIG = {
   diffuse: 0.78,
   specular: 0.48,
   shininess: 32,
+  rimLight: 0.24,
   showEdges: false,
   edgeColor: '#E2E8F0',
   edgeOpacity: 0.42,
@@ -220,9 +267,9 @@ export const DEFAULT_3D_CONFIG = {
 export function normalize3dConfig(raw = {}) {
   const s = raw && typeof raw === 'object' ? raw : {};
   const validModes = ['extrude', 'bevel', 'lathe', 'inflate'];
-  const validProfiles = ['straight', 'round', 'concave'];
+  const validProfiles = ['straight', 'round', 'concave', 'stepped'];
   const validAxes = ['left', 'center', 'right'];
-  const validMaterials = ['solid', 'metallic', 'glass', 'cel', 'wireframe'];
+  const validMaterials = ['solid', 'clay', 'plastic', 'metallic', 'glass', 'cel', 'wireframe'];
   const num = (v, min, max, fb) => {
     const n = Number(v);
     return Number.isFinite(n) ? clamp(n, min, max) : fb;
@@ -231,14 +278,17 @@ export function normalize3dConfig(raw = {}) {
   return {
     mode: validModes.includes(s.mode) ? s.mode : DEFAULT_3D_CONFIG.mode,
     depth: num(s.depth, 4, 420, DEFAULT_3D_CONFIG.depth),
+    taper: num(s.taper, 0.4, 1.4, DEFAULT_3D_CONFIG.taper),
     bevelSize: num(s.bevelSize, 0, 48, DEFAULT_3D_CONFIG.bevelSize),
     bevelSegments: Math.round(num(s.bevelSegments, 1, 5, DEFAULT_3D_CONFIG.bevelSegments)),
     bevelProfile: validProfiles.includes(s.bevelProfile) ? s.bevelProfile : DEFAULT_3D_CONFIG.bevelProfile,
     latheSegments: Math.round(num(s.latheSegments, 8, 48, DEFAULT_3D_CONFIG.latheSegments)),
     latheAngle: num(s.latheAngle, 45, 360, DEFAULT_3D_CONFIG.latheAngle),
     latheAxis: validAxes.includes(s.latheAxis) ? s.latheAxis : DEFAULT_3D_CONFIG.latheAxis,
+    latheOffset: num(s.latheOffset, 0, 140, DEFAULT_3D_CONFIG.latheOffset),
     inflateBulge: num(s.inflateBulge, 4, 140, DEFAULT_3D_CONFIG.inflateBulge),
     inflateSteps: Math.round(num(s.inflateSteps, 2, 6, DEFAULT_3D_CONFIG.inflateSteps)),
+    inflateDoubleSided: typeof s.inflateDoubleSided === 'boolean' ? s.inflateDoubleSided : DEFAULT_3D_CONFIG.inflateDoubleSided,
     rotX: num(s.rotX, -180, 180, DEFAULT_3D_CONFIG.rotX),
     rotY: num(s.rotY, -180, 180, DEFAULT_3D_CONFIG.rotY),
     rotZ: num(s.rotZ, -180, 180, DEFAULT_3D_CONFIG.rotZ),
@@ -257,6 +307,7 @@ export function normalize3dConfig(raw = {}) {
     diffuse: num(s.diffuse, 0.05, 1.3, DEFAULT_3D_CONFIG.diffuse),
     specular: num(s.specular, 0, 1.3, DEFAULT_3D_CONFIG.specular),
     shininess: num(s.shininess, 4, 96, DEFAULT_3D_CONFIG.shininess),
+    rimLight: num(s.rimLight, 0, 1, DEFAULT_3D_CONFIG.rimLight),
     showEdges: typeof s.showEdges === 'boolean' ? s.showEdges : DEFAULT_3D_CONFIG.showEdges,
     edgeColor: hex(s.edgeColor, DEFAULT_3D_CONFIG.edgeColor),
     edgeOpacity: num(s.edgeOpacity, 0.04, 1, DEFAULT_3D_CONFIG.edgeOpacity),
@@ -802,6 +853,45 @@ function offsetPolygon2D(pts, delta) {
   return res;
 }
 
+/**
+ * Safe inset/outset that prevents polygon inversion or bowtie collapse on tight shapes/text.
+ */
+function safeOffsetPolygon2D(pts, delta) {
+  const n = pts.length;
+  if (n < 3 || Math.abs(delta) < 1e-4) return pts.map((p) => ({ x: p.x, y: p.y }));
+  const origArea = signedArea2D(pts);
+  const origAbs = Math.abs(origArea);
+  if (origAbs < 1e-3) return pts.map((p) => ({ x: p.x, y: p.y }));
+  const offset = offsetPolygon2D(pts, delta);
+  const newArea = signedArea2D(offset);
+  // If inward offset flipped orientation or collapsed too hard, fall back to gentle centroid scaling
+  if (origArea * newArea <= 0 || (delta > 0 && Math.abs(newArea) < origAbs * 0.08)) {
+    let cx = 0;
+    let cy = 0;
+    for (const p of pts) {
+      cx += p.x;
+      cy += p.y;
+    }
+    cx /= n;
+    cy /= n;
+    const minDim = Math.max(4, Math.sqrt(origAbs));
+    const scale = delta > 0 ? clamp(1 - (delta * 1.4) / minDim, 0.28, 0.96) : clamp(1 + (-delta * 1.4) / minDim, 1.04, 1.5);
+    return pts.map((p) => ({
+      x: cx + (p.x - cx) * scale,
+      y: cy + (p.y - cy) * scale,
+    }));
+  }
+  return offset;
+}
+
+function scaleRingAround2D(pts, factor, cx, cy) {
+  if (Math.abs(factor - 1) < 1e-4) return pts.map((p) => ({ x: p.x, y: p.y }));
+  return pts.map((p) => ({
+    x: cx + (p.x - cx) * factor,
+    y: cy + (p.y - cy) * factor,
+  }));
+}
+
 // ---------- 3D Vector & Matrix Math ----------
 function sub3(a, b) {
   return { x: a.x - b.x, y: a.y - b.y, z: a.z - b.z };
@@ -872,19 +962,28 @@ function buildExtrudeMeshForShape(shape, cfg) {
   const edges = [];
   const halfD = cfg.depth * 0.5;
   const col = shape.baseColor;
-  const rings = [shape.outer, ...shape.holes];
+  const taper = clamp(cfg.taper ?? 1, 0.4, 1.4);
+
+  // Compute shape centroid for symmetrical taper scaling
+  let cx = 0;
+  let cy = 0;
+  for (const p of shape.outer) {
+    cx += p.x;
+    cy += p.y;
+  }
+  cx /= Math.max(1, shape.outer.length);
+  cy /= Math.max(1, shape.outer.length);
+
+  const frontOuter = shape.outer;
+  const frontHoles = shape.holes;
+  const backOuter = scaleRingAround2D(shape.outer, taper, cx, cy);
+  const backHoles = shape.holes.map((h) => scaleRingAround2D(h, taper, cx, cy));
+  const frontRings = [frontOuter, ...frontHoles];
+  const backRings = [backOuter, ...backHoles];
 
   // Front cap (+Z) & Back cap (-Z)
-  const capTris = triangulatePolygonWithHoles(shape.outer, shape.holes);
+  const capTris = triangulatePolygonWithHoles(frontOuter, frontHoles);
   for (const [a, b, c] of capTris) {
-    // Front facing +Z: in screen Y-down coordinates, CCW (a, b, c) has cross.z > 0;
-    // Reverse order (a, c, b) if needed — let's verify normal convention:
-    // Screen coordinates: +X right, +Y down, +Z toward viewer.
-    // Right-hand cross((b-a), (c-a)): z = dx1*dy2 - dy1*dx2. For CCW in Y-down, dx1*dy2 - dy1*dx2 > 0!
-    // Wait: if +X right, +Y down, then (+1, 0, 0) x (0, +1, 0) = (0, 0, +1)!
-    // Wait: in Y-down, visual CCW (e.g. (0,0)->(0,10)->(10,0)) has signedArea2D < 0.
-    // Let's keep explicit outward normal check in projector or orient triangles consistently:
-    // With ensureCCW2D: (0,0)->(10,0)->(0,10) has signedArea2D > 0 -> cross((10,0),(0,10)).z = +100 (+Z!).
     faces.push(makeTriFace(
       { x: a.x, y: a.y, z: halfD },
       { x: b.x, y: b.y, z: halfD },
@@ -893,36 +992,40 @@ function buildExtrudeMeshForShape(shape, cfg) {
       col
     ));
     faces.push(makeTriFace(
-      { x: a.x, y: a.y, z: -halfD },
-      { x: c.x, y: c.y, z: -halfD },
-      { x: b.x, y: b.y, z: -halfD },
+      { x: cx + (a.x - cx) * taper, y: cy + (a.y - cy) * taper, z: -halfD },
+      { x: cx + (c.x - cx) * taper, y: cy + (c.y - cy) * taper, z: -halfD },
+      { x: cx + (b.x - cx) * taper, y: cy + (b.y - cy) * taper, z: -halfD },
       'back',
       col
     ));
   }
 
   // Side walls & contour edges
-  for (const ring of rings) {
-    const n = ring.length;
+  for (let rIdx = 0; rIdx < frontRings.length; rIdx++) {
+    const fRing = frontRings[rIdx];
+    const bRing = backRings[rIdx];
+    const n = fRing.length;
     for (let i = 0; i < n; i++) {
-      const p0 = ring[i];
-      const p1 = ring[(i + 1) % n];
-      const f0 = { x: p0.x, y: p0.y, z: halfD };
-      const f1 = { x: p1.x, y: p1.y, z: halfD };
-      const b1 = { x: p1.x, y: p1.y, z: -halfD };
-      const b0 = { x: p0.x, y: p0.y, z: -halfD };
-      // Outward normal: (f1 - f0) x (b0 - f0) for CCW outer ring points outward!
+      const nextI = (i + 1) % n;
+      const pf0 = fRing[i];
+      const pf1 = fRing[nextI];
+      const pb0 = bRing[i];
+      const pb1 = bRing[nextI];
+      const f0 = { x: pf0.x, y: pf0.y, z: halfD };
+      const f1 = { x: pf1.x, y: pf1.y, z: halfD };
+      const b1 = { x: pb1.x, y: pb1.y, z: -halfD };
+      const b0 = { x: pb0.x, y: pb0.y, z: -halfD };
+      const faceIdx = faces.length;
       faces.push(makeQuadFace(f0, b0, b1, f1, 'side', col, true));
-      edges.push([f0, f1], [b0, b1]);
-      // Add vertical edge at corners where direction bends noticeably
-      const pPrev = ring[(i - 1 + n) % n];
-      const ax = p0.x - pPrev.x;
-      const ay = p0.y - pPrev.y;
-      const bx = p1.x - p0.x;
-      const by = p1.y - p0.y;
+      edges.push([f0, f1, faceIdx, 'front'], [b0, b1, faceIdx, 'back']);
+      const pPrev = fRing[(i - 1 + n) % n];
+      const ax = pf0.x - pPrev.x;
+      const ay = pf0.y - pPrev.y;
+      const bx = pf1.x - pf0.x;
+      const by = pf1.y - pf0.y;
       const dot = (ax * bx + ay * by) / ((Math.hypot(ax, ay) || 1) * (Math.hypot(bx, by) || 1));
-      if (dot < 0.85) {
-        edges.push([f0, b0]);
+      if (dot < 0.86) {
+        edges.push([f0, b0, faceIdx, 'side']);
       }
     }
   }
@@ -934,15 +1037,28 @@ function buildBevelMeshForShape(shape, cfg, sizeHint) {
   const faces = [];
   const edges = [];
   const col = shape.baseColor;
-  const maxSafeBevel = Math.max(1, sizeHint * 0.22);
+  const maxSafeBevel = Math.max(1, sizeHint * 0.24);
   const bev = clamp(cfg.bevelSize, 0.5, maxSafeBevel);
   const steps = Math.max(1, cfg.bevelSegments);
   const halfD = Math.max(bev + 2, cfg.depth * 0.5);
   const innerZ = Math.max(1, halfD - bev);
 
   // Build bevel profile curve (u from 0 = cap edge to 1 = outer rim)
-  const buildRingSteps = (ring, isHole) => {
+  const buildRingSteps = (ring) => {
     const levels = [];
+    if (cfg.bevelProfile === 'stepped') {
+      const stepCount = Math.max(2, steps);
+      for (let s = 0; s <= stepCount; s++) {
+        const t = s / stepCount;
+        const inset = bev * (1 - t);
+        const z = innerZ + bev * (1 - t);
+        if (s > 0) {
+          levels.push({ pts: safeOffsetPolygon2D(ring, bev * (1 - (s - 1) / stepCount)), z });
+        }
+        levels.push({ pts: safeOffsetPolygon2D(ring, inset), z });
+      }
+      return levels;
+    }
     for (let s = 0; s <= steps; s++) {
       const t = s / steps; // 0 = innermost cap face, 1 = outermost wall
       let insetFactor;
@@ -958,17 +1074,15 @@ function buildBevelMeshForShape(shape, cfg, sizeHint) {
         insetFactor = 1 - Math.sin(t * Math.PI * 0.5);
         zFactor = Math.cos(t * Math.PI * 0.5);
       }
-      // For outer (CCW), inset moves inside (positive offset). For hole (CW), positive offset moves into the solid (expanding hole inward away from hole center, wait:
-      // EnsureCW: signedArea < 0, our offsetPolygon2D uses sign = isCCW ? 1 : -1, which offsets LEFT of edge for CCW (inward into polygon) and RIGHT of edge for CW (outward from hole into solid!).
-      const pts = offsetPolygon2D(ring, bev * insetFactor);
+      const pts = safeOffsetPolygon2D(ring, bev * insetFactor);
       const z = innerZ + bev * zFactor;
       levels.push({ pts, z });
     }
     return levels;
   };
 
-  const outerLevels = buildRingSteps(shape.outer, false);
-  const holeLevelsList = shape.holes.map((h) => buildRingSteps(h, true));
+  const outerLevels = buildRingSteps(shape.outer);
+  const holeLevelsList = shape.holes.map((h) => buildRingSteps(h));
 
   // Front & Back inset caps (at level 0)
   const capOuter = outerLevels[0].pts;
@@ -996,7 +1110,6 @@ function buildBevelMeshForShape(shape, cfg, sizeHint) {
   const allRingLevels = [outerLevels, ...holeLevelsList];
   for (const levels of allRingLevels) {
     const n = levels[0].pts.length;
-    // Front & back bevel rings
     for (let s = 0; s < levels.length - 1; s++) {
       const lA = levels[s];
       const lB = levels[s + 1];
@@ -1016,7 +1129,6 @@ function buildBevelMeshForShape(shape, cfg, sizeHint) {
       }
     }
 
-    // Center side wall connecting outer level front & back
     const rim = levels[levels.length - 1];
     for (let i = 0; i < n; i++) {
       const j = (i + 1) % n;
@@ -1024,11 +1136,12 @@ function buildBevelMeshForShape(shape, cfg, sizeHint) {
       const f1 = { x: rim.pts[j].x, y: rim.pts[j].y, z: rim.z };
       const b1 = { x: rim.pts[j].x, y: rim.pts[j].y, z: -rim.z };
       const b0 = { x: rim.pts[i].x, y: rim.pts[i].y, z: -rim.z };
+      const faceIdx = faces.length;
       faces.push(makeQuadFace(f0, b0, b1, f1, 'side', col, true));
       edges.push(
-        [{ x: levels[0].pts[i].x, y: levels[0].pts[i].y, z: levels[0].z }, { x: levels[0].pts[j].x, y: levels[0].pts[j].y, z: levels[0].z }],
-        [f0, f1],
-        [b0, b1]
+        [{ x: levels[0].pts[i].x, y: levels[0].pts[i].y, z: levels[0].z }, { x: levels[0].pts[j].x, y: levels[0].pts[j].y, z: levels[0].z }, faceIdx, 'front'],
+        [f0, f1, faceIdx, 'side'],
+        [b0, b1, faceIdx, 'back']
       );
     }
   }
@@ -1044,21 +1157,23 @@ function buildLatheMeshForShape(shape, cfg, bounds) {
   const totalRad = (clamp(cfg.latheAngle, 45, 360) * Math.PI) / 180;
   const isFullCircle = cfg.latheAngle >= 359.5;
   const halfW = (bounds?.width || 100) * 0.5;
+  const offset = clamp(cfg.latheOffset || 0, 0, 140);
   const axisX =
     cfg.latheAxis === 'left'
-      ? -halfW
+      ? -halfW - offset
       : cfg.latheAxis === 'right'
-      ? halfW
+      ? halfW + offset
       : 0;
 
   const rings = [shape.outer, ...shape.holes];
   for (const ring of rings) {
     const profile = ring.map((p) => {
-      const rx = cfg.latheAxis === 'right' ? axisX - p.x : p.x - axisX;
-      return { r: rx, y: p.y };
+      const rawR = cfg.latheAxis === 'right' ? axisX - p.x : p.x - axisX;
+      // Prevent inverted negative radius crossing through center axis unless full offset
+      const r = cfg.latheAxis === 'center' ? rawR : Math.max(0.25, rawR);
+      return { r, y: p.y };
     });
 
-    // Generate revolved vertex rings
     const revRings = [];
     const ringCount = isFullCircle ? segs : segs + 1;
     for (let s = 0; s < ringCount; s++) {
@@ -1084,45 +1199,50 @@ function buildLatheMeshForShape(shape, cfg, bounds) {
         const p1 = rA[j];
         const p2 = rB[j];
         const p3 = rB[i];
-        // Skip zero-radius degenerate collapsed quads
         if (
           Math.hypot(p0.x - p3.x, p0.y - p3.y, p0.z - p3.z) < 0.05 &&
           Math.hypot(p1.x - p2.x, p1.y - p2.y, p1.z - p2.z) < 0.05
         ) {
           continue;
         }
-        faces.push(makeQuadFace(p0, p3, p2, p1, 'side', col));
+        const f = makeQuadFace(p0, p3, p2, p1, 'side', col);
+        f.twoSided = true; // Lathe profiles may have arbitrary winding; shade visible side reliably
+        faces.push(f);
       }
       if (s % Math.max(1, Math.floor(segs / 8)) === 0) {
+        const faceIdx = Math.max(0, faces.length - 1);
         for (let i = 0; i < m; i++) {
-          edges.push([rA[i], rA[(i + 1) % m]]);
+          edges.push([rA[i], rA[(i + 1) % m], faceIdx, 'side']);
         }
       }
     }
 
     if (!isFullCircle) {
-      // Cap open start & end slices
       const startTris = triangulatePolygonWithHoles(shape.outer, shape.holes);
       const cosEnd = Math.cos(totalRad);
       const sinEnd = Math.sin(totalRad);
       for (const [a, b, c] of startTris) {
-        const ra = cfg.latheAxis === 'right' ? axisX - a.x : a.x - axisX;
-        const rb = cfg.latheAxis === 'right' ? axisX - b.x : b.x - axisX;
-        const rc = cfg.latheAxis === 'right' ? axisX - c.x : c.x - axisX;
-        faces.push(makeTriFace(
+        const ra = cfg.latheAxis === 'right' ? Math.max(0.25, axisX - a.x) : cfg.latheAxis === 'left' ? Math.max(0.25, a.x - axisX) : a.x - axisX;
+        const rb = cfg.latheAxis === 'right' ? Math.max(0.25, axisX - b.x) : cfg.latheAxis === 'left' ? Math.max(0.25, b.x - axisX) : b.x - axisX;
+        const rc = cfg.latheAxis === 'right' ? Math.max(0.25, axisX - c.x) : cfg.latheAxis === 'left' ? Math.max(0.25, c.x - axisX) : c.x - axisX;
+        const fStart = makeTriFace(
           { x: ra, y: a.y, z: 0 },
           { x: rc, y: c.y, z: 0 },
           { x: rb, y: b.y, z: 0 },
           'front',
           col
-        ));
-        faces.push(makeTriFace(
+        );
+        fStart.twoSided = true;
+        faces.push(fStart);
+        const fEnd = makeTriFace(
           { x: ra * cosEnd, y: a.y, z: ra * sinEnd },
           { x: rb * cosEnd, y: b.y, z: rb * sinEnd },
           { x: rc * cosEnd, y: c.y, z: rc * sinEnd },
           'back',
           col
-        ));
+        );
+        fEnd.twoSided = true;
+        faces.push(fEnd);
       }
     }
   }
@@ -1138,6 +1258,7 @@ function buildInflateMeshForShape(shape, cfg, sizeHint) {
   const bulge = clamp(cfg.inflateBulge, 4, sizeHint * 0.65);
   const halfRim = Math.max(1, cfg.depth * 0.14);
   const maxInset = clamp(sizeHint * 0.24, 4, 44);
+  const doubleSided = cfg.inflateDoubleSided !== false;
 
   const buildDome = (ring) => {
     const levels = [];
@@ -1145,7 +1266,7 @@ function buildInflateMeshForShape(shape, cfg, sizeHint) {
       const t = s / steps; // 0 = outer rim, 1 = inner dome plateau
       const inset = maxInset * t;
       const z = halfRim + bulge * Math.sin(t * Math.PI * 0.5);
-      levels.push({ pts: offsetPolygon2D(ring, inset), z });
+      levels.push({ pts: safeOffsetPolygon2D(ring, inset), z });
     }
     return levels;
   };
@@ -1153,7 +1274,7 @@ function buildInflateMeshForShape(shape, cfg, sizeHint) {
   const outerLevels = buildDome(shape.outer);
   const holeLevelsList = shape.holes.map((h) => buildDome(h));
 
-  // Center triangulated plateau
+  // Front triangulated dome plateau
   const topOuter = outerLevels[outerLevels.length - 1].pts;
   const topHoles = holeLevelsList.map((hl) => hl[hl.length - 1].pts);
   const topZ = outerLevels[outerLevels.length - 1].z;
@@ -1166,13 +1287,29 @@ function buildInflateMeshForShape(shape, cfg, sizeHint) {
       'front',
       col
     ));
-    faces.push(makeTriFace(
-      { x: a.x, y: a.y, z: -topZ },
-      { x: c.x, y: c.y, z: -topZ },
-      { x: b.x, y: b.y, z: -topZ },
-      'back',
-      col
-    ));
+    if (doubleSided) {
+      faces.push(makeTriFace(
+        { x: a.x, y: a.y, z: -topZ },
+        { x: c.x, y: c.y, z: -topZ },
+        { x: b.x, y: b.y, z: -topZ },
+        'back',
+        col
+      ));
+    }
+  }
+
+  // Flat back cap when single-sided (great for 3D stickers / icons / badges)
+  if (!doubleSided) {
+    const backTris = triangulatePolygonWithHoles(shape.outer, shape.holes);
+    for (const [a, b, c] of backTris) {
+      faces.push(makeTriFace(
+        { x: a.x, y: a.y, z: -halfRim },
+        { x: c.x, y: c.y, z: -halfRim },
+        { x: b.x, y: b.y, z: -halfRim },
+        'back',
+        col
+      ));
+    }
   }
 
   const allLevels = [outerLevels, ...holeLevelsList];
@@ -1189,11 +1326,13 @@ function buildInflateMeshForShape(shape, cfg, sizeHint) {
         const b0 = { x: lB.pts[i].x, y: lB.pts[i].y, z: lB.z };
         faces.push(makeQuadFace(b0, a0, a1, b1, 'bevel', col));
 
-        const ma0 = { x: lA.pts[i].x, y: lA.pts[i].y, z: -lA.z };
-        const ma1 = { x: lA.pts[j].x, y: lA.pts[j].y, z: -lA.z };
-        const mb1 = { x: lB.pts[j].x, y: lB.pts[j].y, z: -lB.z };
-        const mb0 = { x: lB.pts[i].x, y: lB.pts[i].y, z: -lB.z };
-        faces.push(makeQuadFace(ma0, mb0, mb1, ma1, 'bevel', col));
+        if (doubleSided) {
+          const ma0 = { x: lA.pts[i].x, y: lA.pts[i].y, z: -lA.z };
+          const ma1 = { x: lA.pts[j].x, y: lA.pts[j].y, z: -lA.z };
+          const mb1 = { x: lB.pts[j].x, y: lB.pts[j].y, z: -lB.z };
+          const mb0 = { x: lB.pts[i].x, y: lB.pts[i].y, z: -lB.z };
+          faces.push(makeQuadFace(ma0, mb0, mb1, ma1, 'bevel', col));
+        }
       }
     }
     const rim = levels[0];
@@ -1201,10 +1340,11 @@ function buildInflateMeshForShape(shape, cfg, sizeHint) {
       const j = (i + 1) % n;
       const f0 = { x: rim.pts[i].x, y: rim.pts[i].y, z: rim.z };
       const f1 = { x: rim.pts[j].x, y: rim.pts[j].y, z: rim.z };
-      const b1 = { x: rim.pts[j].x, y: rim.pts[j].y, z: -rim.z };
-      const b0 = { x: rim.pts[i].x, y: rim.pts[i].y, z: -rim.z };
+      const b1 = { x: rim.pts[j].x, y: rim.pts[j].y, z: -halfRim };
+      const b0 = { x: rim.pts[i].x, y: rim.pts[i].y, z: -halfRim };
+      const faceIdx = faces.length;
       faces.push(makeQuadFace(f0, b0, b1, f1, 'side', col, true));
-      edges.push([f0, f1]);
+      edges.push([f0, f1, faceIdx, 'front']);
     }
   }
 
@@ -1262,7 +1402,7 @@ function shadeFaceColor(normal, zone, rawBaseHex, cfg, lightDir) {
   if (zone === 'side') {
     zoneRgb = cfg.sideColorMode === 'custom'
       ? parseColorHex(cfg.customSideColor, '#4F46E5')
-      : adjustRgb(baseRgb, 0.82, -6);
+      : adjustRgb(baseRgb, 0.84, -4);
   } else if (zone === 'bevel') {
     zoneRgb = cfg.bevelColorMode === 'custom'
       ? parseColorHex(cfg.customBevelColor, '#C4B5FD')
@@ -1271,27 +1411,49 @@ function shadeFaceColor(normal, zone, rawBaseHex, cfg, lightDir) {
     zoneRgb = adjustRgb(baseRgb, 0.72, -10);
   }
 
-  // Ensure normal faces camera slightly if two-sided glass
-  const n = normal.z < 0 && cfg.material === 'glass'
+  // Flip normal toward camera when shading two-sided geometry or glass
+  const n = normal.z < 0
     ? { x: -normal.x, y: -normal.y, z: -normal.z }
     : normal;
 
   const ndotl = Math.max(0, dot3(n, lightDir));
+  // Soft cool fill light opposite the key light so shadow sides retain form
+  const fillDir = { x: -lightDir.x * 0.7, y: 0.35, z: 0.55 };
+  const fill = Math.max(0, dot3(n, fillDir)) * 0.16;
   const halfVec = norm3({ x: lightDir.x, y: lightDir.y, z: lightDir.z + 1 });
   const ndoth = Math.max(0, dot3(n, halfVec));
   const rim = Math.pow(1 - clamp(Math.abs(n.z), 0, 1), 2.1);
+  const rimBoost = rim * (cfg.rimLight ?? 0.24);
 
-  let diff = cfg.diffuse * ndotl;
+  let diff = cfg.diffuse * ndotl + fill;
   let spec = cfg.specular * Math.pow(ndoth, cfg.shininess);
   let amb = cfg.ambient;
   let opacity = 1;
 
+  if (cfg.material === 'clay') {
+    // Soft matte ceramic/clay 3D icon look with gentle hemisphere wrap & rim glow
+    const wrapDiff = cfg.diffuse * clamp((dot3(n, lightDir) + 0.38) / 1.38, 0, 1) * 0.82 + fill * 0.9;
+    const softSpec = cfg.specular * 0.22 * Math.pow(ndoth, 8);
+    const r = clamp(zoneRgb.r * (amb + wrapDiff) + 255 * (softSpec + rimBoost * 0.24), 0, 255);
+    const g = clamp(zoneRgb.g * (amb + wrapDiff) + 248 * (softSpec + rimBoost * 0.22), 0, 255);
+    const b = clamp(zoneRgb.b * (amb + wrapDiff) + 242 * (softSpec + rimBoost * 0.28), 0, 255);
+    return { hex: rgbToHexColor(r, g, b), opacity: 1 };
+  }
+
+  if (cfg.material === 'plastic') {
+    // Vivid saturated glossy toy/badge finish with crisp clearcoat highlight
+    const clearSpec = Math.pow(ndoth, Math.max(20, cfg.shininess * 1.4)) * Math.max(0.55, cfg.specular * 1.15);
+    const r = clamp(zoneRgb.r * (amb + diff * 1.05) + 255 * (clearSpec * 0.95 + rimBoost * 0.26), 0, 255);
+    const g = clamp(zoneRgb.g * (amb + diff * 1.05) + 255 * (clearSpec * 0.95 + rimBoost * 0.28), 0, 255);
+    const b = clamp(zoneRgb.b * (amb + diff * 1.05) + 255 * (clearSpec * 1.0 + rimBoost * 0.34), 0, 255);
+    return { hex: rgbToHexColor(r, g, b), opacity: 1 };
+  }
+
   if (cfg.material === 'metallic') {
-    // High contrast reflections + Fresnel rim sheen
-    diff *= 0.82;
+    diff *= 0.8;
     spec = Math.pow(ndoth, Math.max(12, cfg.shininess * 1.15)) * Math.max(0.65, cfg.specular * 1.35);
-    amb *= 0.75;
-    const fresnel = rim * 0.34;
+    amb *= 0.72;
+    const fresnel = rim * (0.34 + (cfg.rimLight ?? 0.24) * 0.45);
     const r = clamp(zoneRgb.r * (amb + diff) + 255 * (spec * 0.82 + fresnel * 0.45), 0, 255);
     const g = clamp(zoneRgb.g * (amb + diff) + 255 * (spec * 0.85 + fresnel * 0.5), 0, 255);
     const b = clamp(zoneRgb.b * (amb + diff) + 255 * (spec * 0.92 + fresnel * 0.6), 0, 255);
@@ -1300,17 +1462,17 @@ function shadeFaceColor(normal, zone, rawBaseHex, cfg, lightDir) {
 
   if (cfg.material === 'glass') {
     const fresnel = Math.pow(1 - clamp(Math.abs(n.z), 0, 1), 1.6);
-    opacity = clamp(0.24 + fresnel * 0.36 + spec * 0.25, 0.22, 0.82);
-    const r = clamp(zoneRgb.r * (0.45 + diff * 0.55) + 235 * (spec + fresnel * 0.32), 0, 255);
-    const g = clamp(zoneRgb.g * (0.48 + diff * 0.55) + 245 * (spec + fresnel * 0.38), 0, 255);
-    const b = clamp(zoneRgb.b * (0.55 + diff * 0.55) + 255 * (spec + fresnel * 0.44), 0, 255);
+    opacity = clamp(0.24 + fresnel * 0.36 + spec * 0.25, 0.22, 0.84);
+    const r = clamp(zoneRgb.r * (0.45 + diff * 0.55) + 235 * (spec + fresnel * 0.34), 0, 255);
+    const g = clamp(zoneRgb.g * (0.48 + diff * 0.55) + 245 * (spec + fresnel * 0.4), 0, 255);
+    const b = clamp(zoneRgb.b * (0.55 + diff * 0.55) + 255 * (spec + fresnel * 0.48), 0, 255);
     return { hex: rgbToHexColor(r, g, b), opacity };
   }
 
   if (cfg.material === 'cel') {
     const lum = amb + diff;
     const band = lum > 0.86 ? 1.18 : lum > 0.54 ? 0.96 : 0.64;
-    const specPop = spec > 0.38 ? 45 : 0;
+    const specPop = spec > 0.38 ? 48 : rimBoost > 0.22 ? 22 : 0;
     const r = clamp(zoneRgb.r * band + specPop, 0, 255);
     const g = clamp(zoneRgb.g * band + specPop, 0, 255);
     const b = clamp(zoneRgb.b * band + specPop, 0, 255);
@@ -1323,9 +1485,9 @@ function shadeFaceColor(normal, zone, rawBaseHex, cfg, lightDir) {
 
   // Standard Solid satin finish
   const lightMult = amb + diff;
-  const r = clamp(zoneRgb.r * lightMult + 255 * spec * 0.62, 0, 255);
-  const g = clamp(zoneRgb.g * lightMult + 255 * spec * 0.62, 0, 255);
-  const b = clamp(zoneRgb.b * lightMult + 255 * spec * 0.68, 0, 255);
+  const r = clamp(zoneRgb.r * lightMult + 255 * (spec * 0.62 + rimBoost * 0.2), 0, 255);
+  const g = clamp(zoneRgb.g * lightMult + 255 * (spec * 0.62 + rimBoost * 0.22), 0, 255);
+  const b = clamp(zoneRgb.b * lightMult + 255 * (spec * 0.68 + rimBoost * 0.28), 0, 255);
   return { hex: rgbToHexColor(r, g, b), opacity };
 }
 
@@ -1354,6 +1516,7 @@ export function project3dMeshTo2d(sceneData, rawConfig, options = {}) {
   };
 
   const projectedFaces = [];
+  const visibleFaceSet = new Set();
   let minX = Infinity;
   let minY = Infinity;
   let maxX = -Infinity;
@@ -1361,23 +1524,36 @@ export function project3dMeshTo2d(sceneData, rawConfig, options = {}) {
 
   const isTransparentMode = cfg.material === 'glass' || cfg.material === 'wireframe';
 
-  for (const face of mesh.faces) {
+  for (let fIdx = 0; fIdx < mesh.faces.length; fIdx++) {
+    const face = mesh.faces[fIdx];
     const rotPts = face.pts.map((p) => applyMat3(rotMat, p));
     const v1 = sub3(rotPts[1], rotPts[0]);
     const v2 = sub3(rotPts[2], rotPts[0]);
     const normal = norm3(cross3(v1, v2));
 
-    // View-space backface culling
-    let viewNormal = normal;
-    if (cfg.projection === 'perspective') {
-      const cx = rotPts.reduce((s, p) => s + p.x, 0) / rotPts.length;
-      const cy = rotPts.reduce((s, p) => s + p.y, 0) / rotPts.length;
-      const cz = rotPts.reduce((s, p) => s + p.z, 0) / rotPts.length;
-      const toCam = norm3({ x: -cx, y: -cy, z: camDist - cz });
-      if (!isTransparentMode && dot3(normal, toCam) <= -0.02) continue;
-    } else {
-      if (!isTransparentMode && normal.z <= -0.02) continue;
+    let cx = 0;
+    let cy = 0;
+    let cz = 0;
+    for (let i = 0; i < rotPts.length; i++) {
+      cx += rotPts[i].x;
+      cy += rotPts[i].y;
+      cz += rotPts[i].z;
     }
+    cx /= rotPts.length;
+    cy /= rotPts.length;
+    cz /= rotPts.length;
+
+    // View-space backface culling (skip for two-sided lathe or transparent materials)
+    if (!isTransparentMode && !face.twoSided) {
+      if (cfg.projection === 'perspective') {
+        const toCam = norm3({ x: -cx, y: -cy, z: camDist - cz });
+        if (dot3(normal, toCam) <= -0.02) continue;
+      } else if (normal.z <= -0.02) {
+        continue;
+      }
+    }
+
+    visibleFaceSet.add(fIdx);
 
     const pts2d = rotPts.map((r) => {
       if (cfg.projection === 'ortho') return { x: r.x, y: r.y };
@@ -1386,11 +1562,8 @@ export function project3dMeshTo2d(sceneData, rawConfig, options = {}) {
       return { x: r.x * scale, y: r.y * scale };
     });
 
-    // Screen-space winding sanity check (positive cross = CW in SVG or CCW depending on sign)
-    let zAvg = 0;
     let zMin = Infinity;
     for (let i = 0; i < rotPts.length; i++) {
-      zAvg += rotPts[i].z;
       if (rotPts[i].z < zMin) zMin = rotPts[i].z;
       const p2 = pts2d[i];
       if (p2.x < minX) minX = p2.x;
@@ -1398,12 +1571,16 @@ export function project3dMeshTo2d(sceneData, rawConfig, options = {}) {
       if (p2.x > maxX) maxX = p2.x;
       if (p2.y > maxY) maxY = p2.y;
     }
-    zAvg /= rotPts.length;
 
-    const shaded = shadeFaceColor(viewNormal, face.zone, face.baseColor, cfg, lightDir);
+    // Use camera distance in perspective mode for tighter Painter's sort accuracy
+    const sortDepth = cfg.projection === 'perspective'
+      ? -Math.hypot(cx, cy, camDist - cz)
+      : cz;
+
+    const shaded = shadeFaceColor(normal, face.zone, face.baseColor, cfg, lightDir);
     projectedFaces.push({
       pts: pts2d,
-      zAvg,
+      zAvg: sortDepth,
       zMin,
       fill: shaded.hex,
       opacity: shaded.opacity,
@@ -1411,17 +1588,27 @@ export function project3dMeshTo2d(sceneData, rawConfig, options = {}) {
     });
   }
 
-  // Painter's Sort: farthest (-Z) to nearest (+Z)
   projectedFaces.sort((a, b) => {
     const dz = a.zAvg - b.zAvg;
     if (Math.abs(dz) > 0.25) return dz;
     return a.zMin - b.zMin;
   });
 
-  // Project structural edges if enabled
+  // Project structural edges (cull hidden back edges on opaque materials)
   const projectedEdges = [];
   if (cfg.showEdges || cfg.material === 'wireframe') {
-    for (const [e0, e1] of mesh.edges) {
+    const frontFacing = applyMat3(rotMat, { x: 0, y: 0, z: 1 }).z > -0.02;
+    const backFacing = applyMat3(rotMat, { x: 0, y: 0, z: -1 }).z > -0.02;
+    for (const edge of mesh.edges) {
+      const e0 = edge[0];
+      const e1 = edge[1];
+      const faceIdx = edge[2];
+      const edgeRole = edge[3];
+      if (!isTransparentMode && typeof faceIdx === 'number') {
+        const capVisible =
+          edgeRole === 'front' ? frontFacing : edgeRole === 'back' ? backFacing : false;
+        if (!visibleFaceSet.has(faceIdx) && !capVisible) continue;
+      }
       const p0 = projectPt(e0);
       const p1 = projectPt(e1);
       projectedEdges.push({
@@ -1462,9 +1649,11 @@ export function project3dMeshTo2d(sceneData, rawConfig, options = {}) {
 
 /**
  * Generates an inline SVG string for fast interactive preview in the 3D Studio modal.
+ * Accepts optional `{ mesh, proj, zoom }` to avoid recomputing geometry while orbiting.
  */
-export function build3dPreviewSvgMarkup(sceneData, rawConfig, boxWidth = 520, boxHeight = 380) {
-  const proj = project3dMeshTo2d(sceneData, rawConfig);
+export function build3dPreviewSvgMarkup(sceneData, rawConfig, boxWidth = 520, boxHeight = 380, options = {}) {
+  const proj = options.proj || project3dMeshTo2d(sceneData, rawConfig, options.mesh ? { mesh: options.mesh } : {});
+  const zoom = clamp(Number(options.zoom) || 1, 0.55, 2.25);
   const { faces, edges, bounds, groundShadow, config } = proj;
   const pad = 28;
   const totalMinX = bounds.minX;
@@ -1473,7 +1662,8 @@ export function build3dPreviewSvgMarkup(sceneData, rawConfig, boxWidth = 520, bo
   const totalMaxY = groundShadow ? Math.max(bounds.maxY, groundShadow.cy + groundShadow.ry) : bounds.maxY;
   const spanW = Math.max(10, totalMaxX - totalMinX);
   const spanH = Math.max(10, totalMaxY - totalMinY);
-  const scale = Math.min((boxWidth - pad * 2) / spanW, (boxHeight - pad * 2) / spanH);
+  const baseScale = Math.min((boxWidth - pad * 2) / spanW, (boxHeight - pad * 2) / spanH);
+  const scale = baseScale * zoom;
   const tx = boxWidth * 0.5 - ((totalMinX + totalMaxX) * 0.5) * scale;
   const ty = boxHeight * 0.5 - ((totalMinY + totalMaxY) * 0.5) * scale;
 
@@ -1494,7 +1684,6 @@ export function build3dPreviewSvgMarkup(sceneData, rawConfig, boxWidth = 520, bo
     if (config.material === 'wireframe') {
       parts.push(`<path d="${d}" fill="${f.fill}" fill-opacity="0.08" stroke="none"/>`);
     } else {
-      // Hairline matching stroke prevents anti-alias seams between adjacent triangles
       parts.push(
         `<path d="${d}" fill="${f.fill}" fill-opacity="${fmt(f.opacity)}" stroke="${f.fill}" stroke-opacity="${fmt(f.opacity * 0.72)}" stroke-width="0.45" stroke-linejoin="round"/>`
       );

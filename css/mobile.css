@@ -449,6 +449,15 @@
   border-radius: 10px;
 }
 
+.rect-fab-shortcut.is-mobile {
+  left: 12px;
+  bottom: 12px;
+  width: 46px;
+  height: 46px;
+  padding: 0;
+  border-radius: 14px;
+}
+
 .props-fab-btn.is-mobile {
   width: 46px;
   height: 46px;
@@ -569,5 +578,20 @@
 :is(html.liquid-glass, html.liquid-glass-heavy) .props-fab-btn.is-mobile .props-fab-badge {
   border-color: var(--hairline-inner);
 }
+
+.node-ctx-bar.mobile-thumb.art-ctx-bar .art-ctx-field {
+  height: 36px;
+  padding: 0 6px 0 8px;
+}
+
+.node-ctx-bar.mobile-thumb.art-ctx-bar .art-ctx-num {
+  width: 48px;
+  font-size: 12px;
+}
+
+.node-ctx-bar.mobile-thumb.art-ctx-bar .art-ctx-select {
+  max-width: 160px;
+}
+
 
 

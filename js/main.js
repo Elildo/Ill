@@ -98,6 +98,20 @@ import {
   invertObjectSelection,
 } from './tools/lassoEngine.js';
 import { buildZoomContextBar } from './tools/zoomBar.js';
+import { buildArtboardContextBar } from './tools/artboardBar.js';
+import {
+  arrangeArtboardsInDoc,
+  createArtboardInDoc,
+  deleteArtboardInDoc,
+  duplicateArtboardInDoc,
+  fitArtboardToArtwork,
+  flipArtboardOrientation,
+  getFirstLayerIdForArtboard,
+  moveArtboardInDoc,
+  normalizeArtboardConfig,
+  renameArtboardInDoc,
+  resizeArtboardRectInDoc,
+} from './document/artboardEngine.js';
 import {
   OBJECT_CUTTER_DEFAULT_CONFIG,
   canBeCutterObject,
@@ -320,6 +334,7 @@ function bootstrapStudio() {
   let lightToolConfig = { ...DEFAULT_LIGHT_TOOL_CONFIG };
   let glassHeatConfig = { ...DEFAULT_GLASS_HEAT_TOOL_CONFIG };
   let compassConfig = { ...DEFAULT_COMPASS_CONFIG };
+  let artboardConfig = normalizeArtboardConfig(prefs.artboardConfig);
   let pathfinderConfig = { ...PATHFINDER_DEFAULT_CONFIG };
   let shapeBuilderConfig = { ...SHAPE_BUILDER_DEFAULT_CONFIG };
   let shapeBuilderAnalysis = null;
@@ -515,6 +530,7 @@ function bootstrapStudio() {
   const ocPanelHost = el('div', { style: { display: 'contents' } });
   const pfPanelHost = el('div', { style: { display: 'contents' } });
   const propsFloatingHost = el('div', { style: { display: 'contents' } });
+  const rectFabHost = el('div', { style: { display: 'contents' } });
   const toastEl = el('div', { className: 'studio-toast hidden' });
 
   function notify(message, kind = 'info') {
@@ -919,9 +935,9 @@ function bootstrapStudio() {
     applyViewportWithHistory(nextVp, { recordHistory: true });
   }
 
-  function centerArtboardInView() {
+  function centerArtboardInView(targetArtboardId = null) {
     const doc = getActiveDoc();
-    const bbox = computeArtboardWorldBBox(doc);
+    const bbox = computeArtboardWorldBBox(doc, targetArtboardId);
     if (!bbox) return;
     const vp = getViewportDimensions();
     const fitVp = computeSmartFitViewport({
@@ -933,6 +949,64 @@ function bootstrapStudio() {
       maxZoom: 4,
     });
     applyViewportWithHistory(fitVp, { recordHistory: true });
+  }
+
+  function openRenameArtboardDialog(artboardId) {
+    const doc = getActiveDoc();
+    const art = doc.artboards.find((a) => a.id === artboardId) || doc.artboards[0];
+    if (!art) return;
+    const backdrop = el('div', { className: 'modal-backdrop' });
+    const dialog = el('div', { className: 'modal-dialog sm studio-card' });
+    const input = el('input', {
+      type: 'text',
+      className: 'studio-input',
+      value: art.name,
+      placeholder: 'Nome da prancheta...',
+    });
+    const close = () => backdrop.remove();
+    const confirm = () => {
+      const val = input.value.trim();
+      if (val) {
+        const next = renameArtboardInDoc(getActiveDoc(), art.id, val);
+        commitDoc(next, 'Renomear prancheta');
+      }
+      close();
+    };
+    input.addEventListener('keydown', (e) => {
+      e.stopPropagation();
+      if (e.key === 'Enter') confirm();
+      if (e.key === 'Escape') close();
+    });
+    backdrop.addEventListener('click', (e) => {
+      if (e.target === backdrop) close();
+    });
+    dialog.append(
+      el('div', { className: 'modal-header' }, [
+        el('h2', {}, 'Renomear Prancheta'),
+        el('button', { className: 'icon-btn', onClick: close }, icon('close', 16)),
+      ]),
+      el('div', { className: 'modal-body' }, [
+        el('label', { className: 'field-label' }, ['Novo nome', input]),
+      ]),
+      el('div', { className: 'modal-footer' }, [
+        el('button', { className: 'studio-btn outline', onClick: close }, 'Cancelar'),
+        el('button', { className: 'studio-btn primary', onClick: confirm }, 'Salvar Nome'),
+      ])
+    );
+    backdrop.appendChild(dialog);
+    document.body.appendChild(backdrop);
+    setTimeout(() => {
+      input.focus();
+      input.select();
+    }, 0);
+  }
+
+  function updateArtboardConfig(nextCfg) {
+    artboardConfig = normalizeArtboardConfig(nextCfg);
+    prefs = { ...prefs, artboardConfig };
+    savePreferences(prefs);
+    syncCanvasAndPanels();
+    renderNodeContextBar();
   }
 
   function zoomToSelection() {
@@ -1161,6 +1235,82 @@ function bootstrapStudio() {
     activeTool = 'select';
     mobileSheet = null;
     syncAllViews();
+  }
+
+  function toggleRectToolShortcut() {
+    if (textEdit) {
+      svgCanvas.flushTypingCommit();
+      textEdit = null;
+    }
+    const nextTool = activeTool === 'rect' ? 'select' : 'rect';
+    if (activeTool === 'objectCutter') {
+      objectCutterSession = null;
+      objectCutterAnalysis = null;
+    }
+    if (activeTool === 'shapeBuilder') {
+      shapeBuilderAnalysis = null;
+      shapeBuilderKey = '';
+      shapeBuilderDocRef = null;
+    }
+    if (activeTool === 'blend') {
+      blendPreview = null;
+      blendKey = '';
+      blendDocRef = null;
+    }
+    if (activeTool === 'envelopeDistort') {
+      envelopePreview = null;
+      envelopeKey = '';
+      envelopeSelKey = '';
+      envelopeDocRef = null;
+    }
+    if (activeTool === 'pathEraser') {
+      eraserLastCursorPt = null;
+      svgCanvas.setPathEraserOverlay(null);
+    }
+    if (activeTool === 'livePaint') {
+      svgCanvas.setLivePaintPreviewCells([]);
+    }
+    if (activeTool === 'widthTool') {
+      widthToolHoverPt = null;
+      widthToolSelectedPointIdx = -1;
+      svgCanvas.setWidthToolOverlay(null);
+    }
+    activeTool = nextTool;
+    mobileSheet = null;
+    renderToolRail();
+    renderMobileBar();
+    syncCanvasAndPanels();
+    showSelectedToolToast(nextTool);
+  }
+
+  function renderRectQuickFab() {
+    rectFabHost.innerHTML = '';
+    const isMobile = device === 'mobile';
+    if (isMobile && (mobileSheet || activeTool === 'objectCutter' || activeTool === 'pathfinder')) {
+      return;
+    }
+    const isRectActive = activeTool === 'rect';
+
+    const btn = el(
+      'button',
+      {
+        type: 'button',
+        className: isMobile ? 'rect-fab-shortcut is-mobile' : 'rect-fab-shortcut',
+        'data-active': String(isRectActive),
+        'aria-pressed': String(isRectActive),
+        'aria-label': 'Ferramenta Retângulo',
+        title: isRectActive
+          ? 'Retângulo ativo — arraste no canvas (Shift para quadrado) · clique para voltar à Seleção'
+          : 'Atalho da ferramenta Retângulo (M) — arraste no canvas (Shift para quadrado)',
+        onClick: toggleRectToolShortcut,
+      },
+      [
+        icon('rect', isMobile ? 19 : 16),
+        ...(isMobile ? [] : [el('span', {}, 'Retângulo')]),
+      ]
+    );
+
+    rectFabHost.appendChild(btn);
   }
 
   function applyPatternToSelection(pattern, { forceCreateRect = false, label = null } = {}) {
@@ -1883,7 +2033,10 @@ function bootstrapStudio() {
   function renderPropertiesFloating() {
     propsFloatingHost.innerHTML = '';
     const isMobile = device === 'mobile';
-    if (isMobile && (activeTool === 'objectCutter' || activeTool === 'pathfinder')) return;
+    if (isMobile && (activeTool === 'objectCutter' || activeTool === 'pathfinder')) {
+      rectFabHost.innerHTML = '';
+      return;
+    }
 
     const isOpen = isMobile ? mobileSheet === 'propriedades' : propertiesFloatingOpen;
 
@@ -2220,6 +2373,7 @@ function bootstrapStudio() {
     );
 
     propsFloatingHost.appendChild(fabDock);
+    renderRectQuickFab();
   }
 
   function activateObjectCutterTool() {
@@ -2336,10 +2490,11 @@ function bootstrapStudio() {
     onSelectArtboard: (aid) => {
       const next = cloneDeep(getActiveDoc());
       next.activeArtboardId = aid;
-      const firstLyr = next.layers.find((l) => l.artboardId === aid);
-      if (firstLyr) next.activeLayerId = firstLyr.id;
+      const firstLyr = getFirstLayerIdForArtboard(next, aid);
+      if (firstLyr) next.activeLayerId = firstLyr;
       commitDoc(next, 'Selecionar prancheta ativa');
     },
+    onRenameArtboard: openRenameArtboardDialog,
     onOpenTextEditor: openTextEditorForId,
     onEnterTextEdit: (tid, anchor, focus) => enterTextEdit(tid, anchor, focus),
     onExitTextEdit: () => exitTextEdit(true),
@@ -3143,6 +3298,17 @@ function bootstrapStudio() {
     onDuplicateWaterDrop: duplicateWaterDropSelection,
     onToggleWaterDropHandles: toggleWaterDropHandles,
     onOpenPathfinder: openPathfinderTool,
+    onArtboardConfigChange: updateArtboardConfig,
+    onZoomToArtboard: (aid) => {
+      if (aid && aid !== getActiveDoc().activeArtboardId) {
+        const next = cloneDeep(getActiveDoc());
+        next.activeArtboardId = aid;
+        const lyrId = getFirstLayerIdForArtboard(next, aid);
+        if (lyrId) next.activeLayerId = lyrId;
+        commitDoc(next, 'Selecionar prancheta ativa');
+      }
+      centerArtboardInView(aid);
+    },
     onNotify: notify,
   };
 
@@ -4536,6 +4702,7 @@ function bootstrapStudio() {
       );
       list.appendChild(btn);
     });
+    renderRectQuickFab();
     list.appendChild(el('div', { className: 'rail-sep', style: { width: '20px', height: '1px', background: 'var(--border-subtle)', margin: '4px auto' } }));
     list.appendChild(
       el(
@@ -5359,6 +5526,99 @@ function bootstrapStudio() {
               }
             },
           })
+        : activeTool === 'artboard'
+        ? buildArtboardContextBar({
+            doc: getActiveDoc(),
+            activeTool,
+            artboardConfig,
+            isMobile: device === 'mobile',
+            onSelectArtboard: (aid) => {
+              const next = cloneDeep(getActiveDoc());
+              next.activeArtboardId = aid;
+              const lyrId = getFirstLayerIdForArtboard(next, aid);
+              if (lyrId) next.activeLayerId = lyrId;
+              commitDoc(next, 'Selecionar prancheta ativa');
+            },
+            onRenameArtboard: openRenameArtboardDialog,
+            onMoveArtboard: (aid, x, y) => {
+              commitDoc(
+                moveArtboardInDoc(getActiveDoc(), aid, x, y, { moveObjects: artboardConfig.moveObjectsWithArtboard !== false }),
+                'Posição prancheta'
+              );
+            },
+            onResizeArtboard: (aid, rect) => {
+              commitDoc(
+                resizeArtboardRectInDoc(getActiveDoc(), aid, rect, { scaleObjects: Boolean(artboardConfig.scaleObjectsOnResize) }),
+                'Redimensionar prancheta'
+              );
+            },
+            onApplyPreset: (aid, preset) => {
+              const curDoc = getActiveDoc();
+              const art = curDoc.artboards.find((a) => a.id === aid);
+              if (!art) return;
+              commitDoc(
+                resizeArtboardRectInDoc(
+                  curDoc,
+                  aid,
+                  { x: art.x, y: art.y, width: preset.width, height: preset.height },
+                  { scaleObjects: Boolean(artboardConfig.scaleObjectsOnResize) }
+                ),
+                `Dimensão: ${preset.label}`
+              );
+            },
+            onFlipOrientation: (aid) => {
+              commitDoc(
+                flipArtboardOrientation(getActiveDoc(), aid, { scaleObjects: Boolean(artboardConfig.scaleObjectsOnResize) }),
+                'Inverter orientação da prancheta'
+              );
+            },
+            onFitToContent: (aid) => {
+              const fitted = fitArtboardToArtwork(getActiveDoc(), aid, { padding: artboardConfig.fitPadding ?? 40 });
+              if (!fitted) {
+                notify('Nenhum objeto visível nesta prancheta para ajustar.', 'info');
+                return;
+              }
+              commitDoc(fitted, 'Ajustar prancheta ao conteúdo');
+              notify('Prancheta ajustada ao conteúdo!', 'success');
+            },
+            onNewArtboard: () => {
+              const res = createArtboardInDoc(getActiveDoc(), { spacing: artboardConfig.arrangeSpacing ?? 100 });
+              commitDoc(res.nextDoc, 'Nova prancheta');
+              centerArtboardInView(res.artboardId);
+            },
+            onDuplicateArtboard: (aid) => {
+              const res = duplicateArtboardInDoc(getActiveDoc(), aid, {
+                withObjects: artboardConfig.duplicateWithObjects !== false,
+                spacing: artboardConfig.arrangeSpacing ?? 100,
+              });
+              commitDoc(res.nextDoc, 'Duplicar prancheta');
+              if (res.artboardId) centerArtboardInView(res.artboardId);
+            },
+            onDeleteArtboard: (aid) => {
+              const next = deleteArtboardInDoc(getActiveDoc(), aid);
+              if (next) {
+                commitDoc(next, 'Excluir prancheta');
+                notify('Prancheta excluída.', 'info');
+              }
+            },
+            onArrangeArtboards: (layout) => {
+              commitDoc(
+                arrangeArtboardsInDoc(getActiveDoc(), {
+                  layout,
+                  spacing: artboardConfig.arrangeSpacing ?? 100,
+                  moveObjects: artboardConfig.moveObjectsWithArtboard !== false,
+                }),
+                'Organizar pranchetas'
+              );
+              zoomToAllObjects();
+            },
+            onZoomArtboard: (aid) => centerArtboardInView(aid),
+            onUpdateConfig: updateArtboardConfig,
+            onExit: () => {
+              activeTool = 'select';
+              syncAllViews();
+            },
+          })
         : activeTool === 'zoom'
         ? buildZoomContextBar({
             activeTool,
@@ -5375,7 +5635,7 @@ function bootstrapStudio() {
             onZoomStep: (factor) => stepZoom(factor),
             onZoomSelection: zoomToSelection,
             onZoomAll: zoomToAllObjects,
-            onZoomArtboard: centerArtboardInView,
+            onZoomArtboard: () => centerArtboardInView(),
             onZoom100: zoomToActualSize,
             onReturnPreviousZoom: returnToPreviousZoom,
           })
@@ -5934,6 +6194,7 @@ function bootstrapStudio() {
       liquidGlassRenderer: prefs.liquidGlassRenderer || 'auto',
       renderQualityLevel: prefs.renderQualityLevel || 'balanced',
       previewResolutionScale: prefs.previewResolutionScale ?? 1.0,
+      artboardConfig,
     });
     renderTopbar();
     syncSelectionDial();
@@ -5991,6 +6252,7 @@ function bootstrapStudio() {
       previewResolutionScale: prefs.previewResolutionScale ?? 1.0,
       waterDropShowHandles: prefs.waterDropShowHandles !== false,
       compassConfig,
+      artboardConfig,
     });
 
     propertiesPanel.update({
@@ -6016,6 +6278,7 @@ function bootstrapStudio() {
       waterDropShowHandles: prefs.waterDropShowHandles !== false,
       hasCopiedWaterDrop: Boolean(waterDropClipboard),
       pathfinderConfig,
+      artboardConfig,
       isMobile: device === 'mobile',
     });
 
@@ -6144,7 +6407,7 @@ function bootstrapStudio() {
     bottomDock.el
   );
 
-  canvasHost.append(svgCanvas.el, ocPanelHost, pfPanelHost, selectionDialCtrl.el, mobileTextPillHost, propsFloatingHost);
+  canvasHost.append(svgCanvas.el, ocPanelHost, pfPanelHost, selectionDialCtrl.el, mobileTextPillHost, rectFabHost, propsFloatingHost);
   centerCol.append(canvasHost, resizerY, dockHost);
   workspace.append(railHost, leftLayersHost, centerCol, resizerX, inspectorHost);
   shell.append(svgInput, imgInput, vidInput, topbarHost, workspace, mobileBarHost, mobileSheetHost, toastEl, toolToastEl);
@@ -6863,6 +7126,55 @@ function bootstrapStudio() {
       activeTool = 'select';
       syncAllViews();
       return;
+    }
+    if (activeTool === 'artboard') {
+      if (e.key === 'Escape') {
+        if (e.defaultPrevented) return;
+        e.preventDefault();
+        activeTool = 'select';
+        syncAllViews();
+        return;
+      }
+      if (!mod && ['ArrowLeft', 'ArrowRight', 'ArrowUp', 'ArrowDown'].includes(e.key)) {
+        const curDoc = getActiveDoc();
+        const art = curDoc.artboards.find((a) => a.id === curDoc.activeArtboardId) || curDoc.artboards[0];
+        if (art) {
+          e.preventDefault();
+          const step = e.shiftKey ? 10 : 1;
+          const dx = e.key === 'ArrowLeft' ? -step : e.key === 'ArrowRight' ? step : 0;
+          const dy = e.key === 'ArrowUp' ? -step : e.key === 'ArrowDown' ? step : 0;
+          commitDoc(
+            moveArtboardInDoc(curDoc, art.id, art.x + dx, art.y + dy, {
+              moveObjects: artboardConfig.moveObjectsWithArtboard !== false,
+            }),
+            `Mover prancheta (${step}px)`
+          );
+          return;
+        }
+      }
+      if (!mod && (e.key === 'Delete' || e.key === 'Backspace')) {
+        const curDoc = getActiveDoc();
+        if (curDoc.artboards.length > 1) {
+          e.preventDefault();
+          const next = deleteArtboardInDoc(curDoc, curDoc.activeArtboardId);
+          if (next) {
+            commitDoc(next, 'Excluir prancheta');
+            notify('Prancheta excluída.', 'info');
+          }
+          return;
+        }
+      }
+      if (mod && e.key.toLowerCase() === 'd') {
+        e.preventDefault();
+        const curDoc = getActiveDoc();
+        const res = duplicateArtboardInDoc(curDoc, curDoc.activeArtboardId, {
+          withObjects: artboardConfig.duplicateWithObjects !== false,
+          spacing: artboardConfig.arrangeSpacing ?? 100,
+        });
+        commitDoc(res.nextDoc, 'Duplicar prancheta');
+        if (res.artboardId) centerArtboardInView(res.artboardId);
+        return;
+      }
     }
     if ((activeTool === 'livePaint' || activeTool === 'widthTool' || activeTool === 'livePattern' || activeTool === 'textOnPath') && e.key === 'Escape') {
       e.preventDefault();

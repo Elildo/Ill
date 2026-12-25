@@ -79,6 +79,12 @@ import {
 import { renderCompassOverlay } from './compassOverlay.js';
 import { analyzeLassoSelection, LASSO_DEFAULT_CONFIG, lassoClickSelect } from '../tools/lassoEngine.js';
 import {
+  DEFAULT_ARTBOARD_CONFIG,
+  createArtboardInDoc,
+  duplicateArtboardInDoc,
+  resizeArtboardRectInDoc,
+} from '../document/artboardEngine.js';
+import {
   addVertexAtEndpoints,
   applyCornerStyle,
   bendSegmentAtPointWorld,
@@ -210,6 +216,7 @@ export function createSvgCanvas(callbacks) {
     liquidGlassRenderer: 'auto',
     waterDropShowHandles: true,
     compassConfig: { ...DEFAULT_COMPASS_CONFIG },
+    artboardConfig: { ...DEFAULT_ARTBOARD_CONFIG },
   };
 
   const PASSTHROUGH_TOOLS = new Set([
@@ -3327,6 +3334,40 @@ export function createSvgCanvas(callbacks) {
     }
 
     if (tool === 'artboard') {
+      const artList = liveArtboards || state.doc?.artboards || [];
+      // Hit test existing artboards (active first, then reverse paint order)
+      const hitArt =
+        artList.find((a) => a.id === state.doc?.activeArtboardId && world.x >= a.x && world.x <= a.x + a.width && world.y >= a.y && world.y <= a.y + a.height) ||
+        [...artList].reverse().find((a) => world.x >= a.x && world.x <= a.x + a.width && world.y >= a.y && world.y <= a.y + a.height);
+
+      if (hitArt) {
+        if (hitArt.id !== state.doc.activeArtboardId) callbacks.onSelectArtboard?.(hitArt.id);
+        const origObjTransforms = new Map();
+        const moveObjects = state.artboardConfig?.moveObjectsWithArtboard !== false;
+        if (moveObjects) {
+          Object.values(state.doc.objects || {}).forEach((o) => {
+            if (o && o.artboardId === hitArt.id && o.transform) {
+              origObjTransforms.set(o.id, { ...o.transform });
+            }
+          });
+        }
+        capturePointer(e);
+        drag = {
+          kind: 'moveArtboard',
+          baseDoc: state.doc,
+          artId: hitArt.id,
+          startWorld: world,
+          origArt: { ...hitArt },
+          currentRect: { x: hitArt.x, y: hitArt.y, width: hitArt.width, height: hitArt.height },
+          moveObjects,
+          altDuplicate: Boolean(e.altKey),
+          origObjTransforms,
+        };
+        renderPreviewAndOverlays();
+        renderSelectionOverlay();
+        return;
+      }
+
       const snapRes = computeMagneticPointSnap(state.doc, world, {
         zoom: state.zoom,
         toolId: 'artboard',
@@ -3335,7 +3376,14 @@ export function createSvgCanvas(callbacks) {
         event: e,
       });
       const pt = snapRes.snapped ? { x: snapRes.x, y: snapRes.y } : world;
-      drag = { kind: 'drawArtboard', startWorld: pt, currentWorld: pt };
+      capturePointer(e);
+      drag = {
+        kind: 'drawArtboard',
+        startWorld: pt,
+        currentWorld: pt,
+        shiftKey: Boolean(e.shiftKey),
+        altKey: Boolean(e.altKey),
+      };
       renderPreviewAndOverlays();
       return;
     }
@@ -4403,13 +4451,40 @@ export function createSvgCanvas(callbacks) {
       );
       snapGuides = snapRes.guides;
       snapIndicators = snapRes.indicators;
-      liveArtboards = baseDoc.artboards.map((a) =>
-        a.id === drag.artId ? { ...a, x: snapRes.x, y: snapRes.y } : a
-      );
+      drag.altDuplicate = Boolean(ev.altKey) || drag.altDuplicate;
+      drag.currentRect = { x: snapRes.x, y: snapRes.y, width: drag.origArt.width, height: drag.origArt.height };
+
+      if (drag.altDuplicate) {
+        liveArtboards = null;
+        if (liveTransforms.size > 0) {
+          drag.origObjTransforms?.forEach((origTr, id) => {
+            liveTransforms.set(id, { ...origTr });
+            applyLiveNodeTransform(id, baseDoc);
+          });
+          liveTransforms.clear();
+        }
+      } else {
+        const sdx = snapRes.x - drag.origArt.x;
+        const sdy = snapRes.y - drag.origArt.y;
+        liveArtboards = baseDoc.artboards.map((a) =>
+          a.id === drag.artId ? { ...a, x: snapRes.x, y: snapRes.y } : a
+        );
+        if (drag.moveObjects && drag.origObjTransforms) {
+          drag.origObjTransforms.forEach((origTr, id) => {
+            liveTransforms.set(id, {
+              ...origTr,
+              x: origTr.x + sdx,
+              y: origTr.y + sdy,
+            });
+            applyLiveNodeTransform(id, baseDoc);
+          });
+        }
+      }
       renderArtboards();
       renderSnapGuides();
       scheduleLightingRefresh();
       renderSelectionOverlay();
+      renderPreviewAndOverlays();
       return;
     }
 
@@ -4417,27 +4492,104 @@ export function createSvgCanvas(callbacks) {
       const dx = world.x - drag.startWorld.x;
       const dy = world.y - drag.startWorld.y;
       const b = drag.origArt;
-      let nx = b.x, ny = b.y, nw = b.width, nh = b.height;
-      if (drag.handle.includes('e')) nw = Math.max(64, Math.round(b.width + dx));
-      if (drag.handle.includes('s')) nh = Math.max(64, Math.round(b.height + dy));
-      if (drag.handle.includes('w')) { nw = Math.max(64, Math.round(b.width - dx)); nx = b.x + (b.width - nw); }
-      if (drag.handle.includes('n')) { nh = Math.max(64, Math.round(b.height - dy)); ny = b.y + (b.height - nh); }
-      const snapRes = computeArtboardSnap(
-        baseDoc,
-        drag.artId,
-        'resize',
-        { x: nx, y: ny, width: nw, height: nh },
-        { zoom: state.zoom, handle: drag.handle, event: ev }
-      );
-      snapGuides = snapRes.guides;
-      snapIndicators = snapRes.indicators;
+      const h = drag.handle;
+      const fromCenter = Boolean(ev.altKey);
+      const lockAspect = Boolean(ev.shiftKey) || Boolean(state.artboardConfig?.lockAspectRatio);
+      const ratio = Math.max(0.05, b.width / Math.max(1, b.height));
+
+      let nx = b.x;
+      let ny = b.y;
+      let nw = b.width;
+      let nh = b.height;
+
+      const factor = fromCenter ? 2 : 1;
+      if (h.includes('e')) nw = Math.max(32, b.width + dx * factor);
+      if (h.includes('w')) nw = Math.max(32, b.width - dx * factor);
+      if (h.includes('s')) nh = Math.max(32, b.height + dy * factor);
+      if (h.includes('n')) nh = Math.max(32, b.height - dy * factor);
+
+      if (lockAspect) {
+        const isCorner = (h.includes('n') || h.includes('s')) && (h.includes('e') || h.includes('w'));
+        if (isCorner) {
+          const scaleW = nw / Math.max(1, b.width);
+          const scaleH = nh / Math.max(1, b.height);
+          if (Math.abs(scaleW - 1) >= Math.abs(scaleH - 1)) {
+            nh = Math.max(32, nw / ratio);
+          } else {
+            nw = Math.max(32, nh * ratio);
+          }
+        } else if (h.includes('e') || h.includes('w')) {
+          nh = Math.max(32, nw / ratio);
+        } else {
+          nw = Math.max(32, nh * ratio);
+        }
+      }
+
+      if (fromCenter) {
+        nx = b.x + (b.width - nw) * 0.5;
+        ny = b.y + (b.height - nh) * 0.5;
+      } else {
+        if (h.includes('w')) nx = b.x + (b.width - nw);
+        if (h.includes('n')) ny = b.y + (b.height - nh);
+        if (lockAspect && !(h.includes('e') || h.includes('w'))) {
+          nx = b.x + (b.width - nw) * 0.5;
+        }
+        if (lockAspect && !(h.includes('n') || h.includes('s'))) {
+          ny = b.y + (b.height - nh) * 0.5;
+        }
+      }
+
+      let finalX = Math.round(nx);
+      let finalY = Math.round(ny);
+      let finalW = Math.max(32, Math.round(nw));
+      let finalH = Math.max(32, Math.round(nh));
+
+      if (!fromCenter && !lockAspect) {
+        const snapRes = computeArtboardSnap(
+          baseDoc,
+          drag.artId,
+          'resize',
+          { x: finalX, y: finalY, width: finalW, height: finalH },
+          { zoom: state.zoom, handle: h, event: ev }
+        );
+        snapGuides = snapRes.guides;
+        snapIndicators = snapRes.indicators;
+        finalX = snapRes.x;
+        finalY = snapRes.y;
+        finalW = Math.max(32, snapRes.width);
+        finalH = Math.max(32, snapRes.height);
+      } else {
+        snapGuides = [];
+        snapIndicators = [];
+      }
+
+      drag.currentRect = { x: finalX, y: finalY, width: finalW, height: finalH };
       liveArtboards = baseDoc.artboards.map((a) =>
-        a.id === drag.artId ? { ...a, x: snapRes.x, y: snapRes.y, width: snapRes.width, height: snapRes.height } : a
+        a.id === drag.artId ? { ...a, x: finalX, y: finalY, width: finalW, height: finalH } : a
       );
+
+      if (state.artboardConfig?.scaleObjectsOnResize && drag.origObjTransforms) {
+        const sx = finalW / Math.max(1, b.width);
+        const sy = finalH / Math.max(1, b.height);
+        drag.origObjTransforms.forEach((origTr, id) => {
+          const relX = origTr.x - b.x;
+          const relY = origTr.y - b.y;
+          liveTransforms.set(id, {
+            ...origTr,
+            x: finalX + relX * sx,
+            y: finalY + relY * sy,
+            width: Math.max(0.5, origTr.width * sx),
+            height: Math.max(0.5, origTr.height * sy),
+          });
+          applyLiveNodeTransform(id, baseDoc);
+        });
+      }
+
       renderArtboards();
       renderSnapGuides();
       scheduleLightingRefresh();
       renderSelectionOverlay();
+      renderPreviewAndOverlays();
       return;
     }
 
@@ -4462,6 +4614,7 @@ export function createSvgCanvas(callbacks) {
       snapIndicators = snapRes.indicators;
       drag.currentWorld = snapRes.snapped ? { x: snapRes.x, y: snapRes.y } : world;
       drag.shiftKey = Boolean(ev.shiftKey);
+      drag.altKey = Boolean(ev.altKey);
       renderSnapGuides();
       renderPreviewAndOverlays();
       return;
@@ -5325,14 +5478,48 @@ export function createSvgCanvas(callbacks) {
         callbacks.onCommitDoc(next, 'Ajustar pivô de rotação');
       }
     } else if (finishedDrag.kind === 'moveArtboard') {
-      if (liveArtboards) {
+      const rect = finishedDrag.currentRect;
+      const moved = rect && (Math.abs(rect.x - finishedDrag.origArt.x) > 0 || Math.abs(rect.y - finishedDrag.origArt.y) > 0);
+      if (finishedDrag.altDuplicate && moved) {
+        liveArtboards = null;
+        liveTransforms.clear();
+        snapCache.invalidate();
+        const res = duplicateArtboardInDoc(doc, finishedDrag.artId, {
+          withObjects: state.artboardConfig?.duplicateWithObjects !== false,
+          x: rect.x,
+          y: rect.y,
+        });
+        callbacks.onCommitDoc(res.nextDoc, 'Duplicar prancheta (Alt + arrastar)');
+      } else if (liveArtboards && moved) {
         const next = commitLiveToDoc(doc);
         callbacks.onCommitDoc(next, 'Mover prancheta');
+      } else {
+        liveArtboards = null;
+        liveTransforms.clear();
+        renderArtboards();
       }
     } else if (finishedDrag.kind === 'resizeArtboard') {
-      if (liveArtboards) {
-        const next = commitLiveToDoc(doc);
+      const rect = finishedDrag.currentRect;
+      const changed =
+        rect &&
+        (rect.x !== finishedDrag.origArt.x ||
+          rect.y !== finishedDrag.origArt.y ||
+          rect.width !== finishedDrag.origArt.width ||
+          rect.height !== finishedDrag.origArt.height);
+      cancelProceduralRefinement();
+      cancelLiveSelectionOverridesRaf();
+      cancelLgLightRefresh();
+      liveArtboards = null;
+      liveTransforms.clear();
+      snapCache.invalidate();
+      if (changed) {
+        const next = resizeArtboardRectInDoc(doc, finishedDrag.artId, rect, {
+          scaleObjects: Boolean(state.artboardConfig?.scaleObjectsOnResize),
+        });
+        state.doc = next;
         callbacks.onCommitDoc(next, 'Redimensionar prancheta');
+      } else {
+        renderArtboards();
       }
     } else if (finishedDrag.kind === 'moveVertex') {
       const next = commitLiveToDoc(doc, (d) => {
@@ -5587,18 +5774,41 @@ export function createSvgCanvas(callbacks) {
       callbacks.onCommitDoc(next, `Criar ${shape.name}`);
       callbacks.onSelectIds([shape.id]);
     } else if (finishedDrag.kind === 'drawArtboard') {
-      const x = Math.min(finishedDrag.startWorld.x, finishedDrag.currentWorld.x);
-      const y = Math.min(finishedDrag.startWorld.y, finishedDrag.currentWorld.y);
-      const w = Math.max(120, Math.abs(finishedDrag.currentWorld.x - finishedDrag.startWorld.x));
-      const h = Math.max(120, Math.abs(finishedDrag.currentWorld.y - finishedDrag.startWorld.y));
-      const next = cloneDeep(doc);
-      const artId = createId('art');
-      const lyrId = createId('lyr');
-      next.artboards.push({ id: artId, name: `Prancheta ${next.artboards.length + 1}`, x: Math.round(x), y: Math.round(y), width: Math.round(w), height: Math.round(h), background: '#1E2028' });
-      next.layers.push(createLayerObject({ id: lyrId, name: 'Camada 1', artboardId: artId }));
-      next.activeArtboardId = artId;
-      next.activeLayerId = lyrId;
-      callbacks.onCommitDoc(next, 'Criar prancheta');
+      const sx = finishedDrag.startWorld.x;
+      const sy = finishedDrag.startWorld.y;
+      const cx = finishedDrag.currentWorld.x;
+      const cy = finishedDrag.currentWorld.y;
+      let pw = Math.abs(cx - sx);
+      let ph = Math.abs(cy - sy);
+      if (finishedDrag.altKey) {
+        pw *= 2;
+        ph *= 2;
+      }
+      if (pw >= 16 || ph >= 16) {
+        if (finishedDrag.shiftKey) {
+          const size = Math.max(pw, ph);
+          pw = size;
+          ph = size;
+        }
+        let x;
+        let y;
+        if (finishedDrag.altKey) {
+          x = sx - pw * 0.5;
+          y = sy - ph * 0.5;
+        } else {
+          x = cx < sx ? sx - pw : sx;
+          y = cy < sy ? sy - ph : sy;
+        }
+        const activeRef = doc.artboards.find((a) => a.id === doc.activeArtboardId) || doc.artboards[0];
+        const res = createArtboardInDoc(doc, {
+          x: Math.round(x),
+          y: Math.round(y),
+          width: Math.max(64, Math.round(pw)),
+          height: Math.max(64, Math.round(ph)),
+          background: activeRef?.background || '#1E2028',
+        });
+        callbacks.onCommitDoc(res.nextDoc, 'Criar prancheta');
+      }
     } else if (finishedDrag.kind === 'pencil' && finishedDrag.session) {
       const sessionRes = finishedDrag.session.finish();
       const built = buildVectorResultFromBrushSession(sessionRes);
@@ -5835,6 +6045,25 @@ export function createSvgCanvas(callbacks) {
     if (e.key === 'Escape' && isPenToolActive() && penAnchors.length > 0) {
       cancelPenPath();
     }
+    if (e.key === 'Escape' && (drag.kind === 'moveArtboard' || drag.kind === 'resizeArtboard' || drag.kind === 'drawArtboard')) {
+      e.preventDefault();
+      if (drag.origObjTransforms && drag.baseDoc) {
+        drag.origObjTransforms.forEach((origTr, id) => {
+          liveTransforms.set(id, { ...origTr });
+          applyLiveNodeTransform(id, drag.baseDoc);
+        });
+      }
+      liveTransforms.clear();
+      liveArtboards = null;
+      snapGuides = [];
+      snapIndicators = [];
+      drag = { kind: 'none' };
+      renderArtboards();
+      renderSnapGuides();
+      renderSelectionOverlay();
+      renderPreviewAndOverlays();
+      return;
+    }
     if (state.activeTool === 'eyedropper' && state.doc) {
       if (['ArrowLeft', 'ArrowRight', 'ArrowUp', 'ArrowDown'].includes(e.key)) {
         e.preventDefault();
@@ -5995,45 +6224,98 @@ export function createSvgCanvas(callbacks) {
     const doc = state.doc;
     const zoom = state.zoom;
     const artList = liveArtboards || doc.artboards;
+    const isArtTool = state.activeTool === 'artboard';
 
-    artList.forEach((art) => {
+    artList.forEach((art, idx) => {
       const isActive = art.id === doc.activeArtboardId;
-      const label = svgEl('text', {
-        x: art.x,
-        y: art.y - 10 / zoom,
-        'font-size': 12 / zoom,
-        'font-weight': isActive ? 700 : 500,
-        fill: isActive ? '#A78BFA' : '#70778A',
+      const idxText = String(idx + 1).padStart(2, '0');
+      const labelText = isArtTool
+        ? `${idxText}  ${art.name} · ${Math.round(art.width)}×${Math.round(art.height)}`
+        : `${art.name} · ${Math.round(art.width)}×${Math.round(art.height)}`;
+
+      const labelGroup = svgEl('g', {
         style: {
-          cursor: state.activeTool === 'artboard' ? 'move' : state.activeTool === 'select' ? 'pointer' : 'inherit',
-          pointerEvents: state.activeTool === 'artboard' || state.activeTool === 'select' ? 'auto' : 'none',
+          cursor: isArtTool ? 'move' : state.activeTool === 'select' ? 'pointer' : 'inherit',
+          pointerEvents: isArtTool || state.activeTool === 'select' ? 'auto' : 'none',
         },
-      }, `${art.name} · ${Math.round(art.width)}×${Math.round(art.height)}`);
-      label.addEventListener('pointerdown', (e) => {
-        if (spacePressed || (state.activeTool !== 'artboard' && state.activeTool !== 'select')) return;
+      });
+
+      const fs = (isArtTool ? 11.5 : 12) / zoom;
+      const padX = 7 / zoom;
+      const pillH = 20 / zoom;
+      const pillY = art.y - (isArtTool ? 27 : 22) / zoom;
+      const estW = Math.max(60 / zoom, labelText.length * (fs * 0.62) + padX * 2);
+
+      if (isArtTool) {
+        labelGroup.appendChild(svgEl('rect', {
+          x: art.x,
+          y: pillY,
+          width: estW,
+          height: pillH,
+          rx: 5 / zoom,
+          fill: isActive ? '#7C3AED' : 'rgba(24, 27, 36, 0.9)',
+          stroke: isActive ? '#C4B5FD' : 'rgba(148, 163, 184, 0.3)',
+          'stroke-width': 1 / zoom,
+        }));
+      }
+
+      const label = svgEl('text', {
+        x: isArtTool ? art.x + padX : art.x,
+        y: isArtTool ? pillY + pillH * 0.68 : art.y - 10 / zoom,
+        'font-size': fs,
+        'font-weight': isActive ? 700 : 500,
+        'font-family': 'var(--font-ui, sans-serif)',
+        fill: isArtTool ? (isActive ? '#FFFFFF' : '#CBD5E1') : (isActive ? '#A78BFA' : '#70778A'),
+      }, labelText);
+      labelGroup.appendChild(label);
+
+      labelGroup.addEventListener('pointerdown', (e) => {
+        if (spacePressed || (!isArtTool && state.activeTool !== 'select')) return;
         e.stopPropagation();
         capturePointer(e);
-        if (art.id !== doc.activeArtboardId) callbacks.onSelectArtboard(art.id);
-        if (state.activeTool === 'artboard') {
+        if (art.id !== doc.activeArtboardId) callbacks.onSelectArtboard?.(art.id);
+        if (isArtTool) {
+          const origObjTransforms = new Map();
+          const moveObjects = state.artboardConfig?.moveObjectsWithArtboard !== false;
+          if (moveObjects) {
+            Object.values(doc.objects || {}).forEach((o) => {
+              if (o && o.artboardId === art.id && o.transform) {
+                origObjTransforms.set(o.id, { ...o.transform });
+              }
+            });
+          }
           drag = {
             kind: 'moveArtboard',
             baseDoc: doc,
             artId: art.id,
             startWorld: clientToWorld(e.clientX, e.clientY),
             origArt: { ...art },
+            currentRect: { x: art.x, y: art.y, width: art.width, height: art.height },
+            moveObjects,
+            altDuplicate: Boolean(e.altKey),
+            origObjTransforms,
           };
         }
       });
+
+      labelGroup.addEventListener('dblclick', (e) => {
+        if (!isArtTool && state.activeTool !== 'select') return;
+        e.stopPropagation();
+        if (art.id !== doc.activeArtboardId) callbacks.onSelectArtboard?.(art.id);
+        callbacks.onRenameArtboard?.(art.id);
+      });
+
       const rect = svgEl('rect', {
         x: art.x,
         y: art.y,
         width: art.width,
         height: art.height,
         fill: art.background,
-        stroke: isActive ? '#8B5CF6' : '#3B3F4D',
-        'stroke-width': (isActive ? 2 : 1) / zoom,
+        stroke: isActive ? '#8B5CF6' : (isArtTool ? '#5B6275' : '#3B3F4D'),
+        'stroke-width': (isActive ? 2 : isArtTool ? 1.5 : 1) / zoom,
+        'stroke-dasharray': isArtTool && !isActive ? `${5 / zoom} ${4 / zoom}` : undefined,
       });
-      artboardsG.append(label, rect);
+      artboardsG.append(labelGroup, rect);
     });
   }
 
@@ -6789,27 +7071,120 @@ export function createSvgCanvas(callbacks) {
       const artList = liveArtboards || doc.artboards;
       const activeArt = artList.find((a) => a.id === doc.activeArtboardId);
       if (activeArt) {
-        const hs = (state.isTouchLayout ? 12 : 8) / zoom;
-        [
-          { id: 'nw', hx: activeArt.x, hy: activeArt.y, cursor: 'nwse-resize' },
-          { id: 'ne', hx: activeArt.x + activeArt.width, hy: activeArt.y, cursor: 'nesw-resize' },
-          { id: 'se', hx: activeArt.x + activeArt.width, hy: activeArt.y + activeArt.height, cursor: 'nwse-resize' },
-          { id: 'sw', hx: activeArt.x, hy: activeArt.y + activeArt.height, cursor: 'nesw-resize' },
-        ].forEach((h) => {
-          const r = svgEl('rect', {
-            x: h.hx - hs / 2,
-            y: h.hy - hs / 2,
-            width: hs,
-            height: hs,
-            rx: 2 / zoom,
-            fill: '#8B5CF6',
-            stroke: '#FFFFFF',
+        const ax = activeArt.x;
+        const ay = activeArt.y;
+        const aw = activeArt.width;
+        const ah = activeArt.height;
+
+        // Active artboard crisp outline + subtle corner crop marks
+        overlayG.appendChild(svgEl('rect', {
+          x: ax,
+          y: ay,
+          width: aw,
+          height: ah,
+          fill: 'none',
+          stroke: '#A78BFA',
+          'stroke-width': 2 / zoom,
+          'pointer-events': 'none',
+        }));
+
+        const markLen = 14 / zoom;
+        const markOff = 6 / zoom;
+        const marksD = [
+          `M ${ax - markOff - markLen} ${ay} L ${ax - markOff} ${ay}`,
+          `M ${ax} ${ay - markOff - markLen} L ${ax} ${ay - markOff}`,
+          `M ${ax + aw + markOff} ${ay} L ${ax + aw + markOff + markLen} ${ay}`,
+          `M ${ax + aw} ${ay - markOff - markLen} L ${ax + aw} ${ay - markOff}`,
+          `M ${ax - markOff - markLen} ${ay + ah} L ${ax - markOff} ${ay + ah}`,
+          `M ${ax} ${ay + ah + markOff} L ${ax} ${ay + ah + markOff + markLen}`,
+          `M ${ax + aw + markOff} ${ay + ah} L ${ax + aw + markOff + markLen} ${ay + ah}`,
+          `M ${ax + aw} ${ay + ah + markOff} L ${ax + aw} ${ay + ah + markOff + markLen}`,
+        ].join(' ');
+        overlayG.appendChild(svgEl('path', {
+          d: marksD,
+          fill: 'none',
+          stroke: '#C4B5FD',
+          'stroke-width': 1.2 / zoom,
+          opacity: '0.65',
+          'pointer-events': 'none',
+        }));
+
+        // Center crosshair guides when moving/resizing
+        const isArtDragging = drag.kind === 'moveArtboard' || drag.kind === 'resizeArtboard';
+        if (isArtDragging && state.artboardConfig?.showCenterGuides !== false) {
+          const cx = ax + aw * 0.5;
+          const cy = ay + ah * 0.5;
+          overlayG.appendChild(svgEl('line', {
+            x1: cx, y1: ay, x2: cx, y2: ay + ah,
+            stroke: 'rgba(167, 139, 250, 0.5)',
+            'stroke-width': 1 / zoom,
+            'stroke-dasharray': `${5 / zoom} ${4 / zoom}`,
+            'pointer-events': 'none',
+          }));
+          overlayG.appendChild(svgEl('line', {
+            x1: ax, y1: cy, x2: ax + aw, y2: cy,
+            stroke: 'rgba(167, 139, 250, 0.5)',
+            'stroke-width': 1 / zoom,
+            'stroke-dasharray': `${5 / zoom} ${4 / zoom}`,
+            'pointer-events': 'none',
+          }));
+          overlayG.appendChild(svgEl('circle', {
+            cx, cy, r: 4 / zoom,
+            fill: 'rgba(139, 92, 246, 0.2)',
+            stroke: '#C4B5FD',
+            'stroke-width': 1.2 / zoom,
+            'pointer-events': 'none',
+          }));
+        }
+
+        // 8 resize handles (4 corners + 4 edge midpoints)
+        const isTouch = Boolean(state.isTouchLayout);
+        const cornerSize = (isTouch ? 14 : 9) / zoom;
+        const edgeLong = (isTouch ? 28 : 20) / zoom;
+        const edgeThick = (isTouch ? 9 : 6) / zoom;
+        const hitPad = (isTouch ? 14 : 6) / zoom;
+
+        const handles = [
+          { id: 'nw', hx: ax, hy: ay, w: cornerSize, h: cornerSize, cursor: 'nwse-resize', corner: true },
+          { id: 'n', hx: ax + aw * 0.5, hy: ay, w: edgeLong, h: edgeThick, cursor: 'ns-resize', corner: false },
+          { id: 'ne', hx: ax + aw, hy: ay, w: cornerSize, h: cornerSize, cursor: 'nesw-resize', corner: true },
+          { id: 'e', hx: ax + aw, hy: ay + ah * 0.5, w: edgeThick, h: edgeLong, cursor: 'ew-resize', corner: false },
+          { id: 'se', hx: ax + aw, hy: ay + ah, w: cornerSize, h: cornerSize, cursor: 'nwse-resize', corner: true },
+          { id: 's', hx: ax + aw * 0.5, hy: ay + ah, w: edgeLong, h: edgeThick, cursor: 'ns-resize', corner: false },
+          { id: 'sw', hx: ax, hy: ay + ah, w: cornerSize, h: cornerSize, cursor: 'nesw-resize', corner: true },
+          { id: 'w', hx: ax, hy: ay + ah * 0.5, w: edgeThick, h: edgeLong, cursor: 'ew-resize', corner: false },
+        ];
+
+        handles.forEach((h) => {
+          const hg = svgEl('g', { style: { cursor: h.cursor } });
+          hg.appendChild(svgEl('rect', {
+            x: h.hx - h.w / 2 - hitPad,
+            y: h.hy - h.h / 2 - hitPad,
+            width: h.w + hitPad * 2,
+            height: h.h + hitPad * 2,
+            fill: 'transparent',
+          }));
+          hg.appendChild(svgEl('rect', {
+            x: h.hx - h.w / 2,
+            y: h.hy - h.h / 2,
+            width: h.w,
+            height: h.h,
+            rx: (h.corner ? 2.5 : 4) / zoom,
+            fill: h.corner ? '#8B5CF6' : '#FFFFFF',
+            stroke: h.corner ? '#FFFFFF' : '#7C3AED',
             'stroke-width': 1.5 / zoom,
-            style: { cursor: h.cursor },
-          });
-          r.addEventListener('pointerdown', (e) => {
+          }));
+          hg.addEventListener('pointerdown', (e) => {
             e.stopPropagation();
             capturePointer(e);
+            const origObjTransforms = new Map();
+            if (state.artboardConfig?.scaleObjectsOnResize) {
+              Object.values(doc.objects || {}).forEach((o) => {
+                if (o && o.artboardId === activeArt.id && o.transform) {
+                  origObjTransforms.set(o.id, { ...o.transform });
+                }
+              });
+            }
             drag = {
               kind: 'resizeArtboard',
               baseDoc: doc,
@@ -6817,10 +7192,45 @@ export function createSvgCanvas(callbacks) {
               handle: h.id,
               startWorld: clientToWorld(e.clientX, e.clientY),
               origArt: { ...activeArt },
+              currentRect: { x: activeArt.x, y: activeArt.y, width: activeArt.width, height: activeArt.height },
+              origObjTransforms,
             };
           });
-          overlayG.appendChild(r);
+          overlayG.appendChild(hg);
         });
+
+        // Live dimension HUD badge during move / resize
+        if (isArtDragging && drag.currentRect) {
+          const r = drag.currentRect;
+          const badgeText =
+            drag.kind === 'resizeArtboard'
+              ? `${Math.round(r.width)} × ${Math.round(r.height)} px`
+              : drag.altDuplicate
+              ? `Duplicar · X ${Math.round(r.x)}, Y ${Math.round(r.y)}`
+              : `X ${Math.round(r.x)}, Y ${Math.round(r.y)}`;
+          const bFs = 11 / zoom;
+          const bw = Math.max(92 / zoom, badgeText.length * (bFs * 0.62) + 18 / zoom);
+          const bh = 22 / zoom;
+          const bx = r.x + r.width * 0.5 - bw * 0.5;
+          const by = r.y + r.height + 10 / zoom;
+          overlayG.appendChild(svgEl('rect', {
+            x: bx, y: by, width: bw, height: bh,
+            rx: 5 / zoom,
+            fill: 'rgba(15, 23, 42, 0.92)',
+            stroke: '#8B5CF6',
+            'stroke-width': 1 / zoom,
+            'pointer-events': 'none',
+          }));
+          overlayG.appendChild(svgEl('text', {
+            x: bx + bw * 0.5, y: by + bh * 0.69,
+            'text-anchor': 'middle',
+            'font-size': bFs,
+            'font-weight': 600,
+            'font-family': 'var(--font-mono, monospace)',
+            fill: '#F8FAFC',
+            'pointer-events': 'none',
+          }, badgeText));
+        }
       }
       return;
     }
@@ -8307,6 +8717,21 @@ export function createSvgCanvas(callbacks) {
       previewG.appendChild(lg);
     }
 
+    if (drag.kind === 'moveArtboard' && drag.altDuplicate && drag.currentRect) {
+      const r = drag.currentRect;
+      previewG.appendChild(svgEl('rect', {
+        x: r.x,
+        y: r.y,
+        width: r.width,
+        height: r.height,
+        fill: 'rgba(139, 92, 246, 0.14)',
+        stroke: '#C4B5FD',
+        'stroke-width': 2 / zoom,
+        'stroke-dasharray': `${7 / zoom} ${4 / zoom}`,
+        'pointer-events': 'none',
+      }));
+    }
+
     if (drag.kind === 'drawShape' || drag.kind === 'drawArtboard') {
       if (drag.kind === 'drawShape' && drag.shapeKind === 'line') {
         previewG.appendChild(svgEl('line', {
@@ -8319,16 +8744,29 @@ export function createSvgCanvas(callbacks) {
           'stroke-linecap': 'round',
         }));
       } else {
-        let px = Math.min(drag.startWorld.x, drag.currentWorld.x);
-        let py = Math.min(drag.startWorld.y, drag.currentWorld.y);
-        let pw = Math.abs(drag.currentWorld.x - drag.startWorld.x);
-        let ph = Math.abs(drag.currentWorld.y - drag.startWorld.y);
-        if (drag.kind === 'drawShape' && (drag.shapeKind === 'circle' || drag.shiftKey)) {
+        const sx = drag.startWorld.x;
+        const sy = drag.startWorld.y;
+        const cx = drag.currentWorld.x;
+        const cy = drag.currentWorld.y;
+        let px = Math.min(sx, cx);
+        let py = Math.min(sy, cy);
+        let pw = Math.abs(cx - sx);
+        let ph = Math.abs(cy - sy);
+        if (drag.kind === 'drawArtboard' && drag.altKey) {
+          pw *= 2;
+          ph *= 2;
+        }
+        if ((drag.kind === 'drawShape' && (drag.shapeKind === 'circle' || drag.shiftKey)) || (drag.kind === 'drawArtboard' && drag.shiftKey)) {
           const size = Math.max(pw, ph);
-          if (drag.currentWorld.x < drag.startWorld.x) px = drag.startWorld.x - size;
-          if (drag.currentWorld.y < drag.startWorld.y) py = drag.startWorld.y - size;
           pw = size;
           ph = size;
+        }
+        if (drag.kind === 'drawArtboard' && drag.altKey) {
+          px = sx - pw * 0.5;
+          py = sy - ph * 0.5;
+        } else {
+          px = cx < sx ? sx - pw : sx;
+          py = cy < sy ? sy - ph : sy;
         }
         if (drag.kind === 'drawShape' && (drag.shapeKind === 'ellipse' || drag.shapeKind === 'circle')) {
           previewG.appendChild(svgEl('ellipse', {
@@ -8346,10 +8784,36 @@ export function createSvgCanvas(callbacks) {
             y: py,
             width: pw,
             height: ph,
-            fill: 'rgba(139,92,246,0.18)',
+            fill: drag.kind === 'drawArtboard' ? 'rgba(139,92,246,0.14)' : 'rgba(139,92,246,0.18)',
             stroke: '#A78BFA',
-            'stroke-width': 1.5 / zoom,
+            'stroke-width': (drag.kind === 'drawArtboard' ? 2 : 1.5) / zoom,
+            'stroke-dasharray': drag.kind === 'drawArtboard' ? `${6 / zoom} ${4 / zoom}` : undefined,
           }));
+          if (drag.kind === 'drawArtboard' && (pw >= 16 || ph >= 16)) {
+            const labelText = `Nova Prancheta · ${Math.round(pw)} × ${Math.round(ph)}`;
+            const bFs = 11 / zoom;
+            const bw = Math.max(120 / zoom, labelText.length * (bFs * 0.62) + 18 / zoom);
+            const bh = 22 / zoom;
+            const bx = px + pw * 0.5 - bw * 0.5;
+            const by = py + ph + 10 / zoom;
+            previewG.appendChild(svgEl('rect', {
+              x: bx, y: by, width: bw, height: bh,
+              rx: 5 / zoom,
+              fill: 'rgba(15, 23, 42, 0.92)',
+              stroke: '#8B5CF6',
+              'stroke-width': 1 / zoom,
+              'pointer-events': 'none',
+            }));
+            previewG.appendChild(svgEl('text', {
+              x: bx + bw * 0.5, y: by + bh * 0.69,
+              'text-anchor': 'middle',
+              'font-size': bFs,
+              'font-weight': 600,
+              'font-family': 'var(--font-mono, monospace)',
+              fill: '#F8FAFC',
+              'pointer-events': 'none',
+            }, labelText));
+          }
         }
       }
     }
