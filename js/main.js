@@ -917,7 +917,14 @@ function bootstrapStudio() {
     }
     zoom = Math.max(MIN_ZOOM, Math.min(MAX_ZOOM, nextVp.zoom));
     pan = { x: nextVp.pan.x, y: nextVp.pan.y };
-    syncCanvasAndTopbar();
+    svgCanvas.update({ zoom, pan });
+    const pctBtn = topbarHost?.querySelector?.('.zoom-pct-btn');
+    if (pctBtn) {
+      pctBtn.textContent = `${Math.round(zoom * 100)}%`;
+    } else {
+      renderTopbar();
+    }
+    syncSelectionDial();
     if (activeTool === 'zoom') renderNodeContextBar();
   }
 
@@ -1665,6 +1672,28 @@ function bootstrapStudio() {
     if (target.isEditing) setTimeout(() => svgCanvas.focusTextInput(), 0);
   }
 
+  function expandColorTargetIds(doc, rawIds) {
+    const out = [];
+    const seen = new Set();
+    (rawIds || []).forEach((oid) => {
+      const rootObj = doc?.objects?.[oid];
+      if (!rootObj) return;
+      if (rootObj.kind === 'group') {
+        getCollectDescendants(doc, oid).forEach((did) => {
+          const child = doc.objects[did];
+          if (child && child.kind !== 'group' && !seen.has(did)) {
+            seen.add(did);
+            out.push(did);
+          }
+        });
+      } else if (!seen.has(oid)) {
+        seen.add(oid);
+        out.push(oid);
+      }
+    });
+    return out;
+  }
+
   function applyColorToTarget(rgbaInput, { target = colorTarget, commit = true, label = 'Aplicar cor', fromEyedropper = false } = {}) {
     const doc = getActiveDoc();
     const { hex, opacity } = normalizeSvgColorAndOpacity(rgbaInput, rgbaInput?.a ?? 1);
@@ -1674,17 +1703,18 @@ function bootstrapStudio() {
     if (tKind === 'artboardBg') {
       const next = cloneDeep(doc);
       const art = next.artboards.find((a) => a.id === next.activeArtboardId) ?? next.artboards[0];
-      if (!art) return;
+      if (!art) return false;
       art.background = hex;
       if (commit) commitDoc(next, 'Cor de fundo da prancheta');
       else liveDoc(next, false);
-      return;
+      return true;
     }
 
-    const ids = textEdit?.textId ? [textEdit.textId] : selectedIds;
-    if (!ids || ids.length === 0) return;
+    const rawIds = textEdit?.textId ? [textEdit.textId] : selectedIds;
+    if (!rawIds || rawIds.length === 0) return false;
 
     const next = cloneDeep(doc);
+    const ids = expandColorTargetIds(next, rawIds);
     let touched = false;
 
     ids.forEach((oid) => {
@@ -1699,9 +1729,13 @@ function bootstrapStudio() {
         const e = isEditingThis ? Math.max(textEdit.anchor, textEdit.focus) : len;
 
         if (tKind === 'stroke') {
-          obj.stroke.color = hex;
-          obj.stroke.opacity = opacity;
-          if ((obj.stroke.width || 0) <= 0) obj.stroke.width = 2;
+          if (!obj.stroke) obj.stroke = { color: hex, opacity, width: 2 };
+          else {
+            obj.stroke.color = hex;
+            obj.stroke.opacity = opacity;
+            if ((obj.stroke.width || 0) <= 0) obj.stroke.width = 2;
+          }
+          if (fromEyedropper && obj.bindings) obj.bindings.strokeColorVarId = null;
           if (isEditingThis && e > s) applyStyleToRange(obj.text, s, e, { strokeColor: hex });
           touched = true;
           return;
@@ -1725,11 +1759,19 @@ function bootstrapStudio() {
         if (isEditingThis && e <= s) {
           textEdit = { ...textEdit, pendingStyle: { ...(textEdit.pendingStyle || {}), color: hex, opacity } };
         } else {
+          const fullText = !isEditingThis || (s === 0 && e === len);
+          if (fromEyedropper && fullText && obj.text.fillMode === 'gradient') {
+            obj.text.fillMode = 'solid';
+          }
           applyStyleToRange(obj.text, s, e, { color: hex, opacity });
-          if (!isEditingThis || (s === 0 && e === len)) {
+          if (fullText) {
             obj.text.color = hex;
-            obj.fill.color = hex;
-            obj.fill.opacity = opacity;
+            if (obj.fill) {
+              if (fromEyedropper) obj.fill.type = 'solid';
+              obj.fill.color = hex;
+              obj.fill.opacity = opacity;
+            }
+            if (fromEyedropper && obj.bindings) obj.bindings.fillColorVarId = null;
           }
         }
         touched = true;
@@ -1737,9 +1779,13 @@ function bootstrapStudio() {
       }
 
       if (tKind === 'stroke') {
-        obj.stroke.color = hex;
-        obj.stroke.opacity = opacity;
-        if ((obj.stroke.width || 0) <= 0) obj.stroke.width = 2;
+        if (!obj.stroke) obj.stroke = { color: hex, opacity, width: 2 };
+        else {
+          obj.stroke.color = hex;
+          obj.stroke.opacity = opacity;
+          if ((obj.stroke.width || 0) <= 0) obj.stroke.width = 2;
+        }
+        if (fromEyedropper && obj.bindings) obj.bindings.strokeColorVarId = null;
         touched = true;
       } else if (tKind === 'gradientStop' && obj.fill?.gradientStops?.length) {
         const idx = Math.min(stopIdx, obj.fill.gradientStops.length - 1);
@@ -1780,13 +1826,14 @@ function bootstrapStudio() {
       }
     });
 
-    if (!touched) return;
+    if (!touched) return false;
     if (commit) {
       commitDoc(next, label, textEdit ? { textEdit: { ...textEdit } } : null);
       if (textEdit) setTimeout(() => svgCanvas.focusTextInput(), 0);
     } else {
       liveDoc(next, false);
     }
+    return true;
   }
 
   function swapFillStroke() {
@@ -1839,10 +1886,11 @@ function bootstrapStudio() {
       includeAlpha: (sample.rgba.a ?? 1) < 0.999,
     });
 
-    if (commit) {
+    const recordHistory = () => {
+      if (!commit) return;
       propertiesPanel.pushColorHistory(sample.rgba);
       mobileColorPicker.pushHistoryColor(sample.rgba);
-    }
+    };
 
     if (
       eyedropperConfig.smartProperty === 'both' &&
@@ -1851,32 +1899,45 @@ function bootstrapStudio() {
       selectedIds.length > 0
     ) {
       const next = cloneDeep(getActiveDoc());
+      const ids = expandColorTargetIds(next, selectedIds);
       const fNorm = normalizeSvgColorAndOpacity(sample.fillProp.rgba, sample.fillProp.rgba.a ?? 1);
       const sNorm = normalizeSvgColorAndOpacity(sample.strokeProp.rgba, sample.strokeProp.rgba.a ?? 1);
-      selectedIds.forEach((oid) => {
+      let touched = false;
+      ids.forEach((oid) => {
         const obj = next.objects[oid];
         if (!obj) return;
         if (obj.fill) {
-          if (obj.fill.type === 'none') obj.fill.type = 'solid';
+          obj.fill.type = 'solid';
           obj.fill.color = fNorm.hex;
           obj.fill.opacity = fNorm.opacity;
+          if (obj.bindings) obj.bindings.fillColorVarId = null;
+          touched = true;
         }
         if (obj.stroke) {
           obj.stroke.color = sNorm.hex;
           obj.stroke.opacity = sNorm.opacity;
           if ((obj.stroke.width || 0) <= 0) obj.stroke.width = 2;
+          if (obj.bindings) obj.bindings.strokeColorVarId = null;
+          touched = true;
         }
         if (obj.kind === 'text') {
           normalizeTextConfig(obj.text);
+          if (obj.text.fillMode === 'gradient') obj.text.fillMode = 'solid';
           obj.text.color = fNorm.hex;
           applyStyleToRange(obj.text, 0, (obj.text.content || '').length, { color: fNorm.hex, strokeColor: sNorm.hex });
+          touched = true;
         }
       });
       if (commit) {
-        commitDoc(next, 'Capturar preenchimento e contorno');
-        notify(`Preenchimento e contorno capturados de ${sample.objectName || 'objeto'}!`, 'success');
+        if (touched) {
+          commitDoc(next, 'Capturar preenchimento e contorno');
+          notify(`Preenchimento e contorno capturados de ${sample.objectName || 'objeto'}!`, 'success');
+        } else {
+          notify(`Cor ${hexDisp} capturada (objeto selecionado não aceita cor).`, 'info');
+        }
+        recordHistory();
       } else {
-        liveDoc(next, false);
+        if (touched) liveDoc(next, false);
         renderNodeContextBar();
       }
       return;
@@ -1893,18 +1954,24 @@ function bootstrapStudio() {
 
     if (selectedIds.length > 0 || textEdit || nextTarget.kind === 'artboardBg') {
       colorTarget = nextTarget;
-      applyColorToTarget(sample.rgba, {
+      const applied = applyColorToTarget(sample.rgba, {
         target: nextTarget,
         commit,
         label: `Conta-Gotas (${hexDisp})`,
         fromEyedropper: true,
       });
       if (commit) {
-        notify(`Cor ${hexDisp} capturada e aplicada!`, 'success');
+        recordHistory();
+        if (applied) {
+          notify(`Cor ${hexDisp} capturada e aplicada!`, 'success');
+        } else {
+          notify(`Cor ${hexDisp} capturada (objeto selecionado não aceita cor).`, 'info');
+        }
       } else {
         renderNodeContextBar();
       }
     } else if (commit) {
+      recordHistory();
       notify(`Cor ${hexDisp} capturada (${sample.sourceLabel || 'Conta-Gotas'}).`, 'info');
       renderNodeContextBar();
       renderPropertiesFloating();
@@ -2256,7 +2323,7 @@ function bootstrapStudio() {
             className: 'quick-fab-btn',
             'data-quick-action': 'eyedropper',
             'data-active': String(isEyedropperActive),
-            title: isEyedropperActive ? 'Sair do Conta-Gotas' : 'Conta-Gotas (aplicação instantânea)',
+            title: isEyedropperActive ? 'Sair do Conta-Gotas' : 'Conta-Gotas (I) — aplica ao soltar',
             'aria-label': 'Conta-Gotas',
             'aria-pressed': String(isEyedropperActive),
             onClick: () => {
@@ -2369,8 +2436,160 @@ function bootstrapStudio() {
     const fabDock = el(
       'div',
       { className: isMobile ? 'canvas-fab-dock is-mobile' : 'canvas-fab-dock' },
-      [quickGroup, fab]
+      []
     );
+
+    const activeDoc = getActiveDoc();
+    const richTarget = resolveRichEditTarget();
+    const selectedTextObjs = richTarget
+      ? [richTarget.obj]
+      : (selectedIds.length > 0 && selectedIds.every((id) => activeDoc?.objects?.[id]?.kind === 'text')
+          ? selectedIds.map((id) => activeDoc.objects[id]).filter(Boolean)
+          : []);
+
+    let textFontGroup = null;
+    if (selectedTextObjs.length > 0) {
+      let displaySize = '';
+      let isMixedSize = false;
+      let numericSize = null;
+      let canDec = true;
+      let canInc = true;
+
+      if (richTarget) {
+        const inspected = inspectRangeStyles(
+          richTarget.obj.text,
+          richTarget.s,
+          richTarget.e,
+          richTarget.isEditing ? textEdit.pendingStyle : null
+        );
+        const rawFs = inspected.values.fontSize;
+        if (isMixed(rawFs)) {
+          isMixedSize = true;
+          displaySize = '—';
+        } else {
+          numericSize = Math.round(Number(rawFs ?? richTarget.obj.text.fontSize ?? 36));
+          displaySize = `${numericSize}`;
+          canDec = numericSize > 4;
+          canInc = numericSize < 400;
+        }
+      } else {
+        const sizes = selectedTextObjs.map((o) => Math.round(Number(o.text?.fontSize ?? 36)));
+        const first = sizes[0];
+        if (sizes.every((s) => s === first)) {
+          numericSize = first;
+          displaySize = `${first}`;
+          canDec = first > 4;
+          canInc = first < 400;
+        } else {
+          isMixedSize = true;
+          displaySize = '—';
+          canDec = sizes.some((s) => s > 4);
+          canInc = sizes.some((s) => s < 400);
+        }
+      }
+
+      const applyFontStep = (direction, large = false) => {
+        if (richTarget) {
+          const inspected = inspectRangeStyles(
+            richTarget.obj.text,
+            richTarget.s,
+            richTarget.e,
+            richTarget.isEditing ? textEdit.pendingStyle : null
+          );
+          const base = isMixed(inspected.values.fontSize)
+            ? Number(richTarget.obj.text.fontSize || 36)
+            : Number(inspected.values.fontSize || 36);
+          const stepMag = large ? 10 : (direction < 0 ? (base <= 12 ? 1 : 2) : (base < 12 ? 1 : 2));
+          stepRichFontSize(direction * stepMag);
+          return;
+        }
+        const doc = getActiveDoc();
+        const next = cloneDeep(doc);
+        let changed = false;
+        selectedTextObjs.forEach((orig) => {
+          const tObj = next.objects[orig.id];
+          if (!tObj || tObj.kind !== 'text') return;
+          const base = Number(tObj.text?.fontSize || 36);
+          const stepMag = large ? 10 : (direction < 0 ? (base <= 12 ? 1 : 2) : (base < 12 ? 1 : 2));
+          const nextSize = Math.max(4, Math.min(400, Math.round(base + direction * stepMag)));
+          if (nextSize === Math.round(base)) return;
+          const len = (tObj.text?.content || '').length;
+          applyStyleToRange(tObj.text, 0, len, { fontSize: nextSize });
+          if (tObj.text.boxMode === 'free' && !tObj.text.textPathId && Math.abs(tObj.text.arcAmount || 0) <= 1) {
+            const measured = layoutTextBox(tObj.text, tObj.transform.width, tObj.transform.height);
+            if (measured.totalHeight + 12 > tObj.transform.height) {
+              tObj.transform.height = Math.ceil(measured.totalHeight + 16);
+            }
+          }
+          changed = true;
+        });
+        if (changed) {
+          commitDoc(next, direction > 0 ? 'Aumentar fonte' : 'Diminuir fonte');
+        }
+      };
+
+      const keepTextFocus = (e) => {
+        if (textEdit) e.preventDefault();
+      };
+
+      textFontGroup = el(
+        'div',
+        {
+          className: isMobile ? 'quick-fab-group quick-fab-font-group is-mobile' : 'quick-fab-group quick-fab-font-group',
+          role: 'group',
+          'aria-label': 'Tamanho da fonte',
+        },
+        [
+          el(
+            'button',
+            {
+              type: 'button',
+              className: 'quick-fab-btn',
+              'data-quick-action': 'font-decrease',
+              disabled: !canDec,
+              title: 'Diminuir tamanho da fonte (Shift: -10)',
+              'aria-label': 'Diminuir tamanho da fonte',
+              onPointerDown: keepTextFocus,
+              onClick: (e) => applyFontStep(-1, Boolean(e.shiftKey)),
+            },
+            icon('minus', isMobile ? 16 : 14)
+          ),
+          el(
+            'span',
+            {
+              className: 'quick-fab-font-size font-mono-num',
+              title: isMixedSize ? 'Tamanhos mistos' : `Tamanho da fonte: ${numericSize}px`,
+            },
+            displaySize
+          ),
+          el(
+            'button',
+            {
+              type: 'button',
+              className: 'quick-fab-btn',
+              'data-quick-action': 'font-increase',
+              disabled: !canInc,
+              title: 'Aumentar tamanho da fonte (Shift: +10)',
+              'aria-label': 'Aumentar tamanho da fonte',
+              onPointerDown: keepTextFocus,
+              onClick: (e) => applyFontStep(1, Boolean(e.shiftKey)),
+            },
+            icon('plus', isMobile ? 16 : 14)
+          ),
+        ]
+      );
+    }
+
+    if (isMobile && textFontGroup) {
+      fabDock.classList.add('has-text-shortcut');
+      fabDock.append(
+        textFontGroup,
+        el('div', { className: 'canvas-fab-row' }, [quickGroup, fab])
+      );
+    } else {
+      if (textFontGroup) fabDock.appendChild(textFontGroup);
+      fabDock.append(quickGroup, fab);
+    }
 
     propsFloatingHost.appendChild(fabDock);
     renderRectQuickFab();
@@ -4485,6 +4704,7 @@ function bootstrapStudio() {
       el('div', { className: 'zoom-pill font-mono-num' }, [
         el('button', { title: 'Reduzir zoom (Ctrl+-)', onClick: () => stepZoom(1 / 1.25) }, '−'),
         el('button', {
+          className: 'zoom-pct-btn',
           style: { padding: '0 4px' },
           title: selectedIds.length > 0 ? 'Clique: Ajustar prancheta · Alt+Clique: Zoom na seleção' : 'Ajustar prancheta na tela (Ctrl+2)',
           onClick: (e) => {
@@ -4828,7 +5048,11 @@ function bootstrapStudio() {
             onUpdateEyedropperConfig: updateEyedropperConfig,
             onApplySampleProp: (prop) => {
               const tKind = prop.propKind === 'stroke' ? 'stroke' : prop.propKind === 'richTextBg' ? 'richTextBg' : 'fill';
-              applyColorToTarget(prop.rgba, { target: { kind: tKind, stopIndex: 0 }, commit: true, label: `Aplicar ${prop.label}`, fromEyedropper: true });
+              if (selectedIds.length === 0 && !textEdit) {
+                notify(`Cor ${prop.label} salva no histórico. Selecione um objeto para aplicar.`, 'info');
+              } else {
+                applyColorToTarget(prop.rgba, { target: { kind: tKind, stopIndex: 0 }, commit: true, label: `Aplicar ${prop.label}`, fromEyedropper: true });
+              }
               propertiesPanel.pushColorHistory(prop.rgba);
               mobileColorPicker.pushHistoryColor(prop.rgba);
             },

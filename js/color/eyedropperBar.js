@@ -116,12 +116,12 @@ export function buildEyedropperContextBar(ctx) {
         className: 'ed-live-badge',
         'data-active': String(hasSelection),
         title: hasSelection
-          ? 'A cor capturada é aplicada instantaneamente ao objeto selecionado'
-          : 'Selecione um objeto para aplicação instantânea',
+          ? 'Arraste para pré-visualizar na lupa e solte sobre a cor para aplicar'
+          : 'Selecione um objeto para aplicar a cor ao soltar',
       },
       [
         el('span', { className: 'ed-live-dot' }),
-        el('span', { className: 'ed-live-label' }, hasSelection ? 'Ao vivo' : 'Sem seleção'),
+        el('span', { className: 'ed-live-label' }, hasSelection ? 'Ao soltar' : 'Sem seleção'),
       ]
     ),
     el('div', { className: 'ed-top-actions' }, [

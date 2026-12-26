@@ -918,6 +918,218 @@ export function sampleWorldFallback(doc, worldPt, options = {}) {
  * Manages cached offscreen Canvas 2D composite rasterization per (doc reference, artboardId)
  * with zoom-aware high-DPI scaling, pixel-cell floor indexing, and async ready callbacks.
  */
+/**
+ * Normalizes average-mode kernel size to an odd integer >= 1 so sampling math,
+ * canvas footprint box, and loupe reticle always match pixel-for-pixel.
+ */
+export function normalizeSampleKernel(sampleSize = 5) {
+  const raw = Math.max(1, Math.round(Number(sampleSize) || 5));
+  return raw % 2 === 0 ? Math.max(1, raw - 1) : raw;
+}
+
+function readRgbaFromBuffer(data, width, height, px, py) {
+  if (!data || px < 0 || py < 0 || px >= width || py >= height) return null;
+  const idx = (py * width + px) * 4;
+  return {
+    r: data[idx],
+    g: data[idx + 1],
+    b: data[idx + 2],
+    a: clampAlpha(data[idx + 3] / 255),
+  };
+}
+
+function formatSampleHex(rgba) {
+  return formatHex(rgba, {
+    includeHash: true,
+    includeAlpha: (rgba?.a ?? 1) < 0.999,
+  });
+}
+
+/**
+ * Pure pixel-buffer point sampler used by createCompositeSampler and tests.
+ * Returns null if worldPt lies outside the raster dimensions.
+ */
+export function sampleRasterPoint(
+  imageData,
+  {
+    width,
+    height,
+    artX = 0,
+    artY = 0,
+    scaleX = 1,
+    scaleY = 1,
+    artBgRgba = { r: 255, g: 255, b: 255, a: 1 },
+    artName = 'Prancheta',
+    worldPt,
+    mode = 'visible',
+    sampleSize = 5,
+    preserveAlpha = false,
+  } = {}
+) {
+  const data = imageData?.data || imageData;
+  if (!data || !worldPt || !width || !height) return null;
+  const sx = scaleX || 1;
+  const sy = scaleY || 1;
+  const cellWorldSize = 1 / sx;
+  const cellWorldSizeY = 1 / sy;
+  const cx = Math.floor((worldPt.x - artX) * sx);
+  const cy = Math.floor((worldPt.y - artY) * sy);
+  if (cx < 0 || cy < 0 || cx >= width || cy >= height) return null;
+
+  const centerWorld = {
+    x: artX + (cx + 0.5) * cellWorldSize,
+    y: artY + (cy + 0.5) * cellWorldSizeY,
+  };
+
+  if (mode === 'average') {
+    const n = normalizeSampleKernel(sampleSize);
+    const half = Math.floor(n / 2);
+    let sumR = 0, sumG = 0, sumB = 0, sumA = 0, count = 0;
+    for (let dy = -half; dy <= half; dy++) {
+      for (let dx = -half; dx <= half; dx++) {
+        const p = readRgbaFromBuffer(data, width, height, cx + dx, cy + dy);
+        if (p) {
+          const comp = p.a <= 0.001
+            ? artBgRgba
+            : preserveAlpha
+            ? p
+            : blendRgbaOver(p, artBgRgba);
+          sumR += comp.r;
+          sumG += comp.g;
+          sumB += comp.b;
+          sumA += comp.a;
+          count++;
+        }
+      }
+    }
+    if (count > 0) {
+      const rgba = {
+        r: clampByte(sumR / count),
+        g: clampByte(sumG / count),
+        b: clampByte(sumB / count),
+        a: clampAlpha(sumA / count),
+      };
+      return {
+        rgba,
+        hex: formatSampleHex(rgba),
+        mode,
+        sampleSize: n,
+        cellWorldSize,
+        cellWorldSizeY,
+        scale: sx,
+        centerWorld,
+        pixelCoords: { x: cx, y: cy },
+        sourceLabel: `Média ${n}×${n}`,
+      };
+    }
+  }
+
+  const px = readRgbaFromBuffer(data, width, height, cx, cy);
+  if (!px) return null;
+
+  let finalRgba = px;
+  let label = mode === 'visible' ? 'Cor visível' : 'Pixel 1×1';
+  if (px.a <= 0.001) {
+    finalRgba = { ...artBgRgba };
+    label = artName || 'Prancheta';
+  } else if (!preserveAlpha && mode === 'visible') {
+    finalRgba = blendRgbaOver(px, artBgRgba);
+  }
+  return {
+    rgba: finalRgba,
+    hex: formatSampleHex(finalRgba),
+    mode,
+    sampleSize: 1,
+    cellWorldSize,
+    cellWorldSizeY,
+    scale: sx,
+    centerWorld,
+    pixelCoords: { x: cx, y: cy },
+    sourceLabel: label,
+  };
+}
+
+/**
+ * Pure pixel-buffer area sampler that composites transparent SVG raster pixels
+ * over the artboard background before averaging and palette extraction.
+ */
+export function sampleRasterArea(
+  imageData,
+  {
+    width,
+    height,
+    artX = 0,
+    artY = 0,
+    scaleX = 1,
+    scaleY = 1,
+    artBgRgba = { r: 255, g: 255, b: 255, a: 1 },
+    worldRect,
+    maxColors = 6,
+    threshold = 38,
+  } = {}
+) {
+  const data = imageData?.data || imageData;
+  if (!data || !worldRect || !width || !height) return null;
+  const sx = scaleX || 1;
+  const sy = scaleY || 1;
+  const minX = Math.min(worldRect.x1, worldRect.x2);
+  const maxX = Math.max(worldRect.x1, worldRect.x2);
+  const minY = Math.min(worldRect.y1, worldRect.y2);
+  const maxY = Math.max(worldRect.y1, worldRect.y2);
+
+  const rawX0 = Math.floor((minX - artX) * sx);
+  const rawY0 = Math.floor((minY - artY) * sy);
+  const rawX1 = Math.floor((maxX - artX) * sx);
+  const rawY1 = Math.floor((maxY - artY) * sy);
+  if (rawX1 < 0 || rawY1 < 0 || rawX0 >= width || rawY0 >= height) return null;
+
+  const xStart = Math.max(0, rawX0);
+  const yStart = Math.max(0, rawY0);
+  const xEnd = Math.min(width - 1, rawX1);
+  const yEnd = Math.min(height - 1, rawY1);
+  if (xEnd < xStart || yEnd < yStart) return null;
+
+  const spanW = Math.max(1, xEnd - xStart + 1);
+  const spanH = Math.max(1, yEnd - yStart + 1);
+  const step = Math.max(1, Math.floor(Math.max(spanW, spanH) / 96));
+
+  let sumR = 0, sumG = 0, sumB = 0, sumA = 0, count = 0;
+  const samples = [];
+  for (let py = yStart; py <= yEnd; py += step) {
+    for (let px = xStart; px <= xEnd; px += step) {
+      const p = readRgbaFromBuffer(data, width, height, px, py);
+      if (p) {
+        const comp = p.a <= 0.001 ? artBgRgba : blendRgbaOver(p, artBgRgba);
+        sumR += comp.r;
+        sumG += comp.g;
+        sumB += comp.b;
+        sumA += comp.a;
+        count++;
+        samples.push(comp);
+      }
+    }
+  }
+
+  if (count === 0) return null;
+
+  const rgba = {
+    r: clampByte(sumR / count),
+    g: clampByte(sumG / count),
+    b: clampByte(sumB / count),
+    a: clampAlpha(sumA / count),
+  };
+  const mid = { x: (minX + maxX) / 2, y: (minY + maxY) / 2 };
+  return {
+    rgba,
+    hex: formatSampleHex(rgba),
+    palette: quantizeAndExtractPalette(samples, { maxColors, threshold }),
+    pixelCount: count,
+    worldPt: mid,
+    centerWorld: mid,
+    sourceLabel: `Área (${Math.round(spanW / sx)}×${Math.round(spanH / sy)}px)`,
+  };
+}
+
 export function createCompositeSampler() {
   const cache = new Map(); // artboardId -> { docRef, updatedAt, scale, width, height, artX, artY, canvas, ctx, imageData, loading, callbacks }
 
@@ -1073,94 +1285,40 @@ export function createCompositeSampler() {
     if (!containingArt || !hasFreshRaster(entry, doc)) {
       const fb = sampleWorldFallback(doc, worldPt, { preserveAlpha, onReady });
       const fallbackCell = Math.max(0.25, 1 / Math.max(0.25, Number(zoom) || 1));
+      const rgba = { r: fb.r, g: fb.g, b: fb.b, a: fb.a };
       return {
-        rgba: { r: fb.r, g: fb.g, b: fb.b, a: fb.a },
-        hex: formatHex(fb, { includeHash: true }),
+        rgba,
+        hex: formatSampleHex(rgba),
         mode,
-        sampleSize,
+        sampleSize: mode === 'average' ? normalizeSampleKernel(sampleSize) : 1,
         cellWorldSize: fallbackCell,
         centerWorld: worldPt,
         sourceLabel: fb.sourceLabel,
       };
     }
 
-    const bgRgba = entry.artBgRgba || { r: 255, g: 255, b: 255, a: 1 };
-    const { px: cx, py: cy, scale, cellWorldSize, cellWorldSizeY } = worldToPixelIndex(entry, worldPt);
-    const centerWorld = {
-      x: entry.artX + (cx + 0.5) * cellWorldSize,
-      y: entry.artY + (cy + 0.5) * cellWorldSizeY,
-    };
-
-    if (mode === 'average') {
-      const n = Math.max(1, Number(sampleSize) || 5);
-      const half = Math.floor(n / 2);
-      let sumR = 0, sumG = 0, sumB = 0, sumA = 0, count = 0;
-      for (let dy = -half; dy <= half; dy++) {
-        for (let dx = -half; dx <= half; dx++) {
-          const p = readPixelFromEntry(entry, cx + dx, cy + dy);
-          if (p) {
-            const comp = p.a <= 0.001
-              ? bgRgba
-              : preserveAlpha
-              ? p
-              : blendRgbaOver(p, bgRgba);
-            sumR += comp.r;
-            sumG += comp.g;
-            sumB += comp.b;
-            sumA += comp.a;
-            count++;
-          }
-        }
-      }
-      if (count > 0) {
-        const rgba = {
-          r: clampByte(sumR / count),
-          g: clampByte(sumG / count),
-          b: clampByte(sumB / count),
-          a: clampAlpha(sumA / count),
-        };
-        return {
-          rgba,
-          hex: formatHex(rgba, { includeHash: true }),
-          mode,
-          sampleSize: n,
-          cellWorldSize,
-          scale,
-          centerWorld,
-          pixelCoords: { x: cx, y: cy },
-          sourceLabel: `Média ${n}×${n}`,
-        };
-      }
-    }
-
-    const px = readPixelFromEntry(entry, cx, cy);
-    if (px) {
-      let finalRgba = px;
-      let label = mode === 'visible' ? 'Cor visível' : 'Pixel 1×1';
-      if (px.a <= 0.001) {
-        finalRgba = { ...bgRgba };
-        label = containingArt.name || 'Prancheta';
-      } else if (!preserveAlpha && mode === 'visible') {
-        finalRgba = blendRgbaOver(px, bgRgba);
-      }
-      return {
-        rgba: finalRgba,
-        hex: formatHex(finalRgba, { includeHash: true }),
-        mode,
-        sampleSize: 1,
-        cellWorldSize,
-        scale,
-        centerWorld,
-        pixelCoords: { x: cx, y: cy },
-        sourceLabel: label,
-      };
-    }
+    const sampled = sampleRasterPoint(entry.imageData, {
+      width: entry.imageDataWidth || entry.width,
+      height: entry.imageDataHeight || entry.height,
+      artX: entry.artX,
+      artY: entry.artY,
+      scaleX: entry.imageDataScaleX || entry.scaleX || entry.scale || 1,
+      scaleY: entry.imageDataScaleY || entry.scaleY || entry.scale || 1,
+      artBgRgba: entry.artBgRgba || { r: 255, g: 255, b: 255, a: 1 },
+      artName: containingArt.name || 'Prancheta',
+      worldPt,
+      mode,
+      sampleSize,
+      preserveAlpha,
+    });
+    if (sampled) return sampled;
 
     const fb = sampleWorldFallback(doc, worldPt, { preserveAlpha, onReady });
     const fallbackCell = Math.max(0.25, 1 / Math.max(0.25, Number(zoom) || 1));
+    const rgba = { r: fb.r, g: fb.g, b: fb.b, a: fb.a };
     return {
-      rgba: { r: fb.r, g: fb.g, b: fb.b, a: fb.a },
-      hex: formatHex(fb, { includeHash: true }),
+      rgba,
+      hex: formatSampleHex(rgba),
       mode,
       sampleSize: 1,
       cellWorldSize: fallbackCell,
@@ -1181,59 +1339,30 @@ export function createCompositeSampler() {
       const rgba = { r: fb.r, g: fb.g, b: fb.b, a: fb.a };
       return {
         rgba,
-        hex: formatHex(rgba, { includeHash: true }),
+        hex: formatSampleHex(rgba),
         palette: quantizeAndExtractPalette([rgba], { maxColors, threshold }),
         pixelCount: 1,
+        worldPt: mid,
+        centerWorld: mid,
         sourceLabel: 'Área selecionada',
       };
     }
 
-    const sx = entry.imageDataScaleX || entry.scaleX || entry.scale || 1;
-    const sy = entry.imageDataScaleY || entry.scaleY || entry.scale || 1;
-    const w = entry.imageDataWidth || entry.width;
-    const h = entry.imageDataHeight || entry.height;
-    const xStart = Math.max(0, Math.floor((Math.min(worldRect.x1, worldRect.x2) - entry.artX) * sx));
-    const yStart = Math.max(0, Math.floor((Math.min(worldRect.y1, worldRect.y2) - entry.artY) * sy));
-    const xEnd = Math.min(w - 1, Math.floor((Math.max(worldRect.x1, worldRect.x2) - entry.artX) * sx));
-    const yEnd = Math.min(h - 1, Math.floor((Math.max(worldRect.y1, worldRect.y2) - entry.artY) * sy));
+    const area = sampleRasterArea(entry.imageData, {
+      width: entry.imageDataWidth || entry.width,
+      height: entry.imageDataHeight || entry.height,
+      artX: entry.artX,
+      artY: entry.artY,
+      scaleX: entry.imageDataScaleX || entry.scaleX || entry.scale || 1,
+      scaleY: entry.imageDataScaleY || entry.scaleY || entry.scale || 1,
+      artBgRgba: entry.artBgRgba || { r: 255, g: 255, b: 255, a: 1 },
+      worldRect,
+      maxColors,
+      threshold,
+    });
+    if (area) return area;
 
-    const spanW = Math.max(1, xEnd - xStart + 1);
-    const spanH = Math.max(1, yEnd - yStart + 1);
-    const step = Math.max(1, Math.floor(Math.max(spanW, spanH) / 96));
-
-    let sumR = 0, sumG = 0, sumB = 0, sumA = 0, count = 0;
-    const samples = [];
-    for (let py = yStart; py <= yEnd; py += step) {
-      for (let px = xStart; px <= xEnd; px += step) {
-        const p = readPixelFromEntry(entry, px, py);
-        if (p) {
-          sumR += p.r;
-          sumG += p.g;
-          sumB += p.b;
-          sumA += p.a;
-          count++;
-          samples.push(p);
-        }
-      }
-    }
-
-    if (count === 0) {
-      return sampleCanvasPoint(doc, mid, { zoom });
-    }
-
-    const rgba = {
-      r: clampByte(sumR / count),
-      g: clampByte(sumG / count),
-      b: clampByte(sumB / count),
-      a: clampAlpha(sumA / count),
-    };
-    return {
-      rgba,
-      hex: formatHex(rgba, { includeHash: true }),
-      palette: quantizeAndExtractPalette(samples, { maxColors, threshold }),
-      pixelCount: count,
-      sourceLabel: `Área (${Math.round(spanW / sx)}×${Math.round(spanH / sy)}px)`,
-    };
+    return sampleCanvasPoint(doc, mid, { zoom });
   }
 
   function readPixelGrid(doc, worldPt, radiusPx = 12, options = {}) {
@@ -1573,7 +1702,7 @@ export function createPrecisionLoupeOverlay(hostEl) {
 
       // Center sample reticle (1x1 or odd NxN centered strictly on middle cell)
       const kernel = captureMode === 'average'
-        ? Math.min(cellCount, Math.max(1, sampleSize % 2 === 0 ? sampleSize - 1 : sampleSize))
+        ? Math.min(cellCount, normalizeSampleKernel(sampleSize))
         : 1;
       const centerIdx = Math.floor(cellCount / 2);
       const halfK = Math.floor(kernel / 2);
@@ -1614,7 +1743,7 @@ export function createPrecisionLoupeOverlay(hostEl) {
       const cssRgba = `rgba(${r}, ${g}, ${b}, ${a ?? 1})`;
       swatchEl.style.background = cssRgba;
       ringEl.style.setProperty('--ed-live-color', cssRgba);
-      hexEl.textContent = sample.hex || formatHex(sample.rgba, { includeHash: true });
+      hexEl.textContent = sample.hex || formatSampleHex(sample.rgba);
       metaEl.textContent = (a ?? 1) < 0.999 ? `${r},${g},${b} · ${Math.round(a * 100)}%` : `${r}, ${g}, ${b}`;
       sourceEl.textContent = sample.sourceLabel || 'Cor visível';
     }

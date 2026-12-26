@@ -140,6 +140,7 @@ import {
   createPrecisionLoupeOverlay,
   findTopObjectAtWorldPoint,
   inspectVectorObjectAtClientPoint,
+  normalizeSampleKernel,
 } from '../color/eyedropperEngine.js';
 import { formatHex } from '../color/colorEngine.js';
 import { projectCursorOntoSegment, renderNodeEditingOverlay, renderSnapVisuals } from './nodeOverlay.js';
@@ -307,6 +308,12 @@ export function createSvgCanvas(callbacks) {
   let lastArtboardRenderKey = null;
   let lastGridRenderKey = null;
   let layersForceDirty = true;
+  let zoomSettleTimer = null;
+  let wheelRafId = null;
+  let pendingWheelZoomFactor = 1;
+  let pendingWheelZoomPt = null;
+  let pendingWheelPanDx = 0;
+  let pendingWheelPanDy = 0;
 
   // Real-time RAF coalescing state (never mutates or deep-clones doc per pointermove)
   const liveTransforms = new Map(); // objId -> transform override
@@ -2974,8 +2981,7 @@ export function createSvgCanvas(callbacks) {
         return;
       }
       drag = { kind: 'eyedropperPoint', isTouch };
-      const sample = updateEyedropperLoupe(e.clientX, e.clientY, world, true, e.altKey, isTouch);
-      if (sample) callbacks.onEyedropperSample?.(sample, false);
+      updateEyedropperLoupe(e.clientX, e.clientY, world, true, e.altKey, isTouch);
       return;
     }
 
@@ -3607,17 +3613,14 @@ export function createSvgCanvas(callbacks) {
 
   function handleEyedropperRasterReady() {
     if (state.activeTool !== 'eyedropper' || !eyedropperCursor || !state.doc) return;
-    const sample = updateEyedropperLoupe(
+    updateEyedropperLoupe(
       eyedropperCursor.clientX,
       eyedropperCursor.clientY,
       eyedropperCursor.worldPt,
-      true,
+      drag.kind !== 'eyedropperArea',
       eyedropperCursor.altKey,
       eyedropperCursor.isTouch
     );
-    if (sample && drag.kind === 'eyedropperPoint') {
-      callbacks.onEyedropperSample?.(sample, false);
-    }
   }
 
   function sampleEyedropperAt(clientX, clientY, worldPt, altKey = false) {
@@ -5108,8 +5111,7 @@ export function createSvgCanvas(callbacks) {
     }
 
     if (drag.kind === 'eyedropperPoint') {
-      const sample = updateEyedropperLoupe(ev.clientX, ev.clientY, world, true, ev.altKey, drag.isTouch || ev.isTouch);
-      if (sample) callbacks.onEyedropperSample?.(sample, false);
+      updateEyedropperLoupe(ev.clientX, ev.clientY, world, true, ev.altKey, drag.isTouch || ev.isTouch);
       return;
     }
 
@@ -5376,11 +5378,19 @@ export function createSvgCanvas(callbacks) {
       const rect = root.getBoundingClientRect();
       const insideCanvas =
         e.clientX >= rect.left && e.clientX <= rect.right && e.clientY >= rect.top && e.clientY <= rect.bottom;
+      let sample = null;
       if (insideCanvas) {
         const world = clientToWorld(e.clientX, e.clientY);
-        const sample = sampleEyedropperAt(e.clientX, e.clientY, world, e.altKey);
-        if (sample) callbacks.onEyedropperSample?.(sample, true);
+        sample = sampleEyedropperAt(e.clientX, e.clientY, world, e.altKey);
+      } else if (eyedropperCursor?.worldPt) {
+        sample = sampleEyedropperAt(
+          eyedropperCursor.clientX,
+          eyedropperCursor.clientY,
+          eyedropperCursor.worldPt,
+          eyedropperCursor.altKey
+        );
       }
+      if (sample) callbacks.onEyedropperSample?.(sample, true);
       if (finishedDrag.isTouch || state.isTouchLayout || e.pointerType === 'touch' || !insideCanvas) {
         eyedropperCursor = null;
         loupeOverlay.hide();
@@ -5391,18 +5401,34 @@ export function createSvgCanvas(callbacks) {
     }
 
     if (finishedDrag.kind === 'eyedropperArea') {
-      const x1 = Math.min(finishedDrag.startWorld.x, finishedDrag.currentWorld.x);
-      const y1 = Math.min(finishedDrag.startWorld.y, finishedDrag.currentWorld.y);
-      const x2 = Math.max(finishedDrag.startWorld.x, finishedDrag.currentWorld.x);
-      const y2 = Math.max(finishedDrag.startWorld.y, finishedDrag.currentWorld.y);
-      let sample;
-      if (x2 - x1 < 4 / state.zoom && y2 - y1 < 4 / state.zoom) {
-        sample = sampleEyedropperAt(e.clientX, e.clientY, finishedDrag.currentWorld, e.altKey);
-      } else {
-        sample = compositeSampler.sampleCanvasArea(doc, { x1, y1, x2, y2 }, { zoom: state.zoom });
+      const rect = root.getBoundingClientRect();
+      const insideCanvas =
+        e.clientX >= rect.left && e.clientX <= rect.right && e.clientY >= rect.top && e.clientY <= rect.bottom;
+      const startPt = finishedDrag.startWorld;
+      const endPt = finishedDrag.currentWorld || startPt;
+      if (startPt && endPt) {
+        const x1 = Math.min(startPt.x, endPt.x);
+        const y1 = Math.min(startPt.y, endPt.y);
+        const x2 = Math.max(startPt.x, endPt.x);
+        const y2 = Math.max(startPt.y, endPt.y);
+        let sample = null;
+        if (x2 - x1 < 4 / state.zoom && y2 - y1 < 4 / state.zoom) {
+          if (insideCanvas) {
+            sample = sampleEyedropperAt(e.clientX, e.clientY, endPt, e.altKey);
+          } else if (eyedropperCursor?.worldPt) {
+            sample = sampleEyedropperAt(
+              eyedropperCursor.clientX,
+              eyedropperCursor.clientY,
+              eyedropperCursor.worldPt,
+              eyedropperCursor.altKey
+            );
+          }
+        } else {
+          sample = compositeSampler.sampleCanvasArea(doc, { x1, y1, x2, y2 }, { zoom: state.zoom });
+        }
+        if (sample) callbacks.onEyedropperSample?.(sample, true);
       }
-      if (sample) callbacks.onEyedropperSample?.(sample, true);
-      if (finishedDrag.isTouch || state.isTouchLayout || e.pointerType === 'touch') {
+      if (finishedDrag.isTouch || state.isTouchLayout || e.pointerType === 'touch' || !insideCanvas) {
         eyedropperCursor = null;
         loupeOverlay.hide();
       }
@@ -5995,16 +6021,41 @@ export function createSvgCanvas(callbacks) {
     renderPreviewAndOverlays();
   };
 
+  const handleWindowBlur = () => {
+    activePointers.clear();
+    pinchStart = null;
+    ignoreSinglePointerUntilZero = false;
+    if (rafId !== null) {
+      window.cancelAnimationFrame(rafId);
+      rafId = null;
+    }
+    pendingMoveEvent = null;
+    if (drag.kind === 'eyedropperPoint' || drag.kind === 'eyedropperArea') {
+      eyedropperCursor = null;
+      loupeOverlay.hide();
+    } else if (drag.baseDoc) {
+      restoreDomFromBaseDoc(drag.baseDoc);
+    }
+    drag = { kind: 'none' };
+    if (activeInteractionTag) {
+      callbacks.onInteractionEnd?.(activeInteractionTag);
+      activeInteractionTag = null;
+    }
+    renderPreviewAndOverlays();
+  };
+
   window.addEventListener('pointermove', handlePointerMove);
   window.addEventListener('pointerup', handlePointerUp);
   window.addEventListener('pointercancel', handlePointerCancel);
+  window.addEventListener('blur', handleWindowBlur);
 
-  root.addEventListener('wheel', (e) => {
-    if (e.ctrlKey || e.metaKey) {
-      e.preventDefault();
-      callbacks.onInteractionPulse?.('zoom');
-      const factor = e.deltaY < 0 ? 1.12 : 1 / 1.12;
-      const screenPt = clientToSvgScreen(e.clientX, e.clientY);
+  const flushWheelFrame = () => {
+    wheelRafId = null;
+    if (pendingWheelZoomPt && Math.abs(pendingWheelZoomFactor - 1) > 1e-6) {
+      const factor = pendingWheelZoomFactor;
+      const screenPt = pendingWheelZoomPt;
+      pendingWheelZoomFactor = 1;
+      pendingWheelZoomPt = null;
       const nextVp = computeZoomAroundPoint({ zoom: state.zoom, pan: state.pan }, state.zoom * factor, screenPt);
       if (callbacks.onViewportChange) {
         callbacks.onViewportChange(nextVp, false);
@@ -6012,14 +6063,35 @@ export function createSvgCanvas(callbacks) {
         callbacks.onPanChange(nextVp.pan);
         callbacks.onZoomChange(nextVp.zoom);
       }
-    } else {
-      callbacks.onInteractionPulse?.('pan');
-      const nextPan = { x: state.pan.x - e.deltaX, y: state.pan.y - e.deltaY };
+      return;
+    }
+    if (pendingWheelPanDx !== 0 || pendingWheelPanDy !== 0) {
+      const dx = pendingWheelPanDx;
+      const dy = pendingWheelPanDy;
+      pendingWheelPanDx = 0;
+      pendingWheelPanDy = 0;
+      const nextPan = { x: state.pan.x - dx, y: state.pan.y - dy };
       if (callbacks.onViewportChange) {
         callbacks.onViewportChange({ zoom: state.zoom, pan: nextPan }, false);
       } else {
         callbacks.onPanChange(nextPan);
       }
+    }
+  };
+
+  root.addEventListener('wheel', (e) => {
+    if (e.ctrlKey || e.metaKey) {
+      e.preventDefault();
+      callbacks.onInteractionPulse?.('zoom');
+      pendingWheelZoomFactor *= e.deltaY < 0 ? 1.12 : 1 / 1.12;
+      pendingWheelZoomPt = clientToSvgScreen(e.clientX, e.clientY);
+    } else {
+      callbacks.onInteractionPulse?.('pan');
+      pendingWheelPanDx += e.deltaX;
+      pendingWheelPanDy += e.deltaY;
+    }
+    if (wheelRafId === null) {
+      wheelRafId = window.requestAnimationFrame(flushWheelFrame);
     }
   }, { passive: false });
 
@@ -6076,8 +6148,7 @@ export function createSvgCanvas(callbacks) {
           : { x: 200, y: 200 });
         const nextWorld = { x: basePt.x + dx, y: basePt.y + dy };
         const { clientX, clientY } = worldToClient(nextWorld);
-        const sample = updateEyedropperLoupe(clientX, clientY, nextWorld, true, e.altKey, false);
-        if (sample) callbacks.onEyedropperSample?.(sample, false);
+        updateEyedropperLoupe(clientX, clientY, nextWorld, true, e.altKey, false);
       } else if (e.key === 'Enter' && eyedropperCursor) {
         e.preventDefault();
         const sample = sampleEyedropperAt(eyedropperCursor.clientX, eyedropperCursor.clientY, eyedropperCursor.worldPt, e.altKey);
@@ -6131,7 +6202,9 @@ export function createSvgCanvas(callbacks) {
 
   function renderRulers() {
     const rs = getRulerSize();
-    const rulerKey = rs ? `${rs}|${state.zoom}|${state.pan.x}|${state.pan.y}` : '0';
+    const rulerKey = rs
+      ? `${rs}|${Math.round(state.zoom * 1000)}|${Math.round(state.pan.x * 2)}|${Math.round(state.pan.y * 2)}`
+      : '0';
     if (lastRulerKey === rulerKey) return;
     lastRulerKey = rulerKey;
 
@@ -6153,26 +6226,32 @@ export function createSvgCanvas(callbacks) {
     rulerCorner.style.height = `${rs}px`;
     syncLayerBoxGeometry(`${rs}px`, `${rs}px`, `calc(100% - ${rs}px)`, `calc(100% - ${rs}px)`);
 
-    const zoom = state.zoom;
-    const step = zoom < 0.35 ? 200 : zoom < 0.8 ? 100 : 50;
-    const minWorldX = Math.max(-1000, Math.floor(((-40 - state.pan.x) / zoom) / step) * step);
-    const maxWorldX = Math.min(4000, Math.ceil(((3000 - state.pan.x) / zoom) / step) * step);
+    const zoom = Math.max(0.01, state.zoom);
+    const vp = getViewportSize();
+    const maxScreenX = Math.max(200, vp.width + 60);
+    const maxScreenY = Math.max(200, vp.height + 60);
+    const step = zoom < 0.2 ? 400 : zoom < 0.35 ? 200 : zoom < 0.8 ? 100 : zoom < 3 ? 50 : zoom < 8 ? 20 : 10;
+
+    const minWorldX = Math.floor(((-40 - state.pan.x) / zoom) / step) * step;
+    const maxWorldX = Math.ceil(((maxScreenX - state.pan.x) / zoom) / step) * step;
+    const stepX = (maxWorldX - minWorldX) / step > 100 ? step * Math.ceil(((maxWorldX - minWorldX) / step) / 100) : step;
     const fragH = document.createDocumentFragment();
-    for (let x = minWorldX; x <= maxWorldX; x += step) {
+    for (let x = minWorldX; x <= maxWorldX; x += stepX) {
       const sx = x * zoom + state.pan.x;
-      if (sx < -40 || sx > 3000) continue;
+      if (sx < -40 || sx > maxScreenX) continue;
       fragH.appendChild(el('div', {
         style: { position: 'absolute', bottom: '0', left: `${sx}px`, borderLeft: '1px solid var(--ruler-tick)', height: '7px' },
       }, el('span', { className: 'font-mono-num', style: { fontSize: '9px', paddingLeft: '3px', position: 'relative', top: '-11px', opacity: '0.75' } }, x)));
     }
     rulerH.replaceChildren(fragH);
 
-    const minWorldY = Math.max(-1000, Math.floor(((-40 - state.pan.y) / zoom) / step) * step);
-    const maxWorldY = Math.min(4000, Math.ceil(((3000 - state.pan.y) / zoom) / step) * step);
+    const minWorldY = Math.floor(((-40 - state.pan.y) / zoom) / step) * step;
+    const maxWorldY = Math.ceil(((maxScreenY - state.pan.y) / zoom) / step) * step;
+    const stepY = (maxWorldY - minWorldY) / step > 100 ? step * Math.ceil(((maxWorldY - minWorldY) / step) / 100) : step;
     const fragV = document.createDocumentFragment();
-    for (let y = minWorldY; y <= maxWorldY; y += step) {
+    for (let y = minWorldY; y <= maxWorldY; y += stepY) {
       const sy = y * zoom + state.pan.y;
-      if (sy < -40 || sy > 3000) continue;
+      if (sy < -40 || sy > maxScreenY) continue;
       fragV.appendChild(el('div', {
         style: { position: 'absolute', right: '0', top: `${sy}px`, borderTop: '1px solid var(--ruler-tick)', width: '7px' },
       }, el('span', { className: 'font-mono-num', style: { fontSize: '9px', display: 'inline-block', transform: 'rotate(-90deg)', transformOrigin: 'left top', marginLeft: '2px', marginTop: '18px', opacity: '0.75' } }, y)));
@@ -6934,8 +7013,8 @@ export function createSvgCanvas(callbacks) {
         }
         gridG.appendChild(svgEl('defs', {}, [
           svgEl('pattern', { id: gid, width: w, height: h, x: ox, y: oy, patternUnits: 'userSpaceOnUse' }, [
-            subPaths.length > 0 ? svgEl('path', { d: subPaths.join(' '), fill: 'none', stroke: strokeSub, 'stroke-width': subSw }) : null,
-            svgEl('path', { d: `M ${w} 0 L 0 0 0 ${h}`, fill: 'none', stroke: strokeMain, 'stroke-width': sw }),
+            subPaths.length > 0 ? svgEl('path', { d: subPaths.join(' '), fill: 'none', stroke: strokeSub, 'stroke-width': 0.7, 'vector-effect': 'non-scaling-stroke' }) : null,
+            svgEl('path', { d: `M ${w} 0 L 0 0 0 ${h}`, fill: 'none', stroke: strokeMain, 'stroke-width': 1, 'vector-effect': 'non-scaling-stroke' }),
           ]),
         ]));
         gridG.appendChild(svgEl('rect', { x: activeArt.x, y: activeArt.y, width: activeArt.width, height: activeArt.height, fill: `url(#${gid})`, 'pointer-events': 'none' }));
@@ -6945,7 +7024,7 @@ export function createSvgCanvas(callbacks) {
         const h = g.spacingY;
         gridG.appendChild(svgEl('defs', {}, [
           svgEl('pattern', { id: gid, width: w, height: h, patternUnits: 'userSpaceOnUse', patternTransform: `translate(${ox}, ${oy}) rotate(${g.angle})` }, [
-            svgEl('path', { d: `M ${w} 0 L 0 0 0 ${h}`, fill: 'none', stroke: strokeMain, 'stroke-width': sw }),
+            svgEl('path', { d: `M ${w} 0 L 0 0 0 ${h}`, fill: 'none', stroke: strokeMain, 'stroke-width': 1, 'vector-effect': 'non-scaling-stroke' }),
           ]),
         ]));
         gridG.appendChild(svgEl('rect', { x: activeArt.x, y: activeArt.y, width: activeArt.width, height: activeArt.height, fill: `url(#${gid})`, 'pointer-events': 'none' }));
@@ -6962,7 +7041,8 @@ export function createSvgCanvas(callbacks) {
               d: `M 0 0 L ${pw} ${ph} M ${pw} 0 L 0 ${ph} M ${dx} 0 L ${dx} ${ph} M 0 ${dy} L ${dx} 0 L ${pw} ${dy} L ${dx} ${ph} Z`,
               fill: 'none',
               stroke: strokeMain,
-              'stroke-width': sw,
+              'stroke-width': 1,
+              'vector-effect': 'non-scaling-stroke',
             }),
           ]),
         ]));
@@ -6978,7 +7058,8 @@ export function createSvgCanvas(callbacks) {
               d: `M ${w / 2} 0 L ${w / 2} ${s * 0.5} L ${w} ${s} L ${w} ${s * 2} L ${w / 2} ${s * 2.5} L ${w / 2} ${h} M ${w / 2} ${s * 0.5} L 0 ${s} L 0 ${s * 2} L ${w / 2} ${s * 2.5}`,
               fill: 'none',
               stroke: strokeMain,
-              'stroke-width': sw,
+              'stroke-width': 1,
+              'vector-effect': 'non-scaling-stroke',
             }),
           ]),
         ]));
@@ -6989,11 +7070,11 @@ export function createSvgCanvas(callbacks) {
         const maxR = Math.hypot(activeArt.width, activeArt.height) / 2;
         const cg = svgEl('g', { 'pointer-events': 'none', opacity: 0.32 });
         for (let r = g.spacing; r <= maxR; r += g.spacing) {
-          cg.appendChild(svgEl('circle', { cx, cy, r, fill: 'none', stroke: '#8B5CF6', 'stroke-width': sw }));
+          cg.appendChild(svgEl('circle', { cx, cy, r, fill: 'none', stroke: '#8B5CF6', 'stroke-width': 1, 'vector-effect': 'non-scaling-stroke' }));
         }
         for (let i = 0; i < 12; i++) {
           const ang = (i / 12) * Math.PI * 2;
-          cg.appendChild(svgEl('line', { x1: cx, y1: cy, x2: cx + Math.cos(ang) * maxR, y2: cy + Math.sin(ang) * maxR, stroke: '#8B5CF6', 'stroke-width': sw }));
+          cg.appendChild(svgEl('line', { x1: cx, y1: cy, x2: cx + Math.cos(ang) * maxR, y2: cy + Math.sin(ang) * maxR, stroke: '#8B5CF6', 'stroke-width': 1, 'vector-effect': 'non-scaling-stroke' }));
         }
         gridG.appendChild(cg);
       } else {
@@ -7006,7 +7087,8 @@ export function createSvgCanvas(callbacks) {
               d: `M 0 0 L ${sp} 0 M 0 ${h} L ${sp} ${h} M 0 0 L ${sp / 2} ${h} L ${sp} 0 M ${sp / 2} ${h} L 0 ${h * 2} M ${sp / 2} ${h} L ${sp} ${h * 2}`,
               fill: 'none',
               stroke: strokeMain,
-              'stroke-width': sw,
+              'stroke-width': 1,
+              'vector-effect': 'non-scaling-stroke',
             }),
           ]),
         ]));
@@ -9687,7 +9769,7 @@ export function createSvgCanvas(callbacks) {
       const pt = eyedropperCursor.centerWorld || eyedropperCursor.worldPt;
       const cellW = eyedropperCursor.cellWorldSize || 1;
       const isAvg = cfg.captureMode === 'average';
-      const kernel = isAvg ? Math.max(1, (cfg.sampleSize || 5) % 2 === 0 ? (cfg.sampleSize || 5) - 1 : (cfg.sampleSize || 5)) : 1;
+      const kernel = isAvg ? normalizeSampleKernel(cfg.sampleSize || 5) : 1;
       const boxWorld = kernel * cellW;
       const halfBox = boxWorld / 2;
       const gap = Math.max(halfBox + 2 / zoom, 5 / zoom);
@@ -10274,6 +10356,7 @@ export function createSvgCanvas(callbacks) {
     const prevMode = state.nodeMode;
     const prevTool = state.activeTool;
     const prevKnifeCfg = state.knifeConfig;
+    const prevEyedropperCfg = state.eyedropperConfig;
     const prevDoc = state.doc;
     const prevLgRenderer = state.liquidGlassRenderer;
     const prevQualityLevel = state.renderQualityLevel;
@@ -10328,12 +10411,11 @@ export function createSvgCanvas(callbacks) {
     syncWorldLayerTransforms();
     renderRulers();
 
-    const isPanOnly =
+    const isViewportOnly =
       !fastTransformOnly &&
       !layersForceDirty &&
       layersG.childNodes.length > 0 &&
       state.doc === prevState.doc &&
-      state.zoom === prevState.zoom &&
       state.activeTool === prevState.activeTool &&
       state.nodeMode === prevState.nodeMode &&
       state.selectedIds === prevState.selectedIds &&
@@ -10362,10 +10444,54 @@ export function createSvgCanvas(callbacks) {
       state.liquidGlassRenderer === prevState.liquidGlassRenderer &&
       state.waterDropShowHandles === prevState.waterDropShowHandles;
 
-    if (isPanOnly) {
+    if (isViewportOnly && state.zoom === prevState.zoom) {
       drawGlassLayerNow(false);
       if (state.textEdit) syncTextInputFromState();
       return;
+    }
+
+    if (isViewportOnly && state.zoom !== prevState.zoom) {
+      drawGlassLayerNow(true);
+      if (state.textEdit) syncTextInputFromState();
+      if (zoomSettleTimer !== null) window.clearTimeout(zoomSettleTimer);
+      zoomSettleTimer = window.setTimeout(() => {
+        zoomSettleTimer = null;
+        if (!state.doc) return;
+        const artMode = state.activeTool === 'artboard' ? 2 : state.activeTool === 'select' ? 1 : 0;
+        renderArtboards();
+        lastArtboardRenderKey = {
+          doc: state.doc,
+          zoom: state.zoom,
+          artToolMode: artMode,
+          liveArtboards,
+        };
+        const hasDashedGridOverlay =
+          (state.doc.guides && state.doc.guides.length > 0) ||
+          (state.activeTool === 'pencil' && state.doc.symmetryMode !== 'none');
+        if (hasDashedGridOverlay) {
+          renderGridAndSymmetry();
+          lastGridRenderKey = {
+            doc: state.doc,
+            zoom: state.zoom,
+            isPencil: state.activeTool === 'pencil',
+          };
+        }
+        if (snapGuides.length > 0 || snapIndicators.length > 0 || snapG.childNodes.length > 0) {
+          renderSnapGuides();
+        }
+        if (state.activeTool === 'eyedropper') {
+          const activeArt = state.doc.artboards.find((a) => a.id === state.doc.activeArtboardId) || state.doc.artboards[0];
+          if (activeArt) compositeSampler.ensureArtboardRaster(state.doc, activeArt, { zoom: state.zoom, onReady: handleEyedropperRasterReady });
+        }
+        renderPreviewAndOverlays();
+        drawGlassLayerNow(false);
+      }, 110);
+      return;
+    }
+
+    if (zoomSettleTimer !== null) {
+      window.clearTimeout(zoomSettleTimer);
+      zoomSettleTimer = null;
     }
 
     updateSvgCursor();
@@ -10425,11 +10551,14 @@ export function createSvgCanvas(callbacks) {
     }
 
     const isPencilTool = state.activeTool === 'pencil';
+    const hasZoomDependentGridOverlay =
+      (state.doc.guides && state.doc.guides.length > 0) ||
+      (isPencilTool && state.doc.symmetryMode !== 'none');
     if (
       !lastGridRenderKey ||
       lastGridRenderKey.doc !== state.doc ||
-      lastGridRenderKey.zoom !== state.zoom ||
-      lastGridRenderKey.isPencil !== isPencilTool
+      lastGridRenderKey.isPencil !== isPencilTool ||
+      (hasZoomDependentGridOverlay && lastGridRenderKey.zoom !== state.zoom)
     ) {
       renderGridAndSymmetry();
       lastGridRenderKey = {
@@ -10499,6 +10628,16 @@ export function createSvgCanvas(callbacks) {
     if (state.activeTool === 'eyedropper' && state.doc) {
       const activeArt = state.doc.artboards.find((a) => a.id === state.doc.activeArtboardId) || state.doc.artboards[0];
       if (activeArt) compositeSampler.ensureArtboardRaster(state.doc, activeArt, { zoom: state.zoom, onReady: handleEyedropperRasterReady });
+      if (prevEyedropperCfg !== state.eyedropperConfig && eyedropperCursor) {
+        updateEyedropperLoupe(
+          eyedropperCursor.clientX,
+          eyedropperCursor.clientY,
+          eyedropperCursor.worldPt,
+          drag.kind !== 'eyedropperArea',
+          eyedropperCursor.altKey,
+          eyedropperCursor.isTouch
+        );
+      }
     }
     if (state.activeTool === 'objectCutter') {
       updateObjectCutterPreview(true);
@@ -10584,6 +10723,7 @@ export function createSvgCanvas(callbacks) {
       window.removeEventListener('pointermove', handlePointerMove);
       window.removeEventListener('pointerup', handlePointerUp);
       window.removeEventListener('pointercancel', handlePointerCancel);
+      window.removeEventListener('blur', handleWindowBlur);
       window.removeEventListener('keydown', handleKeyDown);
       window.removeEventListener('keyup', handleKeyUp);
     },

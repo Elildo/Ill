@@ -170,6 +170,7 @@ export function openPixelStudioModal({ doc, artboard, onInsertObjects, onNotify 
   let strokeSnapshot = null;
   let isDrawing = false;
   let isPanning = false;
+  let isEyedropperSampling = false;
   let panStartScreen = null;
   let panStartOffset = null;
 
@@ -316,7 +317,13 @@ export function openPixelStudioModal({ doc, artboard, onInsertObjects, onNotify 
     }
     if (coordLabelEl) {
       if (hoverCell && hoverCell.x >= 0 && hoverCell.y >= 0 && hoverCell.x < gridW && hoverCell.y < gridH) {
-        coordLabelEl.textContent = `X ${hoverCell.x} · Y ${hoverCell.y}`;
+        if (activeTool === 'eyedropper') {
+          const px = getPixel(buf, hoverCell.x, hoverCell.y);
+          const colorInfo = px.a > 0 ? rgbaToHex(px) : 'Transparente';
+          coordLabelEl.textContent = `X ${hoverCell.x} · Y ${hoverCell.y} · ${colorInfo}`;
+        } else {
+          coordLabelEl.textContent = `X ${hoverCell.x} · Y ${hoverCell.y}`;
+        }
       } else {
         coordLabelEl.textContent = `${gridW}×${gridH}`;
       }
@@ -1351,6 +1358,7 @@ export function openPixelStudioModal({ doc, artboard, onInsertObjects, onNotify 
       renderCanvas();
     }
     isDrawing = false;
+    isEyedropperSampling = false;
     strokeSnapshot = null;
     dragStartCell = null;
     dragCurrentCell = null;
@@ -1394,15 +1402,8 @@ export function openPixelStudioModal({ doc, artboard, onInsertObjects, onNotify 
     updateHud();
 
     if (activeTool === 'eyedropper') {
-      if (cell.inside) {
-        const picked = getPixel(buf, cell.x, cell.y);
-        if (picked.a > 0) {
-          setActiveColor(picked, true);
-          activeTool = 'pencil';
-          renderToolRail();
-          notify(`Cor capturada: ${rgbaToHex(picked)}`, 'info');
-        }
-      }
+      isEyedropperSampling = true;
+      renderCanvas();
       return;
     }
 
@@ -1504,6 +1505,24 @@ export function openPixelStudioModal({ doc, artboard, onInsertObjects, onNotify 
       panStartScreen = null;
       panStartOffset = null;
       canvasEl.style.cursor = spaceHeld ? 'grab' : 'crosshair';
+      return;
+    }
+
+    if (isEyedropperSampling) {
+      isEyedropperSampling = false;
+      const cell = clientToCell(e.clientX, e.clientY);
+      hoverCell = cell;
+      updateHud();
+      if (cell.inside) {
+        const picked = getPixel(buf, cell.x, cell.y);
+        if (picked.a > 0) {
+          setActiveColor(picked, true);
+          activeTool = 'pencil';
+          renderToolRail();
+          notify(`Cor capturada: ${rgbaToHex(picked)}`, 'info');
+        }
+      }
+      renderCanvas();
       return;
     }
 
@@ -1618,7 +1637,7 @@ export function openPixelStudioModal({ doc, artboard, onInsertObjects, onNotify 
     window.removeEventListener('keydown', handleKeyDown, true);
     window.removeEventListener('keyup', handleKeyUp, true);
     window.removeEventListener('pointerup', handlePointerUp, true);
-    window.removeEventListener('pointercancel', handlePointerUp, true);
+    window.removeEventListener('pointercancel', handlePointerCancel, true);
     resizeObserver?.disconnect();
     backdrop.remove();
   }
@@ -1658,8 +1677,33 @@ export function openPixelStudioModal({ doc, artboard, onInsertObjects, onNotify 
   canvasEl.addEventListener('wheel', handleWheel, { passive: false });
   canvasEl.addEventListener('contextmenu', (e) => e.preventDefault());
 
+  function handlePointerCancel(e) {
+    activePointers.delete(e.pointerId);
+    if (activePointers.size === 0) {
+      pinchBlockedUntilZero = false;
+    }
+    if (isEyedropperSampling) {
+      isEyedropperSampling = false;
+      hoverCell = null;
+      updateHud();
+      renderCanvas();
+      return;
+    }
+    if (isPanning) {
+      isPanning = false;
+      panStartScreen = null;
+      panStartOffset = null;
+      canvasEl.style.cursor = spaceHeld ? 'grab' : 'crosshair';
+      return;
+    }
+    if (isDrawing) {
+      abortStrokeForPinch();
+      renderCanvas();
+    }
+  }
+
   window.addEventListener('pointerup', handlePointerUp, true);
-  window.addEventListener('pointercancel', handlePointerUp, true);
+  window.addEventListener('pointercancel', handlePointerCancel, true);
   window.addEventListener('keydown', handleKeyDown, true);
   window.addEventListener('keyup', handleKeyUp, true);
 

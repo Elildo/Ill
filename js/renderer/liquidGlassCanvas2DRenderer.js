@@ -548,9 +548,9 @@ export class LiquidGlassCanvas2DRenderer {
         if (cfg.shadowOpacity > 0.01) {
           targetCtx.save();
           targetCtx.shadowColor = `rgba(2,6,23,${cfg.shadowOpacity.toFixed(3)})`;
-          targetCtx.shadowBlur = Math.max(0, cfg.shadowBlur * zoom * dpr);
+          targetCtx.shadowBlur = Math.min(64, Math.max(0, cfg.shadowBlur * zoom * dpr));
           targetCtx.shadowOffsetX = 0;
-          targetCtx.shadowOffsetY = cfg.shadowOffsetY * zoom * dpr;
+          targetCtx.shadowOffsetY = Math.max(-96, Math.min(96, cfg.shadowOffsetY * zoom * dpr));
           targetCtx.drawImage(wc, lb.minX, lb.minY, lb.width, lb.height);
           targetCtx.restore();
         } else {

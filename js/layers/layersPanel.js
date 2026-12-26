@@ -111,15 +111,43 @@ export function createLayersPanel(callbacks) {
     return `layers:${state.isMobile ? 'mobile' : (state.dockPosition || 'bottom')}`;
   }
 
+  let quickBarOpen = true;
+
   const searchInput = el('input', {
     type: 'text',
-    placeholder: 'Buscar por nome, tipo, cor, estado...',
+    placeholder: 'Buscar nome, tipo, cor...',
     className: 'layers-search-input',
     onInput: (e) => {
       searchQuery = e.target.value;
+      searchClearBtn.style.display = searchQuery ? 'inline-flex' : 'none';
       renderTree();
     },
   });
+
+  const searchClearBtn = el(
+    'button',
+    {
+      type: 'button',
+      className: 'layers-search-clear',
+      title: 'Limpar busca',
+      'aria-label': 'Limpar busca',
+      style: { display: 'none' },
+      onClick: () => {
+        searchQuery = '';
+        searchInput.value = '';
+        searchClearBtn.style.display = 'none';
+        searchInput.focus();
+        renderTree();
+      },
+    },
+    icon('close', 12)
+  );
+
+  const searchBox = el('div', { className: 'layers-search-box' }, [
+    icon('search', 13),
+    searchInput,
+    searchClearBtn,
+  ]);
 
   const filterSelect = el(
     'select',
@@ -134,7 +162,24 @@ export function createLayersPanel(callbacks) {
     QUICK_FILTERS.map(([val, label]) => el('option', { value: val }, label))
   );
 
-  searchRow.append(icon('search', 14), searchInput, filterSelect);
+  const quickToggleBtn = el(
+    'button',
+    {
+      type: 'button',
+      className: 'layers-quick-toggle',
+      'data-open': String(quickBarOpen),
+      title: 'Mostrar/ocultar ações rápidas de seleção, visibilidade e bloqueio',
+      'aria-label': 'Ações rápidas',
+      onClick: () => {
+        quickBarOpen = !quickBarOpen;
+        quickToggleBtn.setAttribute('data-open', String(quickBarOpen));
+        quickActionsRow.classList.toggle('hidden', !quickBarOpen);
+      },
+    },
+    icon('filter', 13)
+  );
+
+  searchRow.append(searchBox, filterSelect, quickToggleBtn);
   root.append(isolationBanner, headerBar, toolbar, searchRow, quickActionsRow, treeViewport, batchBar, propsStrip);
 
   const illayerInput = el('input', {
@@ -397,17 +442,17 @@ export function createLayersPanel(callbacks) {
     const artObjsCount = Object.values(doc.objects || {}).filter((o) => o.artboardId === doc.activeArtboardId).length;
 
     headerBar.innerHTML = '';
-    const titleGroup = el('div', { style: { display: 'flex', alignItems: 'center', gap: '8px', minWidth: '0' } }, [
-      el('span', { style: { fontWeight: '700', fontSize: '12px', color: 'var(--text-primary)' } }, 'Camadas'),
-      el('span', { className: 'font-mono-num', style: { fontSize: '11px', color: 'var(--text-muted)' } }, `${artLayers.length} cam · ${artObjsCount} obj`),
+    const titleGroup = el('div', { className: 'layers-header-title' }, [
+      el('span', { className: 'layers-header-name' }, 'Camadas'),
+      el('span', { className: 'layers-header-count font-mono-num' }, `${artLayers.length} cam · ${artObjsCount} obj`),
     ]);
 
-    const rightBtns = el('div', { style: { display: 'flex', alignItems: 'center', gap: '4px' } }, [
+    const rightBtns = el('div', { className: 'layers-header-actions' }, [
       el(
         'button',
         {
+          type: 'button',
           className: `icon-btn ${state.showThumbnails ? 'active' : ''}`,
-          style: { width: '26px', height: '26px', color: state.showThumbnails ? 'var(--accent-bright)' : undefined },
           title: state.showThumbnails ? 'Ocultar miniaturas' : 'Exibir miniaturas',
           onClick: () => callbacks.onToggleThumbnails?.(),
         },
@@ -422,8 +467,8 @@ export function createLayersPanel(callbacks) {
         el(
           'button',
           {
+            type: 'button',
             className: 'icon-btn',
-            style: { width: '26px', height: '26px' },
             title: posLabels[state.dockPosition] || 'Alterar posição do painel',
             onClick: () => callbacks.onChangeDockPosition(nextPos),
           },
@@ -431,6 +476,22 @@ export function createLayersPanel(callbacks) {
         )
       );
     }
+
+    rightBtns.appendChild(
+      el(
+        'button',
+        {
+          type: 'button',
+          className: 'studio-btn primary layers-add-layer-btn',
+          title: 'Nova camada principal',
+          onClick: () => {
+            const res = createNewLayer(doc);
+            callbacks.onCommitDoc(res.nextDoc, res.label);
+          },
+        },
+        [icon('plus', 13), 'Camada']
+      )
+    );
 
     headerBar.append(titleGroup, rightBtns);
   }
@@ -444,31 +505,21 @@ export function createLayersPanel(callbacks) {
       el(
         'button',
         {
-          className: 'studio-btn primary',
-          title: 'Nova camada principal',
-          onClick: () => {
-            const res = createNewLayer(doc);
-            callbacks.onCommitDoc(res.nextDoc, res.label);
-          },
-        },
-        [icon('plus', 14), 'Camada']
-      ),
-      el(
-        'button',
-        {
-          className: 'studio-btn',
+          type: 'button',
+          className: 'layers-tool-btn',
           title: 'Nova subcamada dentro da camada ativa',
           onClick: () => {
             const res = createNewLayer(doc, { parentLayerId: doc.activeLayerId || doc.layers[0]?.id });
             callbacks.onCommitDoc(res.nextDoc, res.label);
           },
         },
-        [icon('sublayer', 14), 'Subcamada']
+        [icon('sublayer', 13), 'Subcamada']
       ),
       el(
         'button',
         {
-          className: 'studio-btn',
+          type: 'button',
+          className: 'layers-tool-btn',
           title: state.selectedIds.length > 0 ? 'Agrupar seleção (Ctrl+G)' : 'Criar grupo vazio',
           onClick: () => {
             const res = groupObjects(doc, state.selectedIds);
@@ -478,12 +529,13 @@ export function createLayersPanel(callbacks) {
             }
           },
         },
-        [icon('group', 14), 'Grupo']
+        [icon('group', 13), 'Grupo']
       ),
       el(
         'button',
         {
-          className: 'studio-btn',
+          type: 'button',
+          className: 'layers-tool-btn',
           title: 'Criar máscara de recorte (2+ objetos)',
           onClick: () => {
             if (state.selectedIds.length < 2) {
@@ -498,12 +550,13 @@ export function createLayersPanel(callbacks) {
             }
           },
         },
-        [icon('mask', 14), 'Máscara']
+        [icon('mask', 13), 'Máscara']
       ),
       el(
         'button',
         {
-          className: 'studio-btn',
+          type: 'button',
+          className: 'layers-tool-btn',
           title: 'Organização inteligente, ordenação, renomeação em lote e diagnóstico',
           onClick: () => {
             openAutoOrgModal(doc, state.selectedIds, {
@@ -512,16 +565,17 @@ export function createLayersPanel(callbacks) {
             });
           },
         },
-        [icon('wand', 14), 'Organizar']
+        [icon('wand', 13), 'Organizar']
       ),
       el(
         'button',
         {
-          className: 'studio-btn',
+          type: 'button',
+          className: 'layers-tool-btn subtle',
           title: 'Importar arquivo .illayer',
           onClick: () => illayerInput.click(),
         },
-        [icon('upload', 14), '.illayer']
+        [icon('upload', 12), '.illayer']
       )
     );
   }
@@ -844,15 +898,19 @@ export function createLayersPanel(callbacks) {
       : item.kind === 'group' && (item.childIds?.length || 0) > 0;
     const hasDescendantSelection = !item.expanded && hasChildren && hasSelectedDescendant(doc, kind, item.id, selectedIdSet);
 
+    const layerColor = isLayer ? (item.color || '#8B5CF6') : null;
     const row = el('div', {
-      className: `layer-tree-row ${isLayer ? 'is-layer' : 'is-object'} ${state.isMobile ? 'is-mobile' : ''}`,
+      className: `layer-tree-row ${isLayer ? (isSublayer ? 'is-layer is-sublayer' : 'is-layer') : 'is-object'} ${state.isMobile ? 'is-mobile' : ''}`,
       draggable: state.isMobile || editingTarget?.id === item.id ? 'false' : 'true',
       'data-kind': kind,
       'data-id': item.id,
       'data-selected': String(isSelected),
       'data-has-selected-descendant': String(hasDescendantSelection),
       'data-dimmed': String(!effVisible),
-      style: { paddingLeft: `${8 + depth * 14}px` },
+      style: {
+        paddingLeft: `${10 + depth * 14}px`,
+        ...(layerColor ? { '--layer-color': layerColor } : {}),
+      },
       onDragstart: (e) => {
         dragSource = { kind, id: item.id };
         e.dataTransfer?.setData('text/plain', item.id);
@@ -960,14 +1018,27 @@ export function createLayersPanel(callbacks) {
     row.addEventListener('pointerup', cancelLongPress);
     row.addEventListener('pointercancel', cancelLongPress);
 
+    // 0. Hierarchy guide lines for nested rows
+    if (depth > 0) {
+      for (let g = 0; g < depth; g++) {
+        row.appendChild(
+          el('span', {
+            className: 'layer-indent-guide',
+            style: { left: `${10 + g * 14 + 7}px` },
+          })
+        );
+      }
+    }
+
     // 1. Expand Chevron
     if (hasChildren || isLayer) {
       row.appendChild(
         el(
           'button',
           {
+            type: 'button',
             className: 'layer-chevron-btn',
-            style: { opacity: hasChildren ? '1' : '0.25' },
+            style: { opacity: hasChildren ? '1' : '0.2' },
             title: item.expanded ? 'Recolher' : 'Expandir',
             onClick: (e) => {
               e.stopPropagation();
@@ -985,7 +1056,7 @@ export function createLayersPanel(callbacks) {
         )
       );
     } else {
-      row.appendChild(el('span', { style: { width: '18px', flexShrink: '0' } }));
+      row.appendChild(el('span', { style: { width: '17px', flexShrink: '0' } }));
     }
 
     // 1b. Individual Multi-Selection Checkbox Button (Objects only)
@@ -1022,27 +1093,37 @@ export function createLayersPanel(callbacks) {
               callbacks.onSelectIds(nextIds);
             },
           },
-          el('span', { className: 'layer-select-box' }, isSelected ? icon('check', state.isMobile ? 13 : 11) : null)
+          el('span', { className: 'layer-select-box' }, isSelected ? icon('check', state.isMobile ? 13 : 10) : null)
         )
       );
     }
 
-    // 2. Layer color tag
+    // 2. Layer color swatch dot (wrapping native color input)
     if (isLayer) {
+      const swatchColor = item.color || '#8B5CF6';
       row.appendChild(
-        el('input', {
-          type: 'color',
-          value: item.color || '#8B5CF6',
-          className: 'layer-color-dot',
-          title: 'Cor da camada',
-          onClick: (e) => e.stopPropagation(),
-          onChange: (e) => {
-            const next = cloneDeep(doc);
-            const l = next.layers.find((x) => x.id === item.id);
-            if (l) l.color = e.target.value;
-            callbacks.onCommitDoc(next, 'Alterar cor da camada');
+        el(
+          'label',
+          {
+            className: 'layer-color-swatch',
+            style: { backgroundColor: swatchColor },
+            title: 'Cor da camada',
+            onClick: (e) => e.stopPropagation(),
           },
-        })
+          el('input', {
+            type: 'color',
+            value: swatchColor,
+            className: 'layer-color-dot',
+            'aria-label': `Cor da camada ${item.name}`,
+            onClick: (e) => e.stopPropagation(),
+            onChange: (e) => {
+              const next = cloneDeep(doc);
+              const l = next.layers.find((x) => x.id === item.id);
+              if (l) l.color = e.target.value;
+              callbacks.onCommitDoc(next, 'Alterar cor da camada');
+            },
+          })
+        )
       );
     }
 
@@ -1059,8 +1140,10 @@ export function createLayersPanel(callbacks) {
         ? 'text'
         : item.kind === 'image'
         ? 'image'
+        : item.kind === 'video'
+        ? 'film'
         : 'rect';
-      row.appendChild(el('span', { style: { display: 'inline-flex', color: 'var(--text-secondary)', flexShrink: '0' } }, icon(typeIc, 13)));
+      row.appendChild(el('span', { className: 'layer-type-icon' }, icon(typeIc, 13)));
     }
 
     // 4. Name & Inline Metadata
@@ -1155,11 +1238,14 @@ export function createLayersPanel(callbacks) {
       el(
         'button',
         {
+          type: 'button',
           className: `icon-btn ${state.isMobile ? 'touch-target' : ''}`,
+          'data-sticky': String(!effVisible || parentHidden),
           style: {
-            width: state.isMobile ? '36px' : '24px',
-            height: state.isMobile ? '36px' : '24px',
-            opacity: effVisible ? '0.85' : parentHidden ? '0.32' : '0.45',
+            width: state.isMobile ? '36px' : '22px',
+            height: state.isMobile ? '36px' : '22px',
+            opacity: effVisible ? undefined : parentHidden ? '0.45' : '0.82',
+            color: !effVisible && !parentHidden ? 'var(--text-muted)' : undefined,
           },
           title: parentHidden ? 'Oculto por camada/grupo pai (visibilidade própria ativa)' : item.visible !== false ? 'Ocultar' : 'Mostrar',
           onClick: (e) => {
@@ -1178,16 +1264,19 @@ export function createLayersPanel(callbacks) {
       )
     );
 
+    const isAnyLocked = Boolean(effLock.locked || hasGranularLock);
     controls.appendChild(
       el(
         'button',
         {
+          type: 'button',
           className: `icon-btn ${state.isMobile ? 'touch-target' : ''}`,
+          'data-sticky': String(isAnyLocked),
           style: {
-            width: state.isMobile ? '36px' : '24px',
-            height: state.isMobile ? '36px' : '24px',
-            color: effLock.locked || hasGranularLock ? 'var(--warning)' : undefined,
-            opacity: effLock.locked || hasGranularLock ? (parentLocked ? '0.6' : '1') : '0.42',
+            width: state.isMobile ? '36px' : '22px',
+            height: state.isMobile ? '36px' : '22px',
+            color: isAnyLocked ? 'var(--warning)' : undefined,
+            opacity: isAnyLocked ? (parentLocked ? '0.68' : '1') : undefined,
           },
           title: parentLocked
             ? 'Bloqueado por camada/grupo pai'
@@ -1208,7 +1297,7 @@ export function createLayersPanel(callbacks) {
             callbacks.onCommitDoc(next, 'Alternar bloqueio');
           },
         },
-        icon(effLock.locked || hasGranularLock ? 'lock' : 'unlock', state.isMobile ? 15 : 13)
+        icon(isAnyLocked ? 'lock' : 'unlock', state.isMobile ? 15 : 13)
       )
     );
 
@@ -1277,8 +1366,10 @@ export function createLayersPanel(callbacks) {
       el(
         'button',
         {
+          type: 'button',
           className: `icon-btn ${state.isMobile ? 'touch-target' : ''}`,
-          style: { width: state.isMobile ? '36px' : '24px', height: state.isMobile ? '36px' : '24px', opacity: '0.75' },
+          'data-sticky': 'false',
+          style: { width: state.isMobile ? '36px' : '22px', height: state.isMobile ? '36px' : '22px' },
           title: 'Mais opções',
           onClick: (e) => {
             e.stopPropagation();
@@ -1305,8 +1396,31 @@ export function createLayersPanel(callbacks) {
     const paintVisibleWindow = () => {
       treeViewport.innerHTML = '';
       if (flatRows.length === 0) {
+        const hasFilter = searchQuery.trim().length > 0 || quickFilter !== 'all';
         treeViewport.appendChild(
-          el('div', { style: { padding: '20px 12px', textAlign: 'center', color: 'var(--text-muted)', fontSize: '12px' } }, 'Nenhum item encontrado com este filtro.')
+          el('div', { className: 'layers-empty-state' }, [
+            icon('layers', 24),
+            el('div', null, hasFilter ? 'Nenhum item encontrado com este filtro.' : 'Nenhuma camada nesta prancheta.'),
+            hasFilter
+              ? el(
+                  'button',
+                  {
+                    type: 'button',
+                    className: 'studio-btn',
+                    style: { height: '28px', padding: '0 12px', fontSize: '11px' },
+                    onClick: () => {
+                      searchQuery = '';
+                      quickFilter = 'all';
+                      searchInput.value = '';
+                      filterSelect.value = 'all';
+                      searchClearBtn.style.display = 'none';
+                      renderTree();
+                    },
+                  },
+                  'Limpar filtro'
+                )
+              : null,
+          ].filter(Boolean))
         );
         return;
       }
@@ -1437,13 +1551,14 @@ export function createLayersPanel(callbacks) {
       const isMixedBlend = blends.size > 1;
       const opVal = isMixedOp ? 100 : Array.from(opacities)[0];
 
-      const opSpan = el('span', { className: 'font-mono-num', style: { fontSize: '11px', minWidth: '34px' } }, isMixedOp ? 'Misto' : `${opVal}%`);
+      const opSpan = el('span', { className: 'font-mono-num layers-props-val' }, isMixedOp ? 'Misto' : `${opVal}%`);
       const opSlider = el('input', {
         type: 'range',
         min: '0',
         max: '100',
         value: opVal,
-        style: { width: '74px', accentColor: 'var(--accent-primary)' },
+        className: 'layers-props-slider',
+        'aria-label': 'Opacidade da seleção',
         onInput: (e) => { opSpan.textContent = `${e.target.value}%`; },
         onChange: (e) => {
           const next = cloneDeep(doc);
@@ -1457,7 +1572,7 @@ export function createLayersPanel(callbacks) {
         'select',
         {
           className: 'studio-input layers-mini-select',
-          style: { flex: '1', minWidth: '96px' },
+          style: { width: '108px', flexShrink: '0' },
           title: 'Modo de mesclagem',
           onChange: (e) => {
             if (!e.target.value) return;
@@ -1467,15 +1582,15 @@ export function createLayersPanel(callbacks) {
           },
         },
         [
-          isMixedBlend ? el('option', { value: '' }, 'Mesclagem: Misto') : null,
+          isMixedBlend ? el('option', { value: '' }, 'Misto') : null,
           ...BLEND_MODES.map((b) => el('option', { value: b.id }, b.label.split(' ')[0])),
         ].filter(Boolean)
       );
       blendSel.value = isMixedBlend ? '' : Array.from(blends)[0];
 
       propsStrip.append(
-        el('div', { style: { display: 'flex', alignItems: 'center', gap: '6px', width: '100%' } }, [
-          el('span', { style: { fontSize: '11px', color: 'var(--text-secondary)' } }, 'Opac.'),
+        el('div', { className: 'layers-props-row' }, [
+          el('span', { className: 'layers-props-label' }, 'Opac.'),
           opSlider,
           opSpan,
           blendSel,
@@ -1485,14 +1600,14 @@ export function createLayersPanel(callbacks) {
       // Single masked group controls
       const primary = selectedObjs.length === 1 ? selectedObjs[0] : null;
       if (primary?.kind === 'group' && (primary.hasClipMask || primary.hasOpacityMask)) {
-        const maskRow = el('div', { style: { display: 'flex', alignItems: 'center', gap: '5px', width: '100%', flexWrap: 'wrap' } });
+        const maskRow = el('div', { className: 'layers-props-actions' });
         const maskChildId = primary.childIds?.[0];
         const contentChildIds = (primary.childIds || []).slice(1);
         if (maskChildId) {
           maskRow.appendChild(
             el('button', {
+              type: 'button',
               className: 'studio-btn',
-              style: { padding: '3px 7px', fontSize: '11px' },
               onClick: () => callbacks.onSelectIds([maskChildId]),
             }, 'Editar Másc.')
           );
@@ -1500,8 +1615,8 @@ export function createLayersPanel(callbacks) {
         if (contentChildIds.length > 0) {
           maskRow.appendChild(
             el('button', {
+              type: 'button',
               className: 'studio-btn',
-              style: { padding: '3px 7px', fontSize: '11px' },
               onClick: () => callbacks.onSelectIds(contentChildIds),
             }, 'Conteúdo')
           );
@@ -1510,8 +1625,8 @@ export function createLayersPanel(callbacks) {
           el(
             'button',
             {
+              type: 'button',
               className: 'studio-btn',
-              style: { padding: '3px 7px', fontSize: '11px' },
               onClick: () => {
                 const res = swapMaskAndContent(doc, primary.id);
                 callbacks.onCommitDoc(res.nextDoc, res.label);
@@ -1522,8 +1637,8 @@ export function createLayersPanel(callbacks) {
           el(
             'button',
             {
+              type: 'button',
               className: 'studio-btn outline',
-              style: { padding: '3px 7px', fontSize: '11px' },
               onClick: () => {
                 const res = releaseMaskGroup(doc, primary.id);
                 callbacks.onCommitDoc(res.nextDoc, res.label || 'Liberar máscara');
@@ -1537,8 +1652,8 @@ export function createLayersPanel(callbacks) {
           const cfg = primary.opacityMaskConfig || { inverted: false, intensity: 1, mode: 'luminance', feather: 0 };
           maskRow.appendChild(
             el('button', {
+              type: 'button',
               className: 'studio-btn outline',
-              style: { padding: '3px 7px', fontSize: '11px' },
               title: 'Alternar entre modo Luminância e Alfa',
               onClick: () => {
                 const next = cloneDeep(doc);
@@ -1579,8 +1694,9 @@ export function createLayersPanel(callbacks) {
           el(
             'button',
             {
+              type: 'button',
               className: 'studio-btn outline',
-              style: { width: '100%', padding: '4px 8px', fontSize: '11px' },
+              style: { width: '100%', padding: '5px 8px', fontSize: '11px', borderRadius: '6px' },
               onClick: () => {
                 const next = cloneDeep(doc);
                 const gid = createId('grp');
@@ -1615,12 +1731,13 @@ export function createLayersPanel(callbacks) {
 
     if (activeLayer) {
       const opPct = Math.round((activeLayer.opacity ?? 1) * 100);
-      const opLbl = el('span', { className: 'font-mono-num', style: { fontSize: '11px', minWidth: '32px' } }, `${opPct}%`);
+      const opLbl = el('span', { className: 'font-mono-num layers-props-val' }, `${opPct}%`);
       const blendSel = el(
         'select',
         {
           className: 'studio-input layers-mini-select',
-          style: { flex: '1', minWidth: '90px' },
+          style: { width: '102px', flexShrink: '0' },
+          title: 'Modo de mesclagem da camada',
           onChange: (e) => {
             const next = cloneDeep(doc);
             const l = next.layers.find((x) => x.id === activeLayer.id);
@@ -1636,7 +1753,7 @@ export function createLayersPanel(callbacks) {
         'select',
         {
           className: 'studio-input layers-mini-select',
-          style: { flex: '1' },
+          style: { flex: '1', minWidth: '88px' },
           title: 'Tipo da camada',
           onChange: (e) => {
             const next = cloneDeep(doc);
@@ -1650,14 +1767,15 @@ export function createLayersPanel(callbacks) {
       roleSel.value = activeLayer.layerRole || 'normal';
 
       propsStrip.append(
-        el('div', { style: { display: 'flex', alignItems: 'center', gap: '6px', width: '100%' } }, [
-          el('span', { style: { fontSize: '11px', color: 'var(--text-secondary)' } }, 'Camada:'),
+        el('div', { className: 'layers-props-row' }, [
+          el('span', { className: 'layers-props-label' }, 'Camada'),
           el('input', {
             type: 'range',
             min: '0',
             max: '100',
             value: opPct,
-            style: { width: '68px', accentColor: 'var(--accent-primary)' },
+            className: 'layers-props-slider',
+            'aria-label': 'Opacidade da camada ativa',
             onInput: (e) => { opLbl.textContent = `${e.target.value}%`; },
             onChange: (e) => {
               const next = cloneDeep(doc);
@@ -1669,13 +1787,13 @@ export function createLayersPanel(callbacks) {
           opLbl,
           blendSel,
         ]),
-        el('div', { style: { display: 'flex', alignItems: 'center', gap: '6px', width: '100%', flexWrap: 'wrap' } }, [
+        el('div', { className: 'layers-props-actions' }, [
           roleSel,
           el(
             'button',
             {
+              type: 'button',
               className: `studio-btn ${activeLayer.scope === 'global' ? 'active' : ''}`,
-              style: { padding: '3px 7px', fontSize: '11px' },
               title: 'Camada Global (visível em todas pranchetas)',
               onClick: () => {
                 const next = cloneDeep(doc);
@@ -1689,8 +1807,8 @@ export function createLayersPanel(callbacks) {
           el(
             'button',
             {
+              type: 'button',
               className: `studio-btn ${activeLayer.printable !== false ? '' : 'danger'}`,
-              style: { padding: '3px 7px', fontSize: '11px' },
               title: 'Imprimível',
               onClick: () => {
                 const next = cloneDeep(doc);
@@ -1704,8 +1822,8 @@ export function createLayersPanel(callbacks) {
           el(
             'button',
             {
+              type: 'button',
               className: `studio-btn ${activeLayer.exportable !== false ? '' : 'danger'}`,
-              style: { padding: '3px 7px', fontSize: '11px' },
               title: 'Exportável',
               onClick: () => {
                 const next = cloneDeep(doc);

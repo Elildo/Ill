@@ -405,6 +405,16 @@
     right: 12px;
     text-align: center;
   }
+  .menu-dropdown {
+    max-width: calc(100vw - 16px);
+    max-height: min(74vh, calc(100vh - 70px - var(--safe-top) - var(--safe-bottom)));
+    max-height: min(74dvh, calc(100dvh - 70px - var(--safe-top) - var(--safe-bottom)));
+  }
+  .menu-action {
+    padding: 9px 11px;
+    font-size: 12.5px;
+    min-height: 36px;
+  }
   .layer-tree-row.is-mobile {
     min-height: 46px;
     padding-top: 3px;
@@ -422,11 +432,37 @@
   }
   .layers-sel-action-btn {
     min-height: 34px;
-    padding: 5px 10px !important;
+    height: 34px;
+    padding: 0 10px !important;
   }
+  .layers-quick-row .layers-mini-select {
+    height: 34px !important;
+    font-size: 12px !important;
+  }
+  .layers-tool-btn,
   .layers-toolbar .studio-btn {
-    min-height: 36px;
-    padding: 6px 10px;
+    min-height: 34px;
+    height: 34px;
+    padding: 0 10px;
+  }
+  .layers-add-layer-btn {
+    min-height: 34px;
+    height: 34px;
+    padding: 0 11px !important;
+  }
+  .layers-search-box,
+  .layers-filter-select,
+  .layers-quick-toggle {
+    height: 34px !important;
+  }
+  .layers-quick-toggle {
+    width: 34px !important;
+  }
+  .layers-props-actions .studio-btn {
+    min-height: 32px;
+    height: 32px;
+    padding: 0 9px;
+    font-size: 11.5px;
   }
 }
 
@@ -434,6 +470,11 @@
   right: 12px;
   bottom: 12px;
   gap: 6px;
+}
+
+.canvas-fab-dock.is-mobile.has-text-shortcut {
+  flex-direction: column;
+  align-items: flex-end;
 }
 
 .quick-fab-group.is-mobile {
@@ -447,6 +488,11 @@
   width: 38px;
   height: 38px;
   border-radius: 10px;
+}
+
+.quick-fab-group.is-mobile .quick-fab-font-size {
+  min-width: 32px;
+  font-size: 12px;
 }
 
 .rect-fab-shortcut.is-mobile {
