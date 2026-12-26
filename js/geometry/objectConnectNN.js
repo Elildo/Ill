@@ -708,6 +708,30 @@ export function connectObjectsWithVertexSegments(doc, objIds, options = {}) {
   return { nextDoc: next, createdIds, mergedId: null, connections: plan };
 }
 
+const _penConnectDocCache = new WeakMap();
+
+function getCachedConnectGeom(doc, obj) {
+  let map = _penConnectDocCache.get(doc);
+  if (!map) {
+    map = new Map();
+    _penConnectDocCache.set(doc, map);
+  }
+  let entry = map.get(obj.id);
+  if (!entry) {
+    const geom = extractObjectConnectGeometry(obj);
+    let minX = Infinity, minY = Infinity, maxX = -Infinity, maxY = -Infinity;
+    for (const v of geom.vertices) {
+      if (v.x < minX) minX = v.x;
+      if (v.y < minY) minY = v.y;
+      if (v.x > maxX) maxX = v.x;
+      if (v.y > maxY) maxY = v.y;
+    }
+    entry = { geom, minX, minY, maxX, maxY };
+    map.set(obj.id, entry);
+  }
+  return entry;
+}
+
 /**
  * Live Pen / SegmentPen assistant: when starting a stroke on a vertex of Object A and hovering
  * near another Object B, uses the Object Connection Neuron to snap onto the highest-scoring
@@ -718,7 +742,7 @@ export function findLivePenVertexConnectionTarget(doc, startPtWorld, cursorWorld
   if (!doc || !doc.objects || !startPtWorld || !cursorWorld) return null;
 
   let objA = startObjId ? doc.objects[startObjId] : null;
-  let geomA = objA ? extractObjectConnectGeometry(objA) : null;
+  let geomA = objA ? getCachedConnectGeom(doc, objA).geom : null;
   let startVertex = null;
   const vtxTol = Math.max(4, maxRadiusWorld * 0.65);
 
@@ -735,13 +759,21 @@ export function findLivePenVertexConnectionTarget(doc, startPtWorld, cursorWorld
     let bestD = Infinity;
     for (const o of Object.values(doc.objects)) {
       if (!o || !o.visible || (o.kind !== 'shape' && o.kind !== 'path')) continue;
-      const g = extractObjectConnectGeometry(o);
-      for (const v of g.vertices) {
+      const entry = getCachedConnectGeom(doc, o);
+      if (
+        startPtWorld.x < entry.minX - vtxTol ||
+        startPtWorld.x > entry.maxX + vtxTol ||
+        startPtWorld.y < entry.minY - vtxTol ||
+        startPtWorld.y > entry.maxY + vtxTol
+      ) {
+        continue;
+      }
+      for (const v of entry.geom.vertices) {
         const d = dist(v, startPtWorld);
         if (d <= vtxTol && d < bestD) {
           bestD = d;
           objA = o;
-          geomA = g;
+          geomA = entry.geom;
           startVertex = v;
         }
       }
@@ -755,7 +787,16 @@ export function findLivePenVertexConnectionTarget(doc, startPtWorld, cursorWorld
     if (!objB || objB.id === objA.id || !objB.visible) continue;
     if (objB.kind !== 'shape' && objB.kind !== 'path') continue;
 
-    const geomB = extractObjectConnectGeometry(objB);
+    const entryB = getCachedConnectGeom(doc, objB);
+    if (
+      cursorWorld.x < entryB.minX - maxRadiusWorld ||
+      cursorWorld.x > entryB.maxX + maxRadiusWorld ||
+      cursorWorld.y < entryB.minY - maxRadiusWorld ||
+      cursorWorld.y > entryB.maxY + maxRadiusWorld
+    ) {
+      continue;
+    }
+    const geomB = entryB.geom;
     const nearbyB = geomB.vertices.filter((vb) => dist(vb, cursorWorld) <= maxRadiusWorld);
     if (nearbyB.length === 0) continue;
 

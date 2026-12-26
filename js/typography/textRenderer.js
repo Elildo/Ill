@@ -477,6 +477,115 @@ export function layoutTextBox(text, boxWidth, boxHeight) {
   return attemptLayout(1);
 }
 
+const FONT_SIZE_MIN = 4;
+const FONT_SIZE_MAX = 400;
+
+function round1(val) {
+  return Math.round(val * 10) / 10;
+}
+
+/**
+ * Tightly fits a text object's bounding box (`transform.width` / `transform.height`)
+ * to its current font size and text content while preserving horizontal alignment anchor.
+ * - `free`: fits both width and height to unwrapped natural lines (+ small padding).
+ * - `fixed-width`: keeps width fixed and fits height (growing or shrinking).
+ * - `fixed-box`: untouched unless `options.force === true`.
+ */
+export function fitTextObjectBounds(textObj, options = {}) {
+  if (!textObj || textObj.kind !== 'text' || !textObj.text || !textObj.transform) return false;
+  const text = textObj.text;
+  if (text.textPathId || Math.abs(text.arcAmount || 0) > 1) return false;
+  normalizeTextConfig(text);
+
+  const mode = text.boxMode || 'free';
+  if (mode === 'fixed-box' && !options.force) return false;
+
+  const tr = textObj.transform;
+  const padX = Number.isFinite(options.padX) ? options.padX : 8;
+  const padY = Number.isFinite(options.padY) ? options.padY : 8;
+  const cols = Math.max(1, text.columns || 1);
+  const oldW = Math.max(1, Number(tr.width) || 80);
+  const oldH = Math.max(1, Number(tr.height) || 40);
+  const minW = Math.max(40, Math.ceil((Number(text.fontSize) || 36) * 0.6));
+  const minH = Math.max(20, Math.ceil((Number(text.fontSize) || 36) * 1.1));
+
+  if (mode === 'fixed-width' && !options.force) {
+    const measured = layoutTextBox(text, Math.max(40, oldW), oldH);
+    const nextH = Math.max(minH, Math.ceil(measured.totalHeight + padY));
+    if (nextH === oldH) return false;
+    tr.height = nextH;
+    return true;
+  }
+
+  // `free` (or forced): measure natural unwrapped line widths when single-column
+  const measureW = cols === 1 ? 100000 : Math.max(40, oldW);
+  const measured = layoutTextBox(text, measureW, oldH);
+  const nextW = cols === 1 ? Math.max(minW, Math.ceil(measured.maxLineWidth + padX)) : oldW;
+  const nextH = Math.max(minH, Math.ceil(measured.totalHeight + padY));
+
+  if (nextW === oldW && nextH === oldH) return false;
+  if (cols === 1 && nextW !== oldW) {
+    if (text.align === 'center') tr.x += (oldW - nextW) * 0.5;
+    else if (text.align === 'right') tr.x += (oldW - nextW);
+  }
+  tr.width = nextW;
+  tr.height = nextH;
+  return true;
+}
+
+/**
+ * Scales a text object's base font size, per-run font sizes, and related typographic
+ * metrics losslessly from an initial resize snapshot.
+ */
+export function scaleTextObjectMetrics(targetObj, origSnap, rawScale) {
+  if (!targetObj || targetObj.kind !== 'text' || !targetObj.text || !origSnap) return 1;
+  const scale = Math.max(0.05, Math.min(40, Number(rawScale) || 1));
+  const origFs = Math.max(1, Number(origSnap.textFontSize) || Number(targetObj.text.fontSize) || 36);
+  const nextFs = Math.max(FONT_SIZE_MIN, Math.min(FONT_SIZE_MAX, round1(origFs * scale)));
+  const effScale = nextFs / origFs;
+
+  const nextText = {
+    ...targetObj.text,
+    fontSize: nextFs,
+  };
+
+  if (typeof origSnap.textParagraphSpacing === 'number') {
+    nextText.paragraphSpacing = round1(origSnap.textParagraphSpacing * effScale);
+  }
+  if (typeof origSnap.textLetterSpacing === 'number' && origSnap.textLetterSpacing !== 0) {
+    nextText.letterSpacing = round1(origSnap.textLetterSpacing * effScale);
+  }
+  if (typeof origSnap.textBaselineShift === 'number' && origSnap.textBaselineShift !== 0) {
+    nextText.baselineShift = round1(origSnap.textBaselineShift * effScale);
+  }
+  if (typeof origSnap.textStrokeWidth === 'number' && origSnap.textStrokeWidth > 0) {
+    nextText.strokeWidth = Math.max(0.2, round1(origSnap.textStrokeWidth * effScale));
+  }
+
+  if (Array.isArray(origSnap.textRuns)) {
+    nextText.runs = origSnap.textRuns.map((run) => {
+      if (!run?.style) return { ...run };
+      const st = { ...run.style };
+      if (typeof st.fontSize === 'number') {
+        st.fontSize = Math.max(FONT_SIZE_MIN, Math.min(FONT_SIZE_MAX, round1(st.fontSize * effScale)));
+      }
+      if (typeof st.letterSpacing === 'number' && st.letterSpacing !== 0) {
+        st.letterSpacing = round1(st.letterSpacing * effScale);
+      }
+      if (typeof st.baselineShift === 'number' && st.baselineShift !== 0) {
+        st.baselineShift = round1(st.baselineShift * effScale);
+      }
+      if (typeof st.strokeWidth === 'number' && st.strokeWidth > 0) {
+        st.strokeWidth = Math.max(0.2, round1(st.strokeWidth * effScale));
+      }
+      return { ...run, style: st };
+    });
+  }
+
+  targetObj.text = nextText;
+  return effScale;
+}
+
 /**
  * Finds the exact character offset in `text.content` corresponding to local `(x, y)` coordinates.
  */

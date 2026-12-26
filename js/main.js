@@ -227,7 +227,7 @@ import {
   splitRunAtOffset,
   splitRunByRange,
 } from './typography/richTextEngine.js';
-import { layoutTextBox } from './typography/textRenderer.js';
+import { fitTextObjectBounds, layoutTextBox } from './typography/textRenderer.js';
 import { openTextEditorModal } from './typography/textEditor.js';
 import { openTextConvertModal } from './typography/textConvertModal.js';
 import {
@@ -1079,6 +1079,7 @@ function bootstrapStudio() {
           syncTextObjectAutoName(t, prevContent);
           t.transform.width = width;
           t.transform.height = height;
+          fitTextObjectBounds(t);
           t.fill.color = updatedText.color;
           commitDoc(next, 'Editar texto (Editor Independente)');
           notify('Alterações tipográficas aplicadas!', 'success');
@@ -1235,6 +1236,7 @@ function bootstrapStudio() {
       kind === 'text'
         ? createTextObject(art.id, layer.id, cx, cy, 'Novo Texto', 320, 80)
         : createShapeObject(kind, art.id, layer.id, cx, cy, 240, 240);
+    if (obj.kind === 'text') fitTextObjectBounds(obj);
     next.objects[obj.id] = obj;
     layer.objectIds.push(obj.id);
     commitDoc(next, `Adicionar ${obj.name}`);
@@ -1525,12 +1527,7 @@ function bootstrapStudio() {
     const next = cloneDeep(doc);
     const tObj = next.objects[obj.id];
     applyStyleToRange(tObj.text, s, e, patch);
-    if (tObj.text.boxMode === 'free' && !tObj.text.textPathId && Math.abs(tObj.text.arcAmount || 0) <= 1) {
-      const measured = layoutTextBox(tObj.text, tObj.transform.width, tObj.transform.height);
-      if (measured.totalHeight + 12 > tObj.transform.height) {
-        tObj.transform.height = Math.ceil(measured.totalHeight + 16);
-      }
-    }
+    fitTextObjectBounds(tObj);
     commitDoc(next, label, isEditing ? { textEdit: { ...textEdit } } : null);
     if (isEditing) setTimeout(() => svgCanvas.focusTextInput(), 0);
   }
@@ -2515,12 +2512,7 @@ function bootstrapStudio() {
           if (nextSize === Math.round(base)) return;
           const len = (tObj.text?.content || '').length;
           applyStyleToRange(tObj.text, 0, len, { fontSize: nextSize });
-          if (tObj.text.boxMode === 'free' && !tObj.text.textPathId && Math.abs(tObj.text.arcAmount || 0) <= 1) {
-            const measured = layoutTextBox(tObj.text, tObj.transform.width, tObj.transform.height);
-            if (measured.totalHeight + 12 > tObj.transform.height) {
-              tObj.transform.height = Math.ceil(measured.totalHeight + 16);
-            }
-          }
+          fitTextObjectBounds(tObj);
           changed = true;
         });
         if (changed) {

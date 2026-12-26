@@ -134,7 +134,7 @@ import {
   normalizeTextConfig,
   replaceRangeInRuns,
 } from '../typography/richTextEngine.js';
-import { getSelectionGeometry, hitTestTextPosition, layoutTextBox } from '../typography/textRenderer.js';
+import { fitTextObjectBounds, getSelectionGeometry, hitTestTextPosition, layoutTextBox, scaleTextObjectMetrics } from '../typography/textRenderer.js';
 import {
   createCompositeSampler,
   createPrecisionLoupeOverlay,
@@ -928,12 +928,7 @@ export function createSvgCanvas(callbacks) {
     const nextSel = mutator(target) || { anchor: te.anchor, focus: te.focus, pendingStyle: te.pendingStyle ?? null };
     normalizeTextConfig(target.text);
     syncTextObjectAutoName(target, prevContent);
-    if (target.text.boxMode === 'free' && !target.text.textPathId && Math.abs(target.text.arcAmount || 0) <= 1) {
-      const measured = layoutTextBox(target.text, target.transform.width, target.transform.height);
-      if (measured.totalHeight + 12 > target.transform.height) {
-        target.transform.height = Math.ceil(measured.totalHeight + 16);
-      }
-    }
+    fitTextObjectBounds(target);
     state.doc = next;
     state.textEdit = {
       textId: te.textId,
@@ -2424,6 +2419,16 @@ export function createSvgCanvas(callbacks) {
           pivotX: descObj.transform.pivotX ?? 0.5,
           pivotY: descObj.transform.pivotY ?? 0.5,
           subpaths: descObj.kind === 'path' ? cloneDeep(getSubpaths(descObj)) : null,
+          ...(descObj.kind === 'text' && descObj.text
+            ? {
+                textFontSize: Number(descObj.text.fontSize) || 36,
+                textParagraphSpacing: descObj.text.paragraphSpacing ?? 8,
+                textLetterSpacing: descObj.text.letterSpacing ?? 0,
+                textBaselineShift: descObj.text.baselineShift ?? 0,
+                textStrokeWidth: descObj.text.strokeWidth ?? 0,
+                textRuns: Array.isArray(descObj.text.runs) ? cloneDeep(descObj.text.runs) : null,
+              }
+            : {}),
         };
       });
     });
@@ -2889,6 +2894,8 @@ export function createSvgCanvas(callbacks) {
     endpointDragPreview = null;
     cornerDragInfo = null;
     penDraggingHandle = false;
+    penRepositionLast = false;
+    penSegmentDragActive = false;
     if (active.kind === 'knifeFree' || active.kind === 'knifeStraight') {
       knifeActiveStroke = [];
     }
@@ -3466,6 +3473,7 @@ export function createSvgCanvas(callbacks) {
     if (tool === 'text') {
       const next = cloneDeep(state.doc);
       const txtObj = createTextObject(next.activeArtboardId, next.activeLayerId, world.x, world.y, 'Novo Texto', 340, 80);
+      fitTextObjectBounds(txtObj);
       next.objects[txtObj.id] = txtObj;
       const layer = next.layers.find((l) => l.id === next.activeLayerId) ?? next.layers[0];
       if (layer) layer.objectIds.push(txtObj.id);
@@ -4323,11 +4331,32 @@ export function createSvgCanvas(callbacks) {
       if (drag.handle.includes('s')) nh = Math.max(4, b.height + dy);
       if (drag.handle.includes('w')) { nw = Math.max(4, b.width - dx); nx = b.x + (b.width - nw); }
       if (drag.handle.includes('n')) { nh = Math.max(4, b.height - dy); ny = b.y + (b.height - nh); }
-      const preserveAspect = Boolean(ev.shiftKey && drag.handle.length === 2);
+      const snapIds = Object.keys(drag.origTransforms);
+      const singleTextObj = snapIds.length === 1 && baseDoc.objects[snapIds[0]]?.kind === 'text'
+        ? baseDoc.objects[snapIds[0]]
+        : null;
+      const singleFreeText = Boolean(
+        singleTextObj &&
+        (singleTextObj.text?.boxMode || 'free') === 'free' &&
+        !singleTextObj.text?.textPathId &&
+        Math.abs(singleTextObj.text?.arcAmount || 0) <= 1
+      );
+      const isCornerHandle = drag.handle.length === 2;
+      const preserveAspect = Boolean((ev.shiftKey || singleFreeText) && isCornerHandle);
       if (preserveAspect) {
         const aspect = b.width / Math.max(1, b.height);
-        nh = nw / aspect;
-        if (drag.handle.includes('n')) ny = b.y + (b.height - nh);
+        if (singleFreeText) {
+          const rx = nw / Math.max(1, b.width);
+          const ry = nh / Math.max(1, b.height);
+          const s = Math.abs(rx - 1) >= Math.abs(ry - 1) ? rx : ry;
+          nw = Math.max(8, b.width * s);
+          nh = Math.max(8, b.height * s);
+          if (drag.handle.includes('w')) nx = b.x + (b.width - nw);
+          if (drag.handle.includes('n')) ny = b.y + (b.height - nh);
+        } else {
+          nh = nw / aspect;
+          if (drag.handle.includes('n')) ny = b.y + (b.height - nh);
+        }
       }
 
       const movingSet = new Set(Object.keys(drag.origTransforms));
@@ -4400,6 +4429,30 @@ export function createSvgCanvas(callbacks) {
         if (scaled.kind === 'light') {
           const nextR = Math.round(clamp((scaled.transform.width + scaled.transform.height) / 4, 24, 3000));
           scaled.light = { ...normalizeLightConfig(scaled), radius: nextR };
+        }
+        if (scaled.kind === 'text' && orig.textFontSize != null) {
+          const fontScale = (drag.handle === 'n' || drag.handle === 's')
+            ? sy
+            : (drag.handle === 'e' || drag.handle === 'w')
+            ? sx
+            : Math.sqrt(Math.max(0.001, Math.abs(sx * sy)));
+          scaleTextObjectMetrics(scaled, orig, fontScale);
+          if ((scaled.text?.boxMode || 'free') === 'free' && !scaled.text?.textPathId && Math.abs(scaled.text?.arcAmount || 0) <= 1) {
+            if (singleFreeText) {
+              fitTextObjectBounds(scaled);
+              if (drag.handle.includes('w')) scaled.transform.x = b.x + b.width - scaled.transform.width;
+              else if (drag.handle.includes('e')) scaled.transform.x = b.x;
+              else if (scaled.text?.align === 'center') scaled.transform.x = b.x + (b.width - scaled.transform.width) * 0.5;
+              else if (scaled.text?.align === 'right') scaled.transform.x = b.x + b.width - scaled.transform.width;
+              else scaled.transform.x = nx;
+              if (drag.handle.includes('n')) scaled.transform.y = b.y + b.height - scaled.transform.height;
+              else if (drag.handle.includes('s')) scaled.transform.y = b.y;
+              else scaled.transform.y = ny;
+            }
+          } else if (scaled.text?.boxMode === 'fixed-width' && !scaled.text?.textPathId && Math.abs(scaled.text?.arcAmount || 0) <= 1) {
+            fitTextObjectBounds(scaled);
+            if (drag.handle.includes('n')) scaled.transform.y = b.y + b.height - scaled.transform.height;
+          }
         }
         liveObjects.set(id, scaled);
         changedIds.add(id);
@@ -6007,6 +6060,8 @@ export function createSvgCanvas(callbacks) {
     endpointDragPreview = null;
     cornerDragInfo = null;
     penDraggingHandle = false;
+    penRepositionLast = false;
+    penSegmentDragActive = false;
 
     if (cancelled.kind === 'knifeFree' || cancelled.kind === 'knifeStraight') {
       knifeActiveStroke = [];
@@ -6025,6 +6080,9 @@ export function createSvgCanvas(callbacks) {
     activePointers.clear();
     pinchStart = null;
     ignoreSinglePointerUntilZero = false;
+    penDraggingHandle = false;
+    penRepositionLast = false;
+    penSegmentDragActive = false;
     if (rafId !== null) {
       window.cancelAnimationFrame(rafId);
       rafId = null;

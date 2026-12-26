@@ -164,6 +164,83 @@ export function extractWorldContours(doc, options = {}) {
   return contours;
 }
 
+function appendPairIntersections(cA, cB, out, bucketMap, filterBox = null, budget = null) {
+  if (
+    cA.maxX < cB.minX - 1 ||
+    cA.minX > cB.maxX + 1 ||
+    cA.maxY < cB.minY - 1 ||
+    cA.minY > cB.maxY + 1
+  ) {
+    return;
+  }
+  const pairKey = cA.contourKey < cB.contourKey ? `${cA.contourKey}|${cB.contourKey}` : `${cB.contourKey}|${cA.contourKey}`;
+  let pairList = bucketMap.get(pairKey);
+
+  for (const segA of cA.segs) {
+    if (filterBox && (
+      segA.maxX < filterBox.minX || segA.minX > filterBox.maxX ||
+      segA.maxY < filterBox.minY || segA.minY > filterBox.maxY
+    )) {
+      continue;
+    }
+    for (const segB of cB.segs) {
+      if (filterBox && (
+        segB.maxX < filterBox.minX || segB.minX > filterBox.maxX ||
+        segB.maxY < filterBox.minY || segB.minY > filterBox.maxY
+      )) {
+        continue;
+      }
+      if (
+        segA.maxX < segB.minX - 1 ||
+        segA.minX > segB.maxX + 1 ||
+        segA.maxY < segB.minY - 1 ||
+        segA.minY > segB.maxY + 1
+      ) {
+        continue;
+      }
+      if (budget) {
+        if (budget.pairs >= budget.maxPairs || out.length >= budget.maxHits) return;
+        budget.pairs++;
+      }
+      const segHits = findSegmentIntersectionsWorld(segA, segB);
+      for (const h of segHits) {
+        if (filterBox && (
+          h.pt.x < filterBox.minX || h.pt.x > filterBox.maxX ||
+          h.pt.y < filterBox.minY || h.pt.y > filterBox.maxY
+        )) {
+          continue;
+        }
+        if (pairList && pairList.some((existing) => dist(existing.pt, h.pt) < 2.5)) {
+          continue;
+        }
+        const entry = {
+          contourKeyA: cA.contourKey,
+          contourKeyB: cB.contourKey,
+          segIdxA: segA.segIdx,
+          segIdxB: segB.segIdx,
+          tA: h.ta,
+          tB: h.tb,
+          pt: h.pt,
+        };
+        if (!pairList) {
+          pairList = [];
+          bucketMap.set(pairKey, pairList);
+        }
+        pairList.push(entry);
+        out.push(entry);
+        if (budget && out.length >= budget.maxHits) return;
+      }
+    }
+  }
+}
+
+export function findContourPairIntersections(cA, cB) {
+  if (!cA || !cB || cA.contourKey === cB.contourKey) return [];
+  const hits = [];
+  appendPairIntersections(cA, cB, hits, new Map(), null, { pairs: 0, maxPairs: 4000, maxHits: 32 });
+  return hits;
+}
+
 /**
  * Computes and caches world-space intersections between distinct background contours.
  */
@@ -174,51 +251,12 @@ export function findContourIntersections(contours) {
   }
 
   const hits = [];
-  for (let i = 0; i < contours.length; i++) {
+  const bucketMap = new Map();
+  const budget = { pairs: 0, maxPairs: 8000, maxHits: 256 };
+  for (let i = 0; i < contours.length && budget.pairs < budget.maxPairs && hits.length < budget.maxHits; i++) {
     const cA = contours[i];
-    for (let j = i + 1; j < contours.length; j++) {
-      const cB = contours[j];
-      if (
-        cA.maxX < cB.minX - 1 ||
-        cA.minX > cB.maxX + 1 ||
-        cA.maxY < cB.minY - 1 ||
-        cA.minY > cB.maxY + 1
-      ) {
-        continue;
-      }
-      for (const segA of cA.segs) {
-        for (const segB of cB.segs) {
-          if (
-            segA.maxX < segB.minX - 1 ||
-            segA.minX > segB.maxX + 1 ||
-            segA.maxY < segB.minY - 1 ||
-            segA.minY > segB.maxY + 1
-          ) {
-            continue;
-          }
-          const segHits = findSegmentIntersectionsWorld(segA, segB);
-          for (const h of segHits) {
-            // Deduplicate very close intersection clusters from Bezier subdivision
-            const dup = hits.some(
-              (existing) =>
-                existing.contourKeyA === cA.contourKey &&
-                existing.contourKeyB === cB.contourKey &&
-                dist(existing.pt, h.pt) < 2.5
-            );
-            if (!dup) {
-              hits.push({
-                contourKeyA: cA.contourKey,
-                contourKeyB: cB.contourKey,
-                segIdxA: segA.segIdx,
-                segIdxB: segB.segIdx,
-                tA: h.ta,
-                tB: h.tb,
-                pt: h.pt,
-              });
-            }
-          }
-        }
-      }
+    for (let j = i + 1; j < contours.length && budget.pairs < budget.maxPairs && hits.length < budget.maxHits; j++) {
+      appendPairIntersections(cA, contours[j], hits, bucketMap, null, budget);
     }
   }
 
@@ -235,17 +273,60 @@ export function findClosestContourHit(contours, worldPt, maxDistWorld, options =
   if (!contours || contours.length === 0 || !worldPt) return null;
 
   const effPreferredKey = preferredContourKey || prevHit?.contourKey || null;
-  const intersections = contours.length >= 2 ? findContourIntersections(contours) : [];
+  const endSnapTol = 3.2 / Math.max(0.1, zoom);
+  const interSnapTol = Math.min(maxDistWorld, 10 / Math.max(0.1, zoom));
+
+  // Filter strictly to contours near the cursor to avoid O(N^2 * S^2) document sweeps on hover
+  const nearContours = [];
+  let prevContour = null;
+  for (const c of contours) {
+    if (effPreferredKey && c.contourKey === effPreferredKey) prevContour = c;
+    if (
+      worldPt.x >= c.minX - maxDistWorld &&
+      worldPt.x <= c.maxX + maxDistWorld &&
+      worldPt.y >= c.minY - maxDistWorld &&
+      worldPt.y <= c.maxY + maxDistWorld
+    ) {
+      nearContours.push(c);
+    }
+  }
+  if (nearContours.length === 0) return null;
+
+  const intersections = [];
   const intersectingWithPrev = new Set();
-  if (effPreferredKey) {
+  if (nearContours.length >= 2) {
+    const filterBox = {
+      minX: worldPt.x - interSnapTol,
+      maxX: worldPt.x + interSnapTol,
+      minY: worldPt.y - interSnapTol,
+      maxY: worldPt.y + interSnapTol,
+    };
+    const bucketMap = new Map();
+    const budget = { pairs: 0, maxPairs: 600, maxHits: 24 };
+    for (let i = 0; i < nearContours.length && budget.pairs < budget.maxPairs && intersections.length < budget.maxHits; i++) {
+      for (let j = i + 1; j < nearContours.length && budget.pairs < budget.maxPairs && intersections.length < budget.maxHits; j++) {
+        appendPairIntersections(nearContours[i], nearContours[j], intersections, bucketMap, filterBox, budget);
+      }
+    }
     for (const inter of intersections) {
-      if (inter.contourKeyA === effPreferredKey) intersectingWithPrev.add(inter.contourKeyB);
-      if (inter.contourKeyB === effPreferredKey) intersectingWithPrev.add(inter.contourKeyA);
+      if (effPreferredKey && inter.contourKeyA === effPreferredKey) intersectingWithPrev.add(inter.contourKeyB);
+      if (effPreferredKey && inter.contourKeyB === effPreferredKey) intersectingWithPrev.add(inter.contourKeyA);
+    }
+  }
+  if (prevContour && nearContours.some((c) => c.contourKey !== effPreferredKey && !intersectingWithPrev.has(c.contourKey))) {
+    for (const c of nearContours) {
+      if (c.contourKey === effPreferredKey || intersectingWithPrev.has(c.contourKey)) continue;
+      if (
+        prevContour.maxX >= c.minX - 1 &&
+        prevContour.minX <= c.maxX + 1 &&
+        prevContour.maxY >= c.minY - 1 &&
+        prevContour.minY <= c.maxY + 1
+      ) {
+        intersectingWithPrev.add(c.contourKey);
+      }
     }
   }
 
-  const endSnapTol = 3.2 / Math.max(0.1, zoom);
-  const interSnapTol = Math.min(maxDistWorld, 10 / Math.max(0.1, zoom));
   let bestHit = null;
   let bestNNScore = -1;
 
@@ -309,8 +390,8 @@ export function findClosestContourHit(contours, worldPt, maxDistWorld, options =
     }
   }
 
-  // 2. Evaluate contour segments and vertices
-  for (const contour of contours) {
+  // 2. Evaluate nearby contour segments and vertices
+  for (const contour of nearContours) {
     if (
       worldPt.x < contour.minX - maxDistWorld ||
       worldPt.x > contour.maxX + maxDistWorld ||
@@ -567,12 +648,13 @@ export function traceContourBetweenHits(contourOrContours, hitA, hitB, flipOrOpt
   const cB = contours.find((c) => c.contourKey === hitB.contourKey);
   if (!cA || !cB) return null;
 
-  const intersections = options.intersections || findContourIntersections(contours);
-  const pairInters = intersections.filter(
-    (it) =>
-      (it.contourKeyA === cA.contourKey && it.contourKeyB === cB.contourKey) ||
-      (it.contourKeyA === cB.contourKey && it.contourKeyB === cA.contourKey)
-  );
+  const pairInters = options.intersections
+    ? options.intersections.filter(
+        (it) =>
+          (it.contourKeyA === cA.contourKey && it.contourKeyB === cB.contourKey) ||
+          (it.contourKeyA === cB.contourKey && it.contourKeyB === cA.contourKey)
+      )
+    : findContourPairIntersections(cA, cB);
   if (pairInters.length === 0) return null;
 
   const directDist = Math.max(1, dist(hitA.pt, hitB.pt));

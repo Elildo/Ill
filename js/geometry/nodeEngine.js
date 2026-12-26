@@ -846,21 +846,51 @@ export function insertVertexAtWorldPoint(obj, wx, wy, maxDist = Infinity) {
   return insertVertexOnSegment(obj, best.subIdx, best.segIdx, best.t);
 }
 
+function splitCubicFlat(x0, y0, x1, y1, x2, y2, x3, y3) {
+  const x01 = (x0 + x1) * 0.5, y01 = (y0 + y1) * 0.5;
+  const x12 = (x1 + x2) * 0.5, y12 = (y1 + y2) * 0.5;
+  const x23 = (x2 + x3) * 0.5, y23 = (y2 + y3) * 0.5;
+  const x012 = (x01 + x12) * 0.5, y012 = (y01 + y12) * 0.5;
+  const x123 = (x12 + x23) * 0.5, y123 = (y12 + y23) * 0.5;
+  const xm = (x012 + x123) * 0.5, ym = (y012 + y123) * 0.5;
+  return [
+    [x0, y0, x01, y01, x012, y012, xm, ym],
+    [xm, ym, x123, y123, x23, y23, x3, y3],
+  ];
+}
+
+function cubicControlPoints(seg) {
+  if (seg.isCurved) {
+    return [seg.p0.x, seg.p0.y, seg.p1.x, seg.p1.y, seg.p2.x, seg.p2.y, seg.p3.x, seg.p3.y];
+  }
+  const dx = (seg.p3.x - seg.p0.x) / 3;
+  const dy = (seg.p3.y - seg.p0.y) / 3;
+  return [seg.p0.x, seg.p0.y, seg.p0.x + dx, seg.p0.y + dy, seg.p3.x - dx, seg.p3.y - dy, seg.p3.x, seg.p3.y];
+}
+
+function areCurvesNearlyCoincident(a, b, tol = 1.2) {
+  const near = (ax, ay, bx, by) => Math.abs(ax - bx) <= tol && Math.abs(ay - by) <= tol;
+  const sameFwd =
+    near(a[0], a[1], b[0], b[1]) &&
+    near(a[2], a[3], b[2], b[3]) &&
+    near(a[4], a[5], b[4], b[5]) &&
+    near(a[6], a[7], b[6], b[7]);
+  if (sameFwd) return true;
+  return (
+    near(a[0], a[1], b[6], b[7]) &&
+    near(a[2], a[3], b[4], b[5]) &&
+    near(a[4], a[5], b[2], b[3]) &&
+    near(a[6], a[7], b[0], b[1])
+  );
+}
+
 /**
  * Find intersection parameters (tA, tB) between two segments (line or cubic Bezier).
+ * Uses iterative De Casteljau convex-hull subdivision with coincident-curve guards
+ * and hard step/hit caps so overlapping curves can never freeze the main thread.
  */
 export function findSegmentIntersectionsWorld(segA, segB, depth = 0, a0 = 0, a1 = 1, b0 = 0, b1 = 1) {
-  const bboxOf = (s, tStart, tEnd) => {
-    let minX = Infinity, minY = Infinity, maxX = -Infinity, maxY = -Infinity;
-    const steps = s.isCurved ? 5 : 1;
-    for (let i = 0; i <= steps; i++) {
-      const t = tStart + ((tEnd - tStart) * i) / steps;
-      const p = s.isCurved ? evalCubicBezier(s.p0, s.p1, s.p2, s.p3, t) : lerpVec(s.p0, s.p3, t);
-      minX = Math.min(minX, p.x); minY = Math.min(minY, p.y);
-      maxX = Math.max(maxX, p.x); maxY = Math.max(maxY, p.y);
-    }
-    return { minX, minY, maxX, maxY };
-  };
+  if (!segA?.p0 || !segA?.p3 || !segB?.p0 || !segB?.p3) return [];
 
   if (!segA.isCurved && !segB.isCurved) {
     const dax = segA.p3.x - segA.p0.x, day = segA.p3.y - segA.p0.y;
@@ -876,31 +906,89 @@ export function findSegmentIntersectionsWorld(segA, segB, depth = 0, a0 = 0, a1 
     return [];
   }
 
-  const ba = bboxOf(segA, a0, a1);
-  const bb = bboxOf(segB, b0, b1);
-  if (ba.maxX < bb.minX - 0.5 || ba.minX > bb.maxX + 0.5 || ba.maxY < bb.minY - 0.5 || ba.minY > bb.maxY + 0.5) {
-    return [];
-  }
-  const sizeA = Math.hypot(ba.maxX - ba.minX, ba.maxY - ba.minY);
-  const sizeB = Math.hypot(bb.maxX - bb.minX, bb.maxY - bb.minY);
-  if (depth >= 12 || (sizeA < 0.6 && sizeB < 0.6)) {
-    const ta = (a0 + a1) / 2;
-    const tb = (b0 + b1) / 2;
-    if (ta <= 0.004 || ta >= 0.996 || tb <= 0.004 || tb >= 0.996) return [];
-    const pa = segA.isCurved ? evalCubicBezier(segA.p0, segA.p1, segA.p2, segA.p3, ta) : lerpVec(segA.p0, segA.p3, ta);
-    const pb = segB.isCurved ? evalCubicBezier(segB.p0, segB.p1, segB.p2, segB.p3, tb) : lerpVec(segB.p0, segB.p3, tb);
-    if (dist(pa, pb) < 1.5) return [{ ta, tb, pt: lerpVec(pa, pb, 0.5) }];
+  const rootA = cubicControlPoints(segA);
+  const rootB = cubicControlPoints(segB);
+  if (depth === 0 && areCurvesNearlyCoincident(rootA, rootB)) {
     return [];
   }
 
-  const am = (a0 + a1) / 2;
-  const bm = (b0 + b1) / 2;
-  return [
-    ...findSegmentIntersectionsWorld(segA, segB, depth + 1, a0, am, b0, bm),
-    ...findSegmentIntersectionsWorld(segA, segB, depth + 1, a0, am, bm, b1),
-    ...findSegmentIntersectionsWorld(segA, segB, depth + 1, am, a1, b0, bm),
-    ...findSegmentIntersectionsWorld(segA, segB, depth + 1, am, a1, bm, b1),
-  ];
+  const MAX_DEPTH = 10;
+  const MAX_STEPS = 2048;
+  const MAX_HITS = 12;
+  const hits = [];
+  const stack = [[rootA, rootB, depth, a0, a1, b0, b1]];
+  let steps = 0;
+
+  while (stack.length > 0 && steps < MAX_STEPS && hits.length < MAX_HITS) {
+    steps++;
+    const [ca, cb, d, ta0, ta1, tb0, tb1] = stack.pop();
+
+    const aMinX = Math.min(ca[0], ca[2], ca[4], ca[6]);
+    const aMaxX = Math.max(ca[0], ca[2], ca[4], ca[6]);
+    const aMinY = Math.min(ca[1], ca[3], ca[5], ca[7]);
+    const aMaxY = Math.max(ca[1], ca[3], ca[5], ca[7]);
+
+    const bMinX = Math.min(cb[0], cb[2], cb[4], cb[6]);
+    const bMaxX = Math.max(cb[0], cb[2], cb[4], cb[6]);
+    const bMinY = Math.min(cb[1], cb[3], cb[5], cb[7]);
+    const bMaxY = Math.max(cb[1], cb[3], cb[5], cb[7]);
+
+    if (aMaxX < bMinX - 0.5 || aMinX > bMaxX + 0.5 || aMaxY < bMinY - 0.5 || aMinY > bMaxY + 0.5) {
+      continue;
+    }
+
+    const sizeA = (aMaxX - aMinX) + (aMaxY - aMinY);
+    const sizeB = (bMaxX - bMinX) + (bMaxY - bMinY);
+    if (d >= MAX_DEPTH || (sizeA < 1.0 && sizeB < 1.0)) {
+      const ta = (ta0 + ta1) * 0.5;
+      const tb = (tb0 + tb1) * 0.5;
+      if (ta <= 0.004 || ta >= 0.996 || tb <= 0.004 || tb >= 0.996) continue;
+      const pax = (ca[0] + ca[6]) * 0.5;
+      const pay = (ca[1] + ca[7]) * 0.5;
+      const pbx = (cb[0] + cb[6]) * 0.5;
+      const pby = (cb[1] + cb[7]) * 0.5;
+      const d2 = (pax - pbx) * (pax - pbx) + (pay - pby) * (pay - pby);
+      if (d2 < 2.25) {
+        const px = (pax + pbx) * 0.5;
+        const py = (pay + pby) * 0.5;
+        let isDup = false;
+        for (let i = 0; i < hits.length; i++) {
+          const h = hits[i];
+          if ((Math.abs(h.ta - ta) < 0.02 && Math.abs(h.tb - tb) < 0.02) ||
+              ((h.pt.x - px) * (h.pt.x - px) + (h.pt.y - py) * (h.pt.y - py) < 4.0)) {
+            isDup = true;
+            break;
+          }
+        }
+        if (!isDup) {
+          hits.push({ ta, tb, pt: { x: px, y: py } });
+        }
+      }
+      continue;
+    }
+
+    // Subdivide only the larger curve when clearly disproportionate to keep branching low
+    const am = (ta0 + ta1) * 0.5;
+    const bm = (tb0 + tb1) * 0.5;
+    if (sizeA > sizeB * 2.5 && sizeA >= 1.0) {
+      const [aL, aR] = splitCubicFlat(ca[0], ca[1], ca[2], ca[3], ca[4], ca[5], ca[6], ca[7]);
+      stack.push([aR, cb, d + 1, am, ta1, tb0, tb1]);
+      stack.push([aL, cb, d + 1, ta0, am, tb0, tb1]);
+    } else if (sizeB > sizeA * 2.5 && sizeB >= 1.0) {
+      const [bL, bR] = splitCubicFlat(cb[0], cb[1], cb[2], cb[3], cb[4], cb[5], cb[6], cb[7]);
+      stack.push([ca, bR, d + 1, ta0, ta1, bm, tb1]);
+      stack.push([ca, bL, d + 1, ta0, ta1, tb0, bm]);
+    } else {
+      const [aL, aR] = splitCubicFlat(ca[0], ca[1], ca[2], ca[3], ca[4], ca[5], ca[6], ca[7]);
+      const [bL, bR] = splitCubicFlat(cb[0], cb[1], cb[2], cb[3], cb[4], cb[5], cb[6], cb[7]);
+      stack.push([aR, bR, d + 1, am, ta1, bm, tb1]);
+      stack.push([aR, bL, d + 1, am, ta1, tb0, bm]);
+      stack.push([aL, bR, d + 1, ta0, am, bm, tb1]);
+      stack.push([aL, bL, d + 1, ta0, am, tb0, bm]);
+    }
+  }
+
+  return hits;
 }
 
 function buildWorldSegments(obj) {
