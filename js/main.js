@@ -149,6 +149,25 @@ import {
   executeBlendInDoc,
 } from './geometry/blendEngine.js';
 import { buildShapeBuilderContextBar } from './tools/shapeBuilderBar.js';
+import {
+  DEFAULT_DIMENSION_TOOL_CONFIG,
+  syncDimensionBBox,
+} from './geometry/dimensionEngine.js';
+import { buildDimensionContextBar } from './tools/dimensionBar.js';
+import {
+  OOP_DEFAULT_CONFIG,
+  canDistributeOnPath,
+  canUseAsTargetPath,
+  computeObjectsOnPathPreview,
+  createObjectsOnPathInDoc,
+  mergeOopConfig,
+  syncAllObjectsOnPathInDoc,
+  updateObjectsOnPathInDoc,
+} from './geometry/objectsOnPathEngine.js';
+import {
+  buildObjectsOnPathContextBar,
+  resetObjectsOnPathPopover,
+} from './tools/objectsOnPathBar.js';
 import { buildBlendContextBar } from './tools/blendBar.js';
 import {
   ENVELOPE_DEFAULT_CONFIG,
@@ -340,6 +359,19 @@ function bootstrapStudio() {
   let shapeBuilderAnalysis = null;
   let shapeBuilderKey = '';
   let shapeBuilderDocRef = null;
+  let dimensionConfig = {
+    ...DEFAULT_DIMENSION_TOOL_CONFIG,
+    measurement: { ...DEFAULT_DIMENSION_TOOL_CONFIG.measurement },
+    style: { ...DEFAULT_DIMENSION_TOOL_CONFIG.style },
+  };
+  let dimensionStepHint = 'Toque no 1º ponto';
+  let dimensionHasPending = false;
+  let oopConfig = mergeOopConfig(OOP_DEFAULT_CONFIG);
+  let oopPathId = null;
+  let oopEditingGroupId = null;
+  let oopPreview = null;
+  let oopKey = '';
+  let oopDocRef = null;
   let blendConfig = { ...BLEND_DEFAULT_CONFIG };
   let blendPreview = null;
   let blendKey = '';
@@ -730,6 +762,10 @@ function bootstrapStudio() {
   function commitDoc(nextDoc, label, meta = null) {
     nextDoc.updatedAt = Date.now();
     refreshAllLivePaintGroups(nextDoc);
+    Object.values(nextDoc.objects || {}).forEach((obj) => {
+      if (obj?.kind === 'dimension') syncDimensionBBox(nextDoc, obj);
+    });
+    syncAllObjectsOnPathInDoc(nextDoc);
     optPreviewObj = null;
     const hm = getHistory(nextDoc);
     hm.push(nextDoc, label, meta);
@@ -1266,6 +1302,14 @@ function bootstrapStudio() {
       blendPreview = null;
       blendKey = '';
       blendDocRef = null;
+    }
+    if (activeTool === 'objectsOnPath') {
+      oopPreview = null;
+      oopKey = '';
+      oopDocRef = null;
+      oopEditingGroupId = null;
+      oopPathId = null;
+      resetObjectsOnPathPopover();
     }
     if (activeTool === 'envelopeDistort') {
       envelopePreview = null;
@@ -2797,6 +2841,11 @@ function bootstrapStudio() {
       syncAllViews();
       if (res.message) notify(res.message, 'success');
     },
+    onDimensionStepChange: ({ hint, hasPending }) => {
+      dimensionStepHint = hint || '';
+      dimensionHasPending = Boolean(hasPending);
+      renderNodeContextBar();
+    },
     onBlendConfigChange: (patch) => {
       if (!patch || typeof patch !== 'object') return;
       blendConfig = { ...blendConfig, ...patch };
@@ -2822,13 +2871,78 @@ function bootstrapStudio() {
       shapeBuilderDocRef = doc || null;
       return;
     }
-    const key = `${doc.id}:${selectedIds.join(',')}`;
+    const cfgKey = [
+      shapeBuilderConfig.gapDetection ? 1 : 0,
+      Number(shapeBuilderConfig.gapTolerance ?? 4),
+      Number(shapeBuilderConfig.minArea ?? 0.5),
+    ].join(':');
+    const key = `${doc.id}:${selectedIds.join(',')}:${cfgKey}`;
     if (!force && doc === shapeBuilderDocRef && key === shapeBuilderKey && shapeBuilderAnalysis) {
       return;
     }
     shapeBuilderDocRef = doc;
     shapeBuilderKey = key;
-    shapeBuilderAnalysis = computeShapeBuilderRegions(doc, selectedIds);
+    shapeBuilderAnalysis = computeShapeBuilderRegions(doc, selectedIds, shapeBuilderConfig);
+  }
+
+  function resolveOopSourcesAndPath(doc) {
+    if (!doc) return { sourceIds: [], pathId: null };
+    if (oopEditingGroupId && doc.objects?.[oopEditingGroupId]?.objectsOnPathMeta?.live) {
+      const m = doc.objects[oopEditingGroupId].objectsOnPathMeta;
+      return { sourceIds: [...(m.sourceObjectIds || [])], pathId: m.pathId };
+    }
+    const sel = selectedIds.filter((id) => doc.objects?.[id]);
+    let pId = oopPathId && canUseAsTargetPath(doc.objects?.[oopPathId]) ? oopPathId : null;
+    if (!pId && sel.length >= 2) {
+      for (let i = sel.length - 1; i >= 0; i--) {
+        if (canUseAsTargetPath(doc.objects[sel[i]])) {
+          pId = sel[i];
+          break;
+        }
+      }
+    }
+    const sourceIds = sel.filter((id) => id !== pId && canDistributeOnPath(doc.objects?.[id]));
+    return { sourceIds, pathId: pId };
+  }
+
+  function refreshOopPreview(force = false) {
+    if (activeTool !== 'objectsOnPath') return;
+    const doc = getActiveDoc();
+    if (!doc) {
+      oopPreview = null;
+      return;
+    }
+    const { sourceIds, pathId } = resolveOopSourcesAndPath(doc);
+    const key = `${doc.updatedAt || 0}:${sourceIds.join(',')}|${pathId || ''}|${JSON.stringify(oopConfig)}`;
+    if (!force && oopDocRef === doc && oopKey === key) return;
+    oopDocRef = doc;
+    oopKey = key;
+    if (!pathId || sourceIds.length === 0) {
+      oopPreview = null;
+      return;
+    }
+    oopPreview = computeObjectsOnPathPreview(doc, sourceIds, pathId, oopConfig);
+  }
+
+  function activateObjectsOnPathTool() {
+    const doc = getActiveDoc();
+    activeTool = 'objectsOnPath';
+    oopEditingGroupId = null;
+    oopPathId = null;
+    oopPreview = null;
+    oopKey = '';
+    if (doc && selectedIds.length === 1) {
+      const selObj = doc.objects?.[selectedIds[0]];
+      const gid = selObj?.objectsOnPathMeta?.live ? selObj.id : selObj?.oopInstanceMeta?.groupId;
+      const g = gid ? doc.objects?.[gid] : null;
+      if (g?.objectsOnPathMeta?.live) {
+        oopEditingGroupId = g.id;
+        oopPathId = g.objectsOnPathMeta.pathId;
+        oopConfig = mergeOopConfig(OOP_DEFAULT_CONFIG, g.objectsOnPathMeta.config || {});
+      }
+    }
+    refreshOopPreview(true);
+    syncAllViews();
   }
 
   function refreshBlendPreview(force = false) {
@@ -4074,6 +4188,7 @@ function bootstrapStudio() {
               onSelectIds: (nextIds) => { selectedIds = nextIds; syncAllViews(); },
               onNotify: notify,
             })),
+            buildMenuItem('Objetos no Caminho...', () => activateObjectsOnPathTool()),
             buildMenuItem('Importar PDF / EPS Vetorial...', () => {
               const inp = document.createElement('input');
               inp.type = 'file';
@@ -4320,6 +4435,7 @@ function bootstrapStudio() {
               onSelectIds: (nextIds) => { selectedIds = nextIds; syncAllViews(); },
               onNotify: notify,
             })),
+            buildMenuItem('Objetos no Caminho...', () => activateObjectsOnPathTool()),
             buildMenuItem('Importar PDF / EPS Vetorial...', () => {
               const inp = document.createElement('input');
               inp.type = 'file';
@@ -4877,6 +4993,14 @@ function bootstrapStudio() {
               blendKey = '';
               blendDocRef = null;
             }
+            if (activeTool === 'objectsOnPath' && t.id !== 'objectsOnPath') {
+              oopPreview = null;
+              oopKey = '';
+              oopDocRef = null;
+              oopEditingGroupId = null;
+              oopPathId = null;
+              resetObjectsOnPathPopover();
+            }
             if (activeTool === 'envelopeDistort' && t.id !== 'envelopeDistort') {
               envelopePreview = null;
               envelopeKey = '';
@@ -4904,6 +5028,9 @@ function bootstrapStudio() {
               refreshShapeBuilderAnalysis(true);
             } else if (t.id === 'blend') {
               refreshBlendPreview(true);
+            } else if (t.id === 'objectsOnPath') {
+              activateObjectsOnPathTool();
+              return;
             } else if (t.id === 'envelopeDistort') {
               refreshEnvelopePreview(true);
             }
@@ -5339,10 +5466,18 @@ function bootstrapStudio() {
             activeTool,
             config: shapeBuilderConfig,
             regionCount: shapeBuilderAnalysis?.ok ? (shapeBuilderAnalysis.regions?.length || 0) : 0,
+            gapCount: shapeBuilderAnalysis?.gapCount || 0,
             selectedCount: selectedIds.length,
             isMobile: device === 'mobile',
             onUpdateConfig: (patch) => {
-              shapeBuilderConfig = { ...shapeBuilderConfig, ...patch };
+              const prevGap = `${shapeBuilderConfig.gapDetection ? 1 : 0}:${shapeBuilderConfig.gapTolerance}:${shapeBuilderConfig.minArea}`;
+              if (patch && Object.keys(patch).length > 0) {
+                shapeBuilderConfig = { ...shapeBuilderConfig, ...patch };
+              }
+              const nextGap = `${shapeBuilderConfig.gapDetection ? 1 : 0}:${shapeBuilderConfig.gapTolerance}:${shapeBuilderConfig.minArea}`;
+              if (prevGap !== nextGap) {
+                refreshShapeBuilderAnalysis(true);
+              }
               syncCanvasAndPanels();
               renderNodeContextBar();
             },
@@ -5364,6 +5499,123 @@ function bootstrapStudio() {
               syncAllViews();
             },
           })
+        : activeTool === 'dimension'
+        ? buildDimensionContextBar({
+            activeTool,
+            config: dimensionConfig,
+            stepHint: dimensionStepHint,
+            hasPending: dimensionHasPending,
+            isMobile: device === 'mobile',
+            onUpdateConfig: (patch) => {
+              if (patch && Object.keys(patch).length > 0) {
+                const prevMode = dimensionConfig.dimensionType;
+                dimensionConfig = {
+                  ...dimensionConfig,
+                  ...patch,
+                  measurement: patch.measurement ? { ...dimensionConfig.measurement, ...patch.measurement } : dimensionConfig.measurement,
+                  style: patch.style ? { ...dimensionConfig.style, ...patch.style } : dimensionConfig.style,
+                };
+                if (patch.dimensionType && patch.dimensionType !== prevMode) {
+                  svgCanvas.cancelDimensionPending?.();
+                  const m = patch.dimensionType;
+                  dimensionStepHint = m === 'radius'
+                    ? 'Toque em um círculo/arco'
+                    : m === 'diameter'
+                    ? 'Toque em um círculo/elipse'
+                    : m === 'pathLength'
+                    ? 'Toque em um caminho ou forma'
+                    : m === 'angular'
+                    ? 'Toque no vértice ou 1º segmento'
+                    : 'Toque no 1º ponto';
+                }
+              }
+              syncCanvasAndPanels();
+              renderNodeContextBar();
+            },
+            onCancelStep: () => {
+              svgCanvas.cancelDimensionPending?.();
+              renderNodeContextBar();
+            },
+            onExit: () => {
+              svgCanvas.cancelDimensionPending?.();
+              activeTool = 'select';
+              syncAllViews();
+            },
+          })
+        : activeTool === 'objectsOnPath'
+        ? (() => {
+            const curDoc = getActiveDoc();
+            refreshOopPreview(false);
+            const { sourceIds, pathId } = resolveOopSourcesAndPath(curDoc);
+            return buildObjectsOnPathContextBar({
+              activeTool,
+              config: oopConfig,
+              preview: oopPreview,
+              selectedCount: selectedIds.length,
+              pathId,
+              sourceIds,
+              editingGroupId: oopEditingGroupId,
+              isMobile: device === 'mobile',
+              onUpdateConfig: (patch) => {
+                oopConfig = mergeOopConfig(oopConfig, patch);
+                refreshOopPreview(true);
+                syncCanvasAndPanels();
+                renderNodeContextBar();
+              },
+              onSetPathMode: () => {
+                const d = getActiveDoc();
+                if (!d) return;
+                const cand = [...selectedIds].reverse().find((id) => canUseAsTargetPath(d.objects?.[id]));
+                if (cand) {
+                  oopPathId = cand;
+                  refreshOopPreview(true);
+                  syncCanvasAndPanels();
+                  renderNodeContextBar();
+                  notify('Caminho de destino definido.', 'info');
+                } else {
+                  notify('Selecione um caminho ou forma vetorial para usar como guia.', 'warning');
+                }
+              },
+              onApply: () => {
+                const d = getActiveDoc();
+                if (!d) return;
+                if (oopEditingGroupId && d.objects?.[oopEditingGroupId]?.objectsOnPathMeta?.live) {
+                  const nextDoc = updateObjectsOnPathInDoc(d, oopEditingGroupId, oopConfig);
+                  commitDoc(nextDoc, 'Atualizar Objetos no Caminho');
+                  selectedIds = [oopEditingGroupId];
+                  oopPreview = null;
+                  oopEditingGroupId = null;
+                  oopPathId = null;
+                  activeTool = 'select';
+                  syncAllViews();
+                  notify('Distribuição atualizada.', 'success');
+                  return;
+                }
+                const res = createObjectsOnPathInDoc(d, sourceIds, pathId, oopConfig);
+                if (!res.ok) {
+                  notify(res.reason || 'Não foi possível criar a distribuição.', 'warning');
+                  return;
+                }
+                commitDoc(res.nextDoc, `Objetos no Caminho (${res.count}×)`);
+                selectedIds = [res.groupId];
+                oopPreview = null;
+                oopPathId = null;
+                activeTool = 'select';
+                syncAllViews();
+                notify(`Distribuição criada com ${res.count} instâncias associativas.`, 'success');
+              },
+              onCancel: () => {
+                oopPreview = null;
+                oopKey = '';
+                oopDocRef = null;
+                oopEditingGroupId = null;
+                oopPathId = null;
+                activeTool = 'select';
+                syncAllViews();
+              },
+              onRefresh: () => renderNodeContextBar(),
+            });
+          })()
         : activeTool === 'blend'
         ? buildBlendContextBar({
             activeTool,
@@ -6268,6 +6520,8 @@ function bootstrapStudio() {
         ['Estilete (Corte)', 'knife', () => { activeTool = 'knife'; mobileSheet = null; syncAllViews(); }],
         ['Estilete p/ Objeto', 'objectCutter', () => { mobileSheet = null; activateObjectCutterTool(); }],
         ['Construtor de Formas', 'shapeBuilder', () => { activeTool = 'shapeBuilder'; mobileSheet = null; refreshShapeBuilderAnalysis(true); syncAllViews(); }],
+        ['Cota Técnica (Dimension)', 'dimension', () => { activeTool = 'dimension'; mobileSheet = null; dimensionStepHint = 'Toque no 1º ponto'; syncAllViews(); }],
+        ['Objetos no Caminho', 'objectsOnPath', () => { mobileSheet = null; activateObjectsOnPathTool(); }],
         ['Mesclar / Transição', 'blend', () => { activeTool = 'blend'; mobileSheet = null; refreshBlendPreview(true); syncAllViews(); }],
         ['Envelope Distort', 'envelopeDistort', () => { activeTool = 'envelopeDistort'; mobileSheet = null; refreshEnvelopePreview(true); syncAllViews(); }],
         ['Iluminação 2D', 'light2d', () => { activeTool = 'light2d'; mobileSheet = null; syncAllViews(); }],
@@ -6428,6 +6682,8 @@ function bootstrapStudio() {
       renderQualityLevel: prefs.renderQualityLevel || 'balanced',
       previewResolutionScale: prefs.previewResolutionScale ?? 1.0,
       artboardConfig,
+      dimensionConfig,
+      oopPreview,
     });
     renderTopbar();
     syncSelectionDial();
@@ -6441,6 +6697,7 @@ function bootstrapStudio() {
     perfController.updateDocumentComplexity(doc, vp.width, vp.height);
     if (activeTool === 'shapeBuilder') refreshShapeBuilderAnalysis(false);
     else if (activeTool === 'blend') refreshBlendPreview(false);
+    else if (activeTool === 'objectsOnPath') refreshOopPreview(false);
     else if (activeTool === 'envelopeDistort') refreshEnvelopePreview(false);
 
     svgCanvas.update({
@@ -6485,6 +6742,8 @@ function bootstrapStudio() {
       previewResolutionScale: prefs.previewResolutionScale ?? 1.0,
       waterDropShowHandles: prefs.waterDropShowHandles !== false,
       compassConfig,
+      dimensionConfig,
+      oopPreview,
       artboardConfig,
     });
 
@@ -7322,6 +7581,16 @@ function bootstrapStudio() {
       syncAllViews();
       return;
     }
+    if (activeTool === 'dimension' && e.key === 'Escape') {
+      e.preventDefault();
+      if (svgCanvas.hasDimensionPending?.()) {
+        svgCanvas.cancelDimensionPending?.();
+      } else {
+        activeTool = 'select';
+        syncAllViews();
+      }
+      return;
+    }
     if (activeTool === 'blend' && e.key === 'Enter') {
       e.preventDefault();
       applyBlendAction();
@@ -7746,6 +8015,22 @@ function bootstrapStudio() {
     if (mod && e.key === '3') {
       e.preventDefault();
       zoomToSelection();
+      return;
+    }
+
+    if (e.key.toLowerCase() === 'd' && e.shiftKey && !mod && !e.altKey) {
+      e.preventDefault();
+      activeTool = 'dimension';
+      dimensionStepHint = 'Toque no 1º ponto';
+      renderToolRail();
+      syncCanvasAndPanels();
+      renderNodeContextBar();
+      return;
+    }
+
+    if (e.key.toLowerCase() === 'o' && e.shiftKey && !mod && !e.altKey) {
+      e.preventDefault();
+      activateObjectsOnPathTool();
       return;
     }
 

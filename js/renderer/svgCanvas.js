@@ -77,6 +77,15 @@ import {
   snapCompassAngle,
 } from '../geometry/compassEngine.js';
 import { renderCompassOverlay } from './compassOverlay.js';
+import {
+  DEFAULT_DIMENSION_TOOL_CONFIG,
+  createDimensionObject,
+  extractCircleOrArcInfo,
+  findClosestDimensionReference,
+  findClosestVectorSegment,
+  resolveDimensionGeometry,
+} from '../geometry/dimensionEngine.js';
+import { buildDimensionDomNode } from './dimensionRenderer.js';
 import { analyzeLassoSelection, LASSO_DEFAULT_CONFIG, lassoClickSelect } from '../tools/lassoEngine.js';
 import {
   DEFAULT_ARTBOARD_CONFIG,
@@ -217,6 +226,8 @@ export function createSvgCanvas(callbacks) {
     liquidGlassRenderer: 'auto',
     waterDropShowHandles: true,
     compassConfig: { ...DEFAULT_COMPASS_CONFIG },
+    dimensionConfig: { ...DEFAULT_DIMENSION_TOOL_CONFIG },
+    oopPreview: null,
     artboardConfig: { ...DEFAULT_ARTBOARD_CONFIG },
   };
 
@@ -243,6 +254,7 @@ export function createSvgCanvas(callbacks) {
     'pathEraser',
     'livePaint',
     'widthTool',
+    'dimension',
   ]);
 
   let drag = { kind: 'none' };
@@ -260,6 +272,9 @@ export function createSvgCanvas(callbacks) {
   let widthToolOverlay = null; // { spineD, handles, hoverPoint, selectedIndex, activeIndex, dragKind, readOut }
   let compassHoverPart = null;
   let compassSweepPreview = null;
+  let dimPending = null; // { mode, stage, startRef, endRef, vertexRef, segA }
+  let dimHoverWorld = null;
+  let dimHoverSnap = null;
   let endpointDragPreview = null;
   let cornerDragInfo = null;
   let spacePressed = false;
@@ -2015,7 +2030,15 @@ export function createSvgCanvas(callbacks) {
       if (res.createdIds.length > 0) {
         callbacks.onSelectIds(res.createdIds);
       }
-      callbacks.onNotify?.(`Corte concluído: ${res.createdIds.length} peça(s) vetorial(is).`, 'success');
+      const textPieces = res.createdIds.filter((id) => res.nextDoc.objects[id]?.kind === 'text').length;
+      const vectorPieces = res.createdIds.length - textPieces;
+      let msg = `Corte concluído: ${res.createdIds.length} peça(s) vetorial(is).`;
+      if (textPieces > 0 && vectorPieces === 0) {
+        msg = `Texto dividido em ${textPieces} caixa(s) de texto.`;
+      } else if (textPieces > 0 && vectorPieces > 0) {
+        msg = `Corte concluído: ${vectorPieces} peça(s) vetorial(is) e ${textPieces} caixa(s) de texto.`;
+      }
+      callbacks.onNotify?.(msg, 'success');
     } else {
       callbacks.onNotify?.('Nenhuma interseção válida para cortar com as opções atuais.', 'warning');
       renderPreviewAndOverlays();
@@ -2474,6 +2497,246 @@ export function createSvgCanvas(callbacks) {
     return rawOrigin;
   }
 
+  function emitDimensionStep() {
+    const mode = state.dimensionConfig?.dimensionType || 'linear';
+    let hint = '';
+    if (mode === 'radius') hint = 'Toque em um círculo/arco';
+    else if (mode === 'diameter') hint = 'Toque em um círculo/elipse';
+    else if (mode === 'pathLength') hint = 'Toque em um caminho ou forma';
+    else if (mode === 'angular') {
+      if (!dimPending) hint = 'Toque no vértice ou 1º segmento';
+      else if (dimPending.segA) hint = 'Toque no 2º segmento';
+      else if (!dimPending.startRef) hint = 'Toque no 1º ponto do ângulo';
+      else hint = 'Toque no 2º ponto do ângulo';
+    } else {
+      if (!dimPending) hint = 'Toque no 1º ponto';
+      else if (dimPending.stage === 1) hint = 'Toque no 2º ponto';
+      else hint = 'Toque para posicionar a cota';
+    }
+    callbacks.onDimensionStepChange?.({ hint, hasPending: Boolean(dimPending) });
+  }
+
+  function commitNewDimensionObject(doc, dimObj, label) {
+    if (!doc || !dimObj) return;
+    const next = cloneDeep(doc);
+    const layerId = dimObj.layerId || next.activeLayerId || next.layers?.[0]?.id;
+    dimObj.layerId = layerId;
+    dimObj.artboardId = dimObj.artboardId || next.activeArtboardId;
+    next.objects[dimObj.id] = dimObj;
+    const layer = next.layers.find((l) => l.id === layerId) || next.layers[0];
+    if (layer && !layer.objectIds.includes(dimObj.id)) layer.objectIds.push(dimObj.id);
+    dimPending = null;
+    emitDimensionStep();
+    callbacks.onCommitDoc?.(next, label);
+    callbacks.onSelectIds?.([dimObj.id]);
+    renderPreviewAndOverlays();
+  }
+
+  function handleDimensionTap(doc, world, hitObjId, isTouch = false) {
+    if (!doc || !world) return;
+    const cfg = state.dimensionConfig || DEFAULT_DIMENSION_TOOL_CONFIG;
+    const mode = cfg.dimensionType || 'linear';
+    const snapRad = (isTouch ? 26 : 16) / Math.max(0.1, state.zoom || 1);
+    const artId = doc.activeArtboardId;
+    const layerId = doc.activeLayerId || doc.layers?.[0]?.id;
+
+    // 1-tap object-based dimensions: Radius, Diameter, Path Length
+    if (mode === 'radius' || mode === 'diameter' || mode === 'pathLength') {
+      const targetObj = hitObjId ? doc.objects?.[hitObjId] : null;
+      if (!targetObj || (targetObj.kind !== 'shape' && targetObj.kind !== 'path')) {
+        callbacks.onNotify?.(
+          mode === 'pathLength'
+            ? 'Toque diretamente em um caminho ou forma vetorial.'
+            : 'Toque diretamente em um círculo, elipse ou arco.',
+          'warning'
+        );
+        return;
+      }
+
+      if (mode === 'pathLength') {
+        const dimObj = createDimensionObject({
+          dimensionType: 'pathLength',
+          references: {
+            object: {
+              kind: 'object',
+              objectId: targetObj.id,
+              subpathIdx: 0,
+              fallbackCenter: { x: world.x, y: world.y },
+            },
+          },
+          placement: { offset: 36 },
+          measurement: cfg.measurement,
+          style: cfg.style,
+          associative: cfg.associative !== false,
+          artboardId: artId,
+          layerId,
+          doc,
+        });
+        commitNewDimensionObject(doc, dimObj, 'Criar cota de comprimento');
+        return;
+      }
+
+      const cInfo = extractCircleOrArcInfo(doc, targetObj, 0);
+      if (!cInfo?.ok) {
+        callbacks.onNotify?.('Objeto selecionado não é um círculo, elipse ou arco circular.', 'warning');
+        return;
+      }
+      const angRad = Math.atan2(world.y - cInfo.center.y, world.x - cInfo.center.x);
+      const dimObj = createDimensionObject({
+        dimensionType: mode,
+        references: {
+          object: {
+            kind: 'object',
+            objectId: targetObj.id,
+            subpathIdx: 0,
+            fallbackCircle: {
+              center: cInfo.center,
+              radius: cInfo.radius,
+              rx: cInfo.rx,
+              ry: cInfo.ry,
+              diameter: cInfo.diameter,
+              axisAng: cInfo.axisAng,
+              isCircle: cInfo.isCircle,
+              isEllipse: cInfo.isEllipse,
+            },
+          },
+        },
+        placement: { offset: 28, angleRad: angRad },
+        measurement: cfg.measurement,
+        style: cfg.style,
+        associative: cfg.associative !== false,
+        artboardId: artId,
+        layerId,
+        doc,
+      });
+      commitNewDimensionObject(doc, dimObj, mode === 'diameter' ? 'Criar cota de diâmetro' : 'Criar cota de raio');
+      return;
+    }
+
+    // Angular dimension (2 segments OR vertex + 2 points)
+    if (mode === 'angular') {
+      const segHit = findClosestVectorSegment(doc, world, snapRad);
+      if (!dimPending) {
+        if (segHit) {
+          dimPending = { mode: 'angular', stage: 1, segA: segHit.ref };
+          emitDimensionStep();
+          renderPreviewAndOverlays();
+          return;
+        }
+        const vRef = findClosestDimensionReference(doc, world, snapRad, { artboardId: artId });
+        dimPending = { mode: 'angular', stage: 1, vertexRef: vRef };
+        emitDimensionStep();
+        renderPreviewAndOverlays();
+        return;
+      }
+
+      if (dimPending.segA) {
+        if (!segHit) {
+          callbacks.onNotify?.('Toque no 2º segmento reto para medir o ângulo.', 'warning');
+          return;
+        }
+        const dimObj = createDimensionObject({
+          dimensionType: 'angular',
+          references: { segA: dimPending.segA, segB: segHit.ref },
+          placement: { offset: 46, angleMode: cfg.angleMode || 'interior' },
+          measurement: cfg.measurement,
+          style: cfg.style,
+          associative: cfg.associative !== false,
+          artboardId: artId,
+          layerId,
+          doc,
+        });
+        commitNewDimensionObject(doc, dimObj, 'Criar cota angular');
+        return;
+      }
+
+      const ptRef = findClosestDimensionReference(doc, world, snapRad, { artboardId: artId });
+      if (!dimPending.startRef) {
+        dimPending.startRef = ptRef;
+        dimPending.stage = 2;
+        emitDimensionStep();
+        renderPreviewAndOverlays();
+        return;
+      }
+      const vPt = dimPending.vertexRef.fallback || dimPending.vertexRef;
+      const rad = Math.max(24, Math.hypot(world.x - vPt.x, world.y - vPt.y) * 0.6);
+      const dimObj = createDimensionObject({
+        dimensionType: 'angular',
+        references: { vertex: dimPending.vertexRef, start: dimPending.startRef, end: ptRef },
+        placement: { offset: rad, angleMode: cfg.angleMode || 'interior' },
+        measurement: cfg.measurement,
+        style: cfg.style,
+        associative: cfg.associative !== false,
+        artboardId: artId,
+        layerId,
+        doc,
+      });
+      commitNewDimensionObject(doc, dimObj, 'Criar cota angular');
+      return;
+    }
+
+    // Linear / Horizontal / Vertical / Aligned (3 taps: start -> end -> offset position)
+    const refPt = findClosestDimensionReference(doc, world, snapRad, { artboardId: artId });
+    if (!dimPending || dimPending.mode !== mode) {
+      dimPending = { mode, stage: 1, startRef: refPt, endRef: null };
+      emitDimensionStep();
+      renderPreviewAndOverlays();
+      return;
+    }
+    if (dimPending.stage === 1) {
+      dimPending.endRef = refPt;
+      dimPending.stage = 2;
+      emitDimensionStep();
+      renderPreviewAndOverlays();
+      return;
+    }
+    const p1 = dimPending.startRef.fallback || dimPending.startRef;
+    const p2 = dimPending.endRef.fallback || dimPending.endRef;
+    const dx = p2.x - p1.x;
+    const dy = p2.y - p1.y;
+    const len = Math.hypot(dx, dy) || 1;
+    let offset = 32;
+    let orientation;
+    let linePos;
+    if (mode === 'horizontal') {
+      offset = Math.min(p1.y, p2.y) - world.y;
+      linePos = world.y;
+    } else if (mode === 'vertical') {
+      offset = Math.min(p1.x, p2.x) - world.x;
+      linePos = world.x;
+    } else {
+      if (mode === 'linear') {
+        orientation = Math.abs(dx) > Math.abs(dy) * 2.2
+          ? 'horizontal'
+          : Math.abs(dy) > Math.abs(dx) * 2.2
+          ? 'vertical'
+          : 'aligned';
+      }
+      if (orientation === 'horizontal') {
+        offset = Math.min(p1.y, p2.y) - world.y;
+        linePos = world.y;
+      } else if (orientation === 'vertical') {
+        offset = Math.min(p1.x, p2.x) - world.x;
+        linePos = world.x;
+      } else {
+        offset = (world.x - p1.x) * (dy / len) + (world.y - p1.y) * (-dx / len);
+      }
+    }
+
+    const dimObj = createDimensionObject({
+      dimensionType: mode,
+      references: { start: dimPending.startRef, end: dimPending.endRef },
+      placement: { offset, orientation, linePos },
+      measurement: cfg.measurement,
+      style: cfg.style,
+      associative: cfg.associative !== false,
+      artboardId: artId,
+      layerId,
+      doc,
+    });
+    commitNewDimensionObject(doc, dimObj, 'Criar cota técnica');
+  }
+
   function onObjectPointerDown(e, rawId) {
     if (spacePressed || PASSTHROUGH_TOOLS.has(state.activeTool)) return;
 
@@ -2906,6 +3169,11 @@ export function createSvgCanvas(callbacks) {
     if (active.kind === 'knifeFree' || active.kind === 'knifeStraight') {
       knifeActiveStroke = [];
     }
+    if (active.kind === 'shapeBuilder') {
+      sbDragRegionIds = [];
+      sbDragStroke = [];
+      sbDragAlt = false;
+    }
     if (active.kind === 'eyedropperPoint' || active.kind === 'eyedropperArea') {
       eyedropperCursor = null;
       loupeOverlay.hide();
@@ -2996,6 +3264,13 @@ export function createSvgCanvas(callbacks) {
       }
       drag = { kind: 'eyedropperPoint', isTouch };
       updateEyedropperLoupe(e.clientX, e.clientY, world, true, e.altKey, isTouch);
+      return;
+    }
+
+    if (tool === 'dimension') {
+      const hitEl = e.target?.closest?.('[data-obj-id]');
+      const hitId = hitEl ? hitEl.getAttribute('data-obj-id') : null;
+      handleDimensionTap(state.doc, world, hitId, e.pointerType === 'touch' || state.isTouchLayout);
       return;
     }
 
@@ -3794,6 +4069,18 @@ export function createSvgCanvas(callbacks) {
           : 'crosshair';
         renderPreviewAndOverlays();
       }
+      return;
+    }
+
+    if (state.activeTool === 'dimension' && drag.kind === 'none') {
+      dimHoverWorld = world;
+      const snapRad = (state.isTouchLayout ? 24 : 16) / Math.max(0.1, state.zoom || 1);
+      const dimMode = state.dimensionConfig?.dimensionType || 'linear';
+      dimHoverSnap = (dimMode === 'radius' || dimMode === 'diameter' || dimMode === 'pathLength')
+        ? null
+        : findClosestDimensionReference(state.doc, world, snapRad, { artboardId: state.doc?.activeArtboardId });
+      svg.style.cursor = 'crosshair';
+      renderPreviewAndOverlays();
       return;
     }
 
@@ -5247,6 +5534,7 @@ export function createSvgCanvas(callbacks) {
     const shouldProcessGlassHeatHover = state.activeTool === 'glassHeat' && !isTouchPointer;
     const shouldProcessCompassHover = state.activeTool === 'compass' && !isTouchPointer;
     const shouldProcessShapeBuilderHover = state.activeTool === 'shapeBuilder' && !isTouchPointer;
+    const shouldProcessDimensionHover = state.activeTool === 'dimension' && !isTouchPointer;
     const shouldProcessLightEmitterHover =
       state.activeTool === 'light2d' && Boolean(state.lightToolConfig?.objectEmitterPick) && !isTouchPointer;
 
@@ -5271,7 +5559,7 @@ export function createSvgCanvas(callbacks) {
       }
     }
 
-    if (drag.kind === 'none' && !shouldProcessPenMove && !shouldProcessMultipointMove && !shouldProcessEyedropperHover && !shouldProcessPencilHover && !shouldProcessGlassHeatHover && !shouldProcessCompassHover && !shouldProcessShapeBuilderHover && !shouldProcessLightEmitterHover) return;
+    if (drag.kind === 'none' && !shouldProcessPenMove && !shouldProcessMultipointMove && !shouldProcessEyedropperHover && !shouldProcessPencilHover && !shouldProcessGlassHeatHover && !shouldProcessCompassHover && !shouldProcessShapeBuilderHover && !shouldProcessDimensionHover && !shouldProcessLightEmitterHover) return;
 
     pendingMoveEvent = {
       clientX: e.clientX,
@@ -5725,9 +6013,10 @@ export function createSvgCanvas(callbacks) {
       sbDragStroke = [];
       sbDragAlt = false;
       if (analysis?.ok && pickedIds.length > 0) {
+        const baseMode = cfg.mode === 'erase' ? 'erase' : cfg.mode === 'extract' ? 'extract' : 'merge';
         const effectiveAction = useAlt
-          ? (cfg.mode === 'erase' ? 'merge' : 'erase')
-          : (cfg.mode === 'erase' ? 'erase' : 'merge');
+          ? (baseMode === 'erase' ? 'merge' : 'erase')
+          : baseMode;
         const res = applyShapeBuilderAction(doc, analysis, pickedIds, effectiveAction, cfg);
         if (res.ok) {
           callbacks.onShapeBuilderCommit?.(res);
@@ -6490,6 +6779,7 @@ export function createSvgCanvas(callbacks) {
       obj.kind === 'symbolInstance' ? doc.symbols?.[obj.symbolId] : null,
       descendantRefs || (obj.kind === 'group' ? obj.childIds.map((cid) => doc.objects[cid]) : null),
       obj.kind === 'text' && obj.text?.textPathId ? doc.objects[obj.text.textPathId] : null,
+      obj.kind === 'dimension' ? resolveDimensionGeometry(doc, obj)?.formattedText + ':' + JSON.stringify(resolveDimensionGeometry(doc, obj)?.bbox || null) : null,
     ];
     return JSON.stringify(base);
   }
@@ -6799,6 +7089,7 @@ export function createSvgCanvas(callbacks) {
 
         const canFastHit = Boolean(
           sameCoreRefs &&
+          obj.kind !== 'dimension' &&
           lgPriorCheckOk &&
           cached.lowComplexity === lowComplexity
         );
@@ -8538,6 +8829,21 @@ export function createSvgCanvas(callbacks) {
         const obj = state.doc.objects[oid];
         if (!obj) return;
         const tr = computeObjectTransformString(obj);
+        if (obj.kind === 'text') {
+          kg.appendChild(svgEl('rect', {
+            x: 0,
+            y: 0,
+            width: Math.max(1, obj.transform?.width || 1),
+            height: Math.max(1, obj.transform?.height || 1),
+            rx: 2 / zoom,
+            transform: tr,
+            fill: 'rgba(245, 158, 11, 0.08)',
+            stroke: '#F59E0B',
+            'stroke-width': 1.4 / zoom,
+            'stroke-dasharray': `${5 / zoom} ${3 / zoom}`,
+          }));
+          return;
+        }
         const d = pathObjectToSvgPath(obj);
         if (d) {
           kg.appendChild(svgEl('path', {
@@ -8553,6 +8859,22 @@ export function createSvgCanvas(callbacks) {
 
       // 2. Highlight preview split pieces subtly
       knifeLastAnalysis.previewObjects.forEach((po) => {
+        if (po.kind === 'text') {
+          kg.appendChild(svgEl('rect', {
+            x: 0,
+            y: 0,
+            width: Math.max(1, po.transform?.width || 1),
+            height: Math.max(1, po.transform?.height || 1),
+            rx: 2 / zoom,
+            transform: computeObjectTransformString(po),
+            fill: 'rgba(34, 197, 94, 0.10)',
+            stroke: '#22C55E',
+            'stroke-width': 1.3 / zoom,
+            'stroke-dasharray': `${4 / zoom} ${3 / zoom}`,
+            opacity: 0.95,
+          }));
+          return;
+        }
         const d = pathObjectToSvgPath(po);
         if (!d) return;
         kg.appendChild(svgEl('path', {
@@ -10038,69 +10360,264 @@ export function createSvgCanvas(callbacks) {
       });
     }
 
-    if (state.activeTool === 'shapeBuilder' && state.shapeBuilderAnalysis?.ok) {
-      const regions = state.shapeBuilderAnalysis.regions || [];
+    if (state.activeTool === 'shapeBuilder' && state.shapeBuilderAnalysis) {
+      const sbAnalysis = state.shapeBuilderAnalysis;
+      const regions = sbAnalysis.ok ? (sbAnalysis.regions || []) : [];
+      const gapSegments = Array.isArray(sbAnalysis.gapSegments) ? sbAnalysis.gapSegments : [];
       const cfg = state.shapeBuilderConfig || SHAPE_BUILDER_DEFAULT_CONFIG;
       const dragSet = new Set(sbDragRegionIds);
+      const baseMode = cfg.mode === 'erase' ? 'erase' : cfg.mode === 'extract' ? 'extract' : 'merge';
       const effectiveAction = sbDragAlt
-        ? (cfg.mode === 'erase' ? 'merge' : 'erase')
-        : (cfg.mode === 'erase' ? 'erase' : 'merge');
+        ? (baseMode === 'erase' ? 'merge' : 'erase')
+        : baseMode;
       const isErase = effectiveAction === 'erase';
-      const activeFill = isErase ? 'rgba(244, 63, 94, 0.36)' : 'rgba(124, 110, 247, 0.34)';
-      const activeStroke = isErase ? '#FB7185' : '#A78BFA';
-      const hoverFill = isErase ? 'rgba(244, 63, 94, 0.22)' : 'rgba(56, 189, 248, 0.22)';
-      const hoverStroke = isErase ? '#FDA4AF' : '#38BDF8';
+      const isExtract = effectiveAction === 'extract';
+      const activeFill = isErase
+        ? 'rgba(244, 63, 94, 0.36)'
+        : isExtract
+        ? 'rgba(16, 185, 129, 0.36)'
+        : 'rgba(124, 110, 247, 0.34)';
+      const activeStroke = isErase ? '#FB7185' : isExtract ? '#34D399' : '#A78BFA';
+      const hoverFill = isErase
+        ? 'rgba(244, 63, 94, 0.22)'
+        : isExtract
+        ? 'rgba(16, 185, 129, 0.24)'
+        : 'rgba(56, 189, 248, 0.22)';
+      const hoverStroke = isErase ? '#FDA4AF' : isExtract ? '#6EE7B7' : '#38BDF8';
+      const glyph = isErase ? '−' : isExtract ? '↗' : '+';
 
-      const sbG = svgEl('g', { 'pointer-events': 'none' });
-      regions.forEach((reg) => {
-        const isDragged = dragSet.has(reg.id);
-        const isHovered = reg.id === sbHoverRegionId && !isDragged;
-        sbG.appendChild(
-          svgEl('path', {
-            d: reg.svgD,
-            fill: isDragged ? activeFill : isHovered ? hoverFill : 'rgba(124, 110, 247, 0.04)',
-            stroke: isDragged ? activeStroke : isHovered ? hoverStroke : 'rgba(167, 139, 250, 0.55)',
-            'stroke-width': (isDragged ? 2.4 : isHovered ? 2.0 : 1.0) / zoom,
-            'stroke-dasharray': isDragged || isHovered ? 'none' : `${4 / zoom} ${3 / zoom}`,
-            'fill-rule': 'evenodd',
-          })
-        );
-        if (isDragged || isHovered) {
-          const glyph = isErase ? '−' : '+';
-          const lbl = svgEl('text', {
-            x: reg.centroid.x,
-            y: reg.centroid.y + 4 / zoom,
-            'text-anchor': 'middle',
-            fill: '#FFFFFF',
-            'font-family': 'Inter, sans-serif',
-            'font-size': 14 / zoom,
-            'font-weight': '800',
-            stroke: 'rgba(15, 23, 42, 0.78)',
-            'stroke-width': 3 / zoom,
-            'paint-order': 'stroke',
+      if (regions.length > 0 || gapSegments.length > 0) {
+        const sbG = svgEl('g', { 'pointer-events': 'none' });
+
+        regions.forEach((reg) => {
+          const isDragged = dragSet.has(reg.id);
+          const isHovered = reg.id === sbHoverRegionId && !isDragged;
+          sbG.appendChild(
+            svgEl('path', {
+              d: reg.svgD,
+              fill: isDragged ? activeFill : isHovered ? hoverFill : 'rgba(124, 110, 247, 0.04)',
+              stroke: isDragged ? activeStroke : isHovered ? hoverStroke : 'rgba(167, 139, 250, 0.55)',
+              'stroke-width': (isDragged ? 2.4 : isHovered ? 2.0 : 1.0) / zoom,
+              'stroke-dasharray': isDragged || isHovered ? 'none' : `${4 / zoom} ${3 / zoom}`,
+              'fill-rule': reg.fillRule || 'evenodd',
+            })
+          );
+          if (isDragged || isHovered) {
+            const pt = reg.labelPoint || reg.centroid;
+            const lbl = svgEl('text', {
+              x: pt.x,
+              y: pt.y + 4 / zoom,
+              'text-anchor': 'middle',
+              fill: '#FFFFFF',
+              'font-family': 'Inter, sans-serif',
+              'font-size': (isExtract ? 15 : 14) / zoom,
+              'font-weight': '800',
+              stroke: 'rgba(15, 23, 42, 0.82)',
+              'stroke-width': 3 / zoom,
+              'paint-order': 'stroke',
+            });
+            lbl.textContent = glyph;
+            sbG.appendChild(lbl);
+          }
+        });
+
+        // Visual Gap Detection bridge indicators (never modifies source shapes)
+        if (gapSegments.length > 0) {
+          gapSegments.forEach((gs) => {
+            sbG.appendChild(
+              svgEl('line', {
+                x1: gs.p0.x,
+                y1: gs.p0.y,
+                x2: gs.p1.x,
+                y2: gs.p1.y,
+                stroke: cfg.gapDetection ? '#F59E0B' : 'rgba(245, 158, 11, 0.65)',
+                'stroke-width': 2.0 / zoom,
+                'stroke-dasharray': `${3 / zoom} ${3 / zoom}`,
+                'stroke-linecap': 'round',
+              })
+            );
+            [gs.p0, gs.p1].forEach((ep) => {
+              sbG.appendChild(
+                svgEl('circle', {
+                  cx: ep.x,
+                  cy: ep.y,
+                  r: 3.2 / zoom,
+                  fill: cfg.gapDetection ? '#FBBF24' : 'rgba(251, 191, 36, 0.7)',
+                  stroke: 'rgba(15, 23, 42, 0.85)',
+                  'stroke-width': 1.2 / zoom,
+                })
+              );
+            });
           });
-          lbl.textContent = glyph;
-          sbG.appendChild(lbl);
         }
-      });
 
-      if (sbDragStroke.length >= 2) {
-        const dTrail = sbDragStroke
-          .map((p, idx) => `${idx === 0 ? 'M' : 'L'} ${p.x.toFixed(1)} ${p.y.toFixed(1)}`)
-          .join(' ');
-        sbG.appendChild(
-          svgEl('path', {
-            d: dTrail,
+        if (sbDragStroke.length >= 2) {
+          const dTrail = sbDragStroke
+            .map((p, idx) => `${idx === 0 ? 'M' : 'L'} ${p.x.toFixed(1)} ${p.y.toFixed(1)}`)
+            .join(' ');
+          sbG.appendChild(
+            svgEl('path', {
+              d: dTrail,
+              fill: 'none',
+              stroke: activeStroke,
+              'stroke-width': 2.6 / zoom,
+              'stroke-linecap': 'round',
+              'stroke-linejoin': 'round',
+              opacity: 0.9,
+            })
+          );
+        }
+        previewG.appendChild(sbG);
+      }
+    }
+
+    if (state.activeTool === 'dimension' && state.doc) {
+      const dimCfg = state.dimensionConfig || DEFAULT_DIMENSION_TOOL_CONFIG;
+      const dG = svgEl('g', { 'pointer-events': 'none' });
+      if (dimHoverSnap && dimHoverSnap.snapType !== 'free') {
+        const pt = dimHoverSnap.snapPt;
+        dG.appendChild(svgEl('circle', {
+          cx: pt.x,
+          cy: pt.y,
+          r: 6 / zoom,
+          fill: 'rgba(56, 189, 248, 0.25)',
+          stroke: '#38BDF8',
+          'stroke-width': 1.8 / zoom,
+        }));
+      }
+      if (dimPending?.startRef) {
+        const pS = dimPending.startRef.fallback || dimPending.startRef;
+        dG.appendChild(svgEl('circle', { cx: pS.x, cy: pS.y, r: 4.5 / zoom, fill: '#38BDF8', stroke: '#0F172A', 'stroke-width': 1.5 / zoom }));
+      }
+      if (dimPending?.vertexRef) {
+        const pV = dimPending.vertexRef.fallback || dimPending.vertexRef;
+        dG.appendChild(svgEl('circle', { cx: pV.x, cy: pV.y, r: 5 / zoom, fill: '#F59E0B', stroke: '#0F172A', 'stroke-width': 1.5 / zoom }));
+      }
+      if (dimPending?.endRef) {
+        const pE = dimPending.endRef.fallback || dimPending.endRef;
+        dG.appendChild(svgEl('circle', { cx: pE.x, cy: pE.y, r: 4.5 / zoom, fill: '#38BDF8', stroke: '#0F172A', 'stroke-width': 1.5 / zoom }));
+      }
+      // Live preview dimension while placing
+      if (dimPending && dimHoverWorld) {
+        let tempDim = null;
+        const mType = dimPending.mode || dimCfg.dimensionType || 'linear';
+        if ((mType === 'linear' || mType === 'horizontal' || mType === 'vertical' || mType === 'aligned') && dimPending.startRef) {
+          const endR = dimPending.endRef || (dimHoverSnap || { kind: 'point', x: dimHoverWorld.x, y: dimHoverWorld.y, fallback: dimHoverWorld });
+          const p1 = dimPending.startRef.fallback || dimPending.startRef;
+          const p2 = endR.fallback || endR;
+          let off = 32;
+          let orient;
+          if (dimPending.stage === 2) {
+            const dx = p2.x - p1.x, dy = p2.y - p1.y;
+            const l = Math.hypot(dx, dy) || 1;
+            if (mType === 'horizontal') off = Math.min(p1.y, p2.y) - dimHoverWorld.y;
+            else if (mType === 'vertical') off = Math.min(p1.x, p2.x) - dimHoverWorld.x;
+            else {
+              off = (dimHoverWorld.x - p1.x) * (dy / l) + (dimHoverWorld.y - p1.y) * (-dx / l);
+              if (mType === 'linear') orient = Math.abs(dx) > Math.abs(dy) * 2.2 ? 'horizontal' : Math.abs(dy) > Math.abs(dx) * 2.2 ? 'vertical' : 'aligned';
+            }
+          }
+          tempDim = createDimensionObject({
+            dimensionType: mType,
+            references: { start: dimPending.startRef, end: endR },
+            placement: { offset: off, orientation: orient },
+            measurement: dimCfg.measurement,
+            style: { ...dimCfg.style, stroke: '#7DD3FC' },
+            associative: dimCfg.associative,
+          });
+        } else if (mType === 'angular' && dimPending.vertexRef && dimPending.startRef) {
+          const endR = dimHoverSnap || { kind: 'point', x: dimHoverWorld.x, y: dimHoverWorld.y, fallback: dimHoverWorld };
+          tempDim = createDimensionObject({
+            dimensionType: 'angular',
+            references: { vertex: dimPending.vertexRef, start: dimPending.startRef, end: endR },
+            placement: { offset: Math.max(24, Math.hypot(dimHoverWorld.x - (dimPending.vertexRef.fallback?.x || 0), dimHoverWorld.y - (dimPending.vertexRef.fallback?.y || 0)) * 0.6), angleMode: dimCfg.angleMode || 'interior' },
+            measurement: dimCfg.measurement,
+            style: { ...dimCfg.style, stroke: '#7DD3FC' },
+            associative: dimCfg.associative,
+          });
+        }
+        if (tempDim) {
+          const res = resolveDimensionGeometry(state.doc, tempDim);
+          const node = buildDimensionDomNode(res, tempDim.style, { forExport: false });
+          if (node) dG.appendChild(node);
+        }
+      }
+      previewG.appendChild(dG);
+    }
+
+    if (state.activeTool === 'objectsOnPath' && state.oopPreview?.ok) {
+      const pv = state.oopPreview;
+      const oG = svgEl('g', { 'pointer-events': 'none' });
+      // Highlight target path samples with crisp dashed guide + direction chevrons
+      const samples = pv.table?.samples || [];
+      if (samples.length >= 2) {
+        const dStr = samples.map((s, idx) => `${idx === 0 ? 'M' : 'L'} ${s.x.toFixed(1)} ${s.y.toFixed(1)}`).join(' ')
+          + (pv.closed ? ' Z' : '');
+        oG.appendChild(svgEl('path', {
+          d: dStr,
+          fill: 'none',
+          stroke: '#10B981',
+          'stroke-width': 2.2 / zoom,
+          'stroke-dasharray': `${6 / zoom} ${4 / zoom}`,
+          opacity: 0.9,
+        }));
+        // Direction chevron arrows at 25% and 75% along table
+        [0.25, 0.75].forEach((frac) => {
+          const sp = samples[Math.min(samples.length - 1, Math.floor(samples.length * frac))];
+          if (!sp) return;
+          const ang = (Math.atan2(sp.ty, sp.tx) * 180) / Math.PI;
+          const sz = 7 / zoom;
+          oG.appendChild(svgEl('polyline', {
+            points: `${-sz},${-sz * 0.65} ${sz * 0.4},0 ${-sz},${sz * 0.65}`,
             fill: 'none',
-            stroke: activeStroke,
-            'stroke-width': 2.6 / zoom,
+            stroke: '#34D399',
+            'stroke-width': 2 / zoom,
             'stroke-linecap': 'round',
             'stroke-linejoin': 'round',
-            opacity: 0.9,
-          })
-        );
+            transform: `translate(${sp.x.toFixed(2)}, ${sp.y.toFixed(2)}) rotate(${ang.toFixed(2)})`,
+          }));
+        });
       }
-      previewG.appendChild(sbG);
+      // Oriented ghost bounding boxes + normal offset tethers
+      (pv.placements || []).forEach((pl) => {
+        const col = pl.tightBend ? '#F59E0B' : '#10B981';
+        const fillCol = pl.tightBend ? 'rgba(245, 158, 11, 0.16)' : 'rgba(16, 185, 129, 0.14)';
+        if (Math.abs(pl.normalOffset) > 1 && pl.pathPoint) {
+          oG.appendChild(svgEl('line', {
+            x1: pl.pathPoint.x,
+            y1: pl.pathPoint.y,
+            x2: pl.point.x,
+            y2: pl.point.y,
+            stroke: col,
+            'stroke-width': 1.1 / zoom,
+            'stroke-dasharray': `${3 / zoom} ${2 / zoom}`,
+            opacity: 0.75,
+          }));
+        }
+        const px = pl.width * pl.pivotX;
+        const py = pl.height * pl.pivotY;
+        const gItem = svgEl('g', {
+          transform: `translate(${pl.transform.x.toFixed(2)}, ${pl.transform.y.toFixed(2)}) rotate(${pl.angleDeg.toFixed(2)}, ${px.toFixed(2)}, ${py.toFixed(2)})`,
+        });
+        gItem.appendChild(svgEl('rect', {
+          x: 0,
+          y: 0,
+          width: pl.width,
+          height: pl.height,
+          rx: Math.min(4, pl.width * 0.1),
+          fill: fillCol,
+          stroke: col,
+          'stroke-width': 1.3 / zoom,
+        }));
+        gItem.appendChild(svgEl('circle', {
+          cx: px,
+          cy: py,
+          r: 2.8 / zoom,
+          fill: col,
+        }));
+        oG.appendChild(gItem);
+      });
+      previewG.appendChild(oG);
     }
 
     if (state.activeTool === 'blend' && state.blendPreview?.ok) {
@@ -10664,6 +11181,11 @@ export function createSvgCanvas(callbacks) {
       sbDragStroke = [];
       sbDragAlt = false;
     }
+    if (prevTool === 'dimension' && state.activeTool !== 'dimension') {
+      dimPending = null;
+      dimHoverWorld = null;
+      dimHoverSnap = null;
+    }
     if (state.activeTool === 'compass' && state.doc && (!state.compassConfig || !state.compassConfig.initialized)) {
       const activeArt = state.doc.artboards.find((a) => a.id === state.doc.activeArtboardId) || state.doc.artboards[0];
       const cx = activeArt ? activeArt.x + activeArt.width * 0.5 : 400;
@@ -10770,6 +11292,12 @@ export function createSvgCanvas(callbacks) {
       widthToolOverlay = nextOverlay || null;
       renderPreviewAndOverlays();
     },
+    cancelDimensionPending: () => {
+      dimPending = null;
+      emitDimensionStep();
+      renderPreviewAndOverlays();
+    },
+    hasDimensionPending: () => Boolean(dimPending),
     getCompositeSampler: () => compositeSampler,
     getLiquidGlassBackend: () => lgRendererManager.getActiveBackend(),
     getRenderDiagnostics: () => {

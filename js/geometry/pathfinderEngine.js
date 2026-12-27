@@ -26,6 +26,7 @@ import {
   leafLocalToWorld,
   reverseSeg,
   sampleLoopPolygon,
+  segBBox,
   shapeFromLoops,
   snapVerticesAndDeduplicate,
   splitSegmentAtParams,
@@ -260,15 +261,28 @@ function buildPlanarArrangement(shapes) {
   const allSegs = [];
   shapes.forEach((sh, ownerIdx) => {
     sh.segments.forEach((s) => {
-      allSegs.push({ ...s, ownerIdx });
+      allSegs.push({ ...s, box: s.box || segBBox(s), ownerIdx });
     });
   });
   if (allSegs.length === 0) return [];
 
+  // Sort by bounding-box minX for sweep-and-prune intersection culling
+  allSegs.sort((a, b) => a.box.minX - b.box.minX);
+  const PAD = 0.25;
+
   const hits = allSegs.map(() => []);
   for (let i = 0; i < allSegs.length; i++) {
+    const segI = allSegs[i];
+    const boxI = segI.box;
+    const maxXI = boxI.maxX + PAD;
+    const minYI = boxI.minY - PAD;
+    const maxYI = boxI.maxY + PAD;
     for (let j = i + 1; j < allSegs.length; j++) {
-      const pairHits = intersectWorldSegments(allSegs[i], allSegs[j]);
+      const segJ = allSegs[j];
+      const boxJ = segJ.box;
+      if (boxJ.minX > maxXI) break;
+      if (boxJ.minY > maxYI || boxJ.maxY < minYI) continue;
+      const pairHits = intersectWorldSegments(segI, segJ);
       if (pairHits.length > 0) {
         for (const h of pairHits) {
           if (h.ta > 1e-4 && h.ta < 1 - 1e-4) hits[i].push(h.ta);

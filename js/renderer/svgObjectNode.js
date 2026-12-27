@@ -26,6 +26,8 @@ import { appendLiquidGlassDomNodes, appendLiquidGlassGpuHostDomNodes } from './l
 import { hasActiveWaterDrop } from '../geometry/waterDropEngine.js';
 import { appendWaterDropDomNodes } from './waterDropSvgComposer.js';
 import { buildAdgsMeshOverlaySvgNode, buildAdgsSvgPatternNode } from '../adgs/adgsRenderer.js';
+import { resolveDimensionGeometry } from '../geometry/dimensionEngine.js';
+import { buildDimensionDomNode } from './dimensionRenderer.js';
 
 export function computeObjectTransformString(obj, offsetX = 0, offsetY = 0) {
   const relX = obj.transform.x - offsetX;
@@ -538,6 +540,31 @@ export function buildSvgObjectNode(obj, doc, handlers = {}, options = {}) {
   }
   if (!dimmed && handlers.onDoubleClick) {
     g.addEventListener('dblclick', (e) => handlers.onDoubleClick(e, obj.id));
+  }
+
+  if (obj.kind === 'dimension') {
+    const resolved = resolveDimensionGeometry(doc, obj);
+    const dimNode = buildDimensionDomNode(resolved, obj.style, {
+      offsetX,
+      offsetY,
+      forExport: false,
+      isSelected: Boolean(options.isSelected),
+    });
+    const dimG = svgEl('g', {
+      id: !isMaskClone && sceneNodeId ? sceneNodeId : undefined,
+      'data-obj-id': obj.id,
+      'data-obj-kind': 'dimension',
+      opacity: finalOpacity,
+      style: styleObj,
+    });
+    if (!dimmed && handlers.onPointerDown) {
+      dimG.addEventListener('pointerdown', (e) => handlers.onPointerDown(e, obj.id));
+    }
+    if (!dimmed && handlers.onDoubleClick) {
+      dimG.addEventListener('dblclick', (e) => handlers.onDoubleClick(e, obj.id));
+    }
+    if (dimNode) dimG.appendChild(dimNode);
+    return dimG;
   }
 
   if (paintDefs) g.appendChild(paintDefs);

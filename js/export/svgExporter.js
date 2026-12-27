@@ -29,6 +29,8 @@ import { buildWaterDropExportSvg } from '../renderer/waterDropSvgComposer.js';
 import { buildAdgsSvgPatternMarkup } from '../adgs/adgsRenderer.js';
 import { computeLineHighlightRects, layoutTextBox, resolveStyledSegments } from '../typography/textRenderer.js';
 import { applyConvertedObjectsToDoc, vectorizeTextObject } from '../typography/textVectorizeEngine.js';
+import { resolveDimensionGeometry } from '../geometry/dimensionEngine.js';
+import { buildDimensionSvgMarkup } from '../renderer/dimensionRenderer.js';
 
 function escapeXml(str) {
   return String(str)
@@ -263,6 +265,21 @@ export function exportArtboardToSvg(doc, artboard, options = {}) {
     const isMaskClone = Boolean(extraCtx.isMaskClone);
     const isSelectedHere = !onlySelected || insideSelection || selectedIdSet.has(obj.id);
     if (!isSelectedHere && obj.kind !== 'group') return '';
+    const preserveMeta = exportMode === 'editable' || exportMode === 'preserve-xml';
+    if (obj.kind === 'dimension') {
+      const resolved = resolveDimensionGeometry(doc, obj);
+      if (!resolved?.ok) return '';
+      const dimOutId = allocId(preserveMeta && obj.svgMeta?.xmlId ? obj.svgMeta.xmlId : obj.id, 'dim');
+      const dimMarkup = buildDimensionSvgMarkup(resolved, obj.style, {
+        offsetX: artboard.x,
+        offsetY: artboard.y,
+        forExport: true,
+      });
+      if (!dimMarkup) return '';
+      const opVal = obj.opacity ?? 1;
+      const opAttr = (exportMode !== 'optimized' || opVal < 0.9999) ? ` opacity="${fmtNum(opVal, 3)}"` : '';
+      return `<g id="${dimOutId}" data-dimension-type="${escapeXml(obj.dimensionType || 'linear')}"${opAttr}>${dimMarkup}</g>`;
+    }
 
     const relX = obj.transform.x - offsetX;
     const relY = obj.transform.y - offsetY;
@@ -289,7 +306,6 @@ export function exportArtboardToSvg(doc, artboard, options = {}) {
       transforms.push(`translate(${flipX ? fmtNum(width, precision) : 0}, ${flipY ? fmtNum(height, precision) : 0}) scale(${sx}, ${sy})`);
     }
 
-    const preserveMeta = exportMode === 'editable' || exportMode === 'preserve-xml';
     const objOutId = isMaskClone
       ? allocId(`mask_${obj.id}`, 'mask')
       : allocId(preserveMeta && obj.svgMeta?.xmlId ? obj.svgMeta.xmlId : obj.id, obj.kind || 'obj');

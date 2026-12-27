@@ -47,6 +47,28 @@ import {
   analyzePathfinderSelection,
   executePathfinderOperation,
 } from '../geometry/pathfinderEngine.js';
+import {
+  DEFAULT_DIMENSION_MEASUREMENT,
+  DEFAULT_DIMENSION_STYLE,
+  DIMENSION_ARROW_TYPES,
+  DIMENSION_TYPES,
+  DIMENSION_UNITS,
+  resolveDimensionGeometry,
+  syncDimensionBBox,
+} from '../geometry/dimensionEngine.js';
+import {
+  OOP_ALIGNMENT_MODES,
+  OOP_CORNER_MODES,
+  OOP_DEFAULT_CONFIG,
+  OOP_DISTRIBUTION_MODES,
+  OOP_ORIENTATION_MODES,
+  OOP_SCALE_CURVES,
+  OOP_SPACING_MODES,
+  expandObjectsOnPathInDoc,
+  removeObjectsOnPathInDoc,
+  unlinkObjectsOnPathInstance,
+  updateObjectsOnPathInDoc,
+} from '../geometry/objectsOnPathEngine.js';
 import { canObjectBeConverted3d } from '../geometry/convert3dEngine.js';
 import {
   DISPERSION_MAX_LINES,
@@ -3015,6 +3037,524 @@ export function createPropertiesPanel(callbacks) {
 
     if (primary?.kind === 'light' && (cat === 'tudo' || cat === 'aparencia')) {
       renderOpticalPropertiesInto(body, primary);
+    }
+
+    if (primary?.kind === 'dimension' && (cat === 'tudo' || cat === 'geral' || cat === 'aparencia' || cat === 'transformar')) {
+      const dimSec = el('div', { className: 'panel-section' });
+      const resolvedDim = resolveDimensionGeometry(doc, primary);
+      const m = { ...DEFAULT_DIMENSION_MEASUREMENT, ...(primary.measurement || {}) };
+      const st = { ...DEFAULT_DIMENSION_STYLE, ...(primary.style || {}) };
+      const pl = { offset: 32, textOffsetX: 0, textOffsetY: 0, angleMode: 'interior', ...(primary.placement || {}) };
+
+      const updateDim = (mutator, label) => {
+        updateSelected((o) => {
+          if (o.kind !== 'dimension') return;
+          mutator(o);
+          syncDimensionBBox(doc, o);
+        }, label);
+      };
+
+      // Live value & associative reference status banner
+      dimSec.appendChild(
+        el('div', { className: `dim-prop-banner ${resolvedDim?.invalid ? 'is-broken' : ''}` }, [
+          el('div', {}, [
+            el('div', { style: { fontSize: '10px', opacity: '0.8' } }, resolvedDim?.invalid ? `⚠ ${resolvedDim.invalidReason || 'Referência inválida'}` : (primary.associative !== false ? 'Cota associativa ativa' : 'Cota estática')),
+            el('div', { className: 'dim-prop-val font-mono-num' }, resolvedDim?.formattedText || '—'),
+          ]),
+          resolvedDim?.invalid
+            ? el('button', {
+                className: 'mini-btn',
+                title: 'Tornar cota fixa para remover alerta ou reconecte usando a ferramenta Cota',
+                onClick: () => updateDim((o) => { o.associative = false; }, 'Fixar valor da cota'),
+              }, 'Fixar')
+            : null,
+        ])
+      );
+
+      // Type & Unit
+      const typeSel = el('select', {
+        className: 'studio-input',
+        onChange: (e) => updateDim((o) => { o.dimensionType = e.target.value; }, 'Tipo de cota'),
+      }, DIMENSION_TYPES.map((t) => el('option', { value: t.id }, t.label)));
+      typeSel.value = primary.dimensionType || 'linear';
+
+      const unitSel = el('select', {
+        className: 'studio-input',
+        onChange: (e) => updateDim((o) => {
+          o.measurement = { ...DEFAULT_DIMENSION_MEASUREMENT, ...(o.measurement || {}), unit: e.target.value };
+        }, 'Unidade da cota'),
+      }, DIMENSION_UNITS.map((u) => el('option', { value: u.id }, u.label)));
+      unitSel.value = m.unit;
+
+      dimSec.appendChild(el('div', { className: 'dim-prop-grid' }, [
+        el('label', { className: 'field-label' }, ['Tipo', typeSel]),
+        el('label', { className: 'field-label' }, ['Unidade', unitSel]),
+      ]));
+
+      // Precision, Rounding & Decimal Separator
+      const precSel = el('select', {
+        className: 'studio-input',
+        onChange: (e) => updateDim((o) => {
+          o.measurement = { ...DEFAULT_DIMENSION_MEASUREMENT, ...(o.measurement || {}), precision: Number(e.target.value) };
+        }, 'Precisão decimal'),
+      }, [0, 1, 2, 3, 4].map((p) => el('option', { value: String(p) }, `${p} casas`)));
+      precSel.value = String(m.precision ?? 1);
+
+      const sepSel = el('select', {
+        className: 'studio-input',
+        onChange: (e) => updateDim((o) => {
+          o.measurement = { ...DEFAULT_DIMENSION_MEASUREMENT, ...(o.measurement || {}), decimalSeparator: e.target.value };
+        }, 'Separador decimal'),
+      }, [
+        el('option', { value: ',' }, 'Vírgula (,)'),
+        el('option', { value: '.' }, 'Ponto (.)'),
+      ]);
+      sepSel.value = m.decimalSeparator === '.' ? '.' : ',';
+
+      dimSec.appendChild(el('div', { className: 'dim-prop-grid' }, [
+        el('label', { className: 'field-label' }, ['Precisão', precSel]),
+        el('label', { className: 'field-label' }, ['Separador', sepSel]),
+      ]));
+
+      // Rounding & Scale
+      const roundSel = el('select', {
+        className: 'studio-input',
+        onChange: (e) => updateDim((o) => {
+          o.measurement = { ...DEFAULT_DIMENSION_MEASUREMENT, ...(o.measurement || {}), rounding: e.target.value };
+        }, 'Arredondamento'),
+      }, [
+        el('option', { value: 'round' }, 'Padrão'),
+        el('option', { value: 'floor' }, 'Para baixo'),
+        el('option', { value: 'ceil' }, 'Para cima'),
+      ]);
+      roundSel.value = m.rounding || 'round';
+
+      dimSec.appendChild(el('div', { className: 'dim-prop-grid' }, [
+        el('label', { className: 'field-label' }, ['Arredondamento', roundSel]),
+        el('label', { className: 'field-label' }, ['Escala', el('input', {
+          type: 'number',
+          className: 'studio-input font-mono-num',
+          step: '0.1',
+          min: '0.01',
+          value: String(m.scaleFactor ?? 1),
+          onChange: (e) => updateDim((o) => {
+            o.measurement = { ...DEFAULT_DIMENSION_MEASUREMENT, ...(o.measurement || {}), scaleFactor: Math.max(0.01, Number(e.target.value) || 1) };
+          }, 'Escala de medida'),
+        })]),
+      ]));
+
+      // Prefix / Suffix
+      dimSec.appendChild(el('div', { className: 'dim-prop-grid' }, [
+        el('label', { className: 'field-label' }, ['Prefixo', el('input', {
+          type: 'text',
+          className: 'studio-input',
+          value: m.prefix || '',
+          onChange: (e) => updateDim((o) => {
+            o.measurement = { ...DEFAULT_DIMENSION_MEASUREMENT, ...(o.measurement || {}), prefix: e.target.value };
+          }, 'Prefixo da cota'),
+        })]),
+        el('label', { className: 'field-label' }, ['Sufixo', el('input', {
+          type: 'text',
+          className: 'studio-input',
+          value: m.suffix || '',
+          onChange: (e) => updateDim((o) => {
+            o.measurement = { ...DEFAULT_DIMENSION_MEASUREMENT, ...(o.measurement || {}), suffix: e.target.value };
+          }, 'Sufixo da cota'),
+        })]),
+      ]));
+
+      // Tolerance
+      dimSec.appendChild(el('label', { className: 'sb-opt-row' }, [
+        el('input', {
+          type: 'checkbox',
+          className: 'sb-opt-check',
+          checked: Boolean(m.showTolerance),
+          onChange: (e) => updateDim((o) => {
+            o.measurement = { ...DEFAULT_DIMENSION_MEASUREMENT, ...(o.measurement || {}), showTolerance: e.target.checked };
+          }, 'Exibir tolerância'),
+        }),
+        el('span', { className: 'sb-opt-label' }, 'Exibir tolerância (±)'),
+      ]));
+      if (m.showTolerance) {
+        dimSec.appendChild(el('div', { className: 'dim-prop-grid' }, [
+          el('label', { className: 'field-label' }, ['Tol. +', el('input', {
+            type: 'number',
+            className: 'studio-input font-mono-num',
+            step: '0.05',
+            value: String(m.tolerancePlus ?? 0.1),
+            onChange: (e) => updateDim((o) => {
+              o.measurement = { ...DEFAULT_DIMENSION_MEASUREMENT, ...(o.measurement || {}), tolerancePlus: Math.abs(Number(e.target.value) || 0) };
+            }, 'Tolerância positiva'),
+          })]),
+          el('label', { className: 'field-label' }, ['Tol. −', el('input', {
+            type: 'number',
+            className: 'studio-input font-mono-num',
+            step: '0.05',
+            value: String(m.toleranceMinus ?? 0.1),
+            onChange: (e) => updateDim((o) => {
+              o.measurement = { ...DEFAULT_DIMENSION_MEASUREMENT, ...(o.measurement || {}), toleranceMinus: Math.abs(Number(e.target.value) || 0) };
+            }, 'Tolerância negativa'),
+          })]),
+        ]));
+      }
+
+      // Style: line color, text color, width, font size, arrows
+      dimSec.appendChild(el('div', { className: 'dim-prop-grid' }, [
+        el('label', { className: 'field-label' }, ['Cor linha', el('input', {
+          type: 'color',
+          className: 'studio-input',
+          value: st.stroke || '#38BDF8',
+          onInput: (e) => updateDim((o) => { o.style = { ...DEFAULT_DIMENSION_STYLE, ...(o.style || {}), stroke: e.target.value }; }, 'Cor da linha'),
+        })]),
+        el('label', { className: 'field-label' }, ['Cor texto', el('input', {
+          type: 'color',
+          className: 'studio-input',
+          value: st.textColor || '#F8FAFC',
+          onInput: (e) => updateDim((o) => { o.style = { ...DEFAULT_DIMENSION_STYLE, ...(o.style || {}), textColor: e.target.value }; }, 'Cor do texto'),
+        })]),
+      ]));
+
+      dimSec.appendChild(el('div', { className: 'dim-prop-grid' }, [
+        el('label', { className: 'field-label' }, ['Espessura', el('input', {
+          type: 'number',
+          className: 'studio-input font-mono-num',
+          min: '0.5', max: '12', step: '0.25',
+          value: String(st.strokeWidth ?? 1.25),
+          onChange: (e) => updateDim((o) => { o.style = { ...DEFAULT_DIMENSION_STYLE, ...(o.style || {}), strokeWidth: Math.max(0.5, Number(e.target.value) || 1) }; }, 'Espessura da cota'),
+        })]),
+        el('label', { className: 'field-label' }, ['Tam. texto', el('input', {
+          type: 'number',
+          className: 'studio-input font-mono-num',
+          min: '6', max: '72', step: '1',
+          value: String(st.fontSize ?? 12),
+          onChange: (e) => updateDim((o) => { o.style = { ...DEFAULT_DIMENSION_STYLE, ...(o.style || {}), fontSize: Math.max(6, Number(e.target.value) || 12) }; }, 'Tamanho do texto'),
+        })]),
+      ]));
+
+      const arrowSel = el('select', {
+        className: 'studio-input',
+        onChange: (e) => updateDim((o) => { o.style = { ...DEFAULT_DIMENSION_STYLE, ...(o.style || {}), arrowType: e.target.value }; }, 'Tipo de seta'),
+      }, DIMENSION_ARROW_TYPES.map((a) => el('option', { value: a.id }, a.label)));
+      arrowSel.value = st.arrowType || 'arrow';
+
+      const textPosSel = el('select', {
+        className: 'studio-input',
+        onChange: (e) => updateDim((o) => { o.style = { ...DEFAULT_DIMENSION_STYLE, ...(o.style || {}), textPosition: e.target.value }; }, 'Posição do texto'),
+      }, [
+        el('option', { value: 'center' }, 'Centro'),
+        el('option', { value: 'above' }, 'Acima'),
+        el('option', { value: 'below' }, 'Abaixo'),
+      ]);
+      textPosSel.value = st.textPosition || 'center';
+
+      dimSec.appendChild(el('div', { className: 'dim-prop-grid' }, [
+        el('label', { className: 'field-label' }, ['Seta', arrowSel]),
+        el('label', { className: 'field-label' }, ['Texto', textPosSel]),
+      ]));
+
+      // Offset, Arrow Size, Extension Length
+      dimSec.appendChild(el('div', { className: 'dim-prop-grid' }, [
+        el('label', { className: 'field-label' }, ['Afastamento', el('input', {
+          type: 'number',
+          className: 'studio-input font-mono-num',
+          step: '2',
+          value: String(Math.round(pl.offset ?? 32)),
+          onChange: (e) => updateDim((o) => { o.placement = { ...(o.placement || {}), offset: Number(e.target.value) || 0, linePos: undefined }; }, 'Afastamento da cota'),
+        })]),
+        el('label', { className: 'field-label' }, ['Tam. seta', el('input', {
+          type: 'number',
+          className: 'studio-input font-mono-num',
+          min: '2', max: '32', step: '1',
+          value: String(st.arrowSize ?? 8),
+          onChange: (e) => updateDim((o) => { o.style = { ...DEFAULT_DIMENSION_STYLE, ...(o.style || {}), arrowSize: Math.max(2, Number(e.target.value) || 8) }; }, 'Tamanho da seta'),
+        })]),
+      ]));
+
+      dimSec.appendChild(el('div', { className: 'dim-prop-grid' }, [
+        el('label', { className: 'field-label' }, ['Linha aux. (0=auto)', el('input', {
+          type: 'number',
+          className: 'studio-input font-mono-num',
+          min: '0', max: '400', step: '2',
+          value: String(st.extensionLength ?? 0),
+          onChange: (e) => updateDim((o) => { o.style = { ...DEFAULT_DIMENSION_STYLE, ...(o.style || {}), extensionLength: Math.max(0, Number(e.target.value) || 0) }; }, 'Comprimento linha auxiliar'),
+        })]),
+        el('label', { className: 'field-label' }, ['Overshoot', el('input', {
+          type: 'number',
+          className: 'studio-input font-mono-num',
+          min: '0', max: '64', step: '1',
+          value: String(st.extensionOvershoot ?? 6),
+          onChange: (e) => updateDim((o) => { o.style = { ...DEFAULT_DIMENSION_STYLE, ...(o.style || {}), extensionOvershoot: Math.max(0, Number(e.target.value) || 0) }; }, 'Overshoot da linha auxiliar'),
+        })]),
+      ]));
+
+      // Actions: Flip arrows, Toggle angle mode, Associative
+      dimSec.appendChild(el('div', { className: 'dim-prop-grid' }, [
+        el('button', {
+          className: 'mini-btn',
+          onClick: () => updateDim((o) => {
+            o.style = { ...DEFAULT_DIMENSION_STYLE, ...(o.style || {}), flipArrows: !(o.style?.flipArrows) };
+          }, 'Inverter setas'),
+        }, st.flipArrows ? 'Setas: Invertidas' : 'Inverter setas'),
+        primary.dimensionType === 'angular'
+          ? el('button', {
+              className: 'mini-btn',
+              onClick: () => updateDim((o) => {
+                const cur = o.placement?.angleMode === 'exterior' ? 'interior' : 'exterior';
+                o.placement = { ...(o.placement || {}), angleMode: cur };
+              }, 'Alternar ângulo interno/externo'),
+            }, pl.angleMode === 'exterior' ? 'Ângulo: Externo' : 'Ângulo: Interno')
+          : el('label', { className: 'sb-opt-row', style: { margin: '0' } }, [
+              el('input', {
+                type: 'checkbox',
+                className: 'sb-opt-check',
+                checked: primary.associative !== false,
+                onChange: (e) => updateDim((o) => { o.associative = e.target.checked; }, 'Associatividade da cota'),
+              }),
+              el('span', { className: 'sb-opt-label' }, 'Associativa'),
+            ]),
+      ]));
+
+      body.appendChild(dimSec);
+    }
+
+    // OBJECTS ON PATH INSPECTOR (group or linked instance)
+    const oopGroupId = primary?.objectsOnPathMeta?.live
+      ? primary.id
+      : (primary?.oopInstanceMeta?.groupId || null);
+    const oopGroup = oopGroupId ? doc.objects?.[oopGroupId] : null;
+    if (oopGroup?.objectsOnPathMeta?.live && (cat === 'tudo' || cat === 'geral' || cat === 'transformar' || cat === 'aparencia')) {
+      const oopSec = el('div', { className: 'panel-section' });
+      const meta = oopGroup.objectsOnPathMeta;
+      const cfg = meta.config || OOP_DEFAULT_CONFIG;
+      const d = { ...OOP_DEFAULT_CONFIG.distribution, ...(cfg.distribution || {}) };
+      const o = { ...OOP_DEFAULT_CONFIG.orientation, ...(cfg.orientation || {}) };
+      const t = { ...OOP_DEFAULT_CONFIG.transform, ...(cfg.transform || {}) };
+      const ap = { ...OOP_DEFAULT_CONFIG.appearance, ...(cfg.appearance || {}) };
+      const isBroken = Boolean(meta.brokenReason);
+      const isInstanceSel = primary.id !== oopGroup.id && Boolean(primary.oopInstanceMeta);
+
+      const applyOopPatch = (patch, label = 'Atualizar Objetos no Caminho') => {
+        const nextDoc = updateObjectsOnPathInDoc(doc, oopGroup.id, patch);
+        callbacks.onCommitDoc?.(nextDoc, label);
+      };
+
+      oopSec.appendChild(el('div', { className: 'section-header' }, [
+        el('span', { className: 'section-title' }, 'Objetos no Caminho'),
+        el('span', { className: 'font-mono-num', style: { fontSize: '10.5px', color: isBroken ? '#FCD34D' : '#34D399' } },
+          isBroken ? 'Vínculo quebrado' : (meta.associative !== false ? 'Associativo' : 'Pausado')),
+      ]));
+
+      oopSec.appendChild(el('div', { className: `dim-prop-banner ${isBroken ? 'is-broken' : ''}` }, [
+        el('div', {}, [
+          el('div', { className: 'dim-prop-val font-mono-num', style: { color: isBroken ? '#FCD34D' : '#34D399' } },
+            isBroken ? meta.brokenReason : `${(oopGroup.childIds || []).length} instâncias`),
+          el('div', { style: { fontSize: '10.5px', opacity: '0.85' } },
+            `Comp.: ${Math.round(meta.totalLength || 0)}px • Útil: ${Math.round(meta.usefulLength || 0)}px${meta.curvatureWarning ? ' • Curva fechada ⚠' : ''}`),
+        ]),
+        isInstanceSel
+          ? el('button', {
+              className: 'mini-btn',
+              title: 'Desvincular esta instância sem afetar as demais',
+              onClick: () => {
+                const nextDoc = unlinkObjectsOnPathInstance(doc, oopGroup.id, primary.id);
+                callbacks.onCommitDoc?.(nextDoc, 'Desvincular instância do caminho');
+                callbacks.onSelectIds?.([primary.id]);
+              },
+            }, 'Desvincular')
+          : null,
+      ].filter(Boolean)));
+
+      // Distribution mode & primary parameters
+      oopSec.appendChild(el('div', { className: 'dim-prop-grid' }, [
+        el('label', { className: 'field-label' }, ['Distribuição', el('select', {
+          className: 'studio-input',
+          value: d.mode,
+          onChange: (e) => applyOopPatch({ distribution: { mode: e.target.value } }, 'Modo de distribuição'),
+        }, OOP_DISTRIBUTION_MODES.map((m) => el('option', { value: m.id, selected: d.mode === m.id }, m.label)))]),
+        el('label', { className: 'field-label' }, ['Espaçamento', el('select', {
+          className: 'studio-input',
+          value: d.spacingMode,
+          onChange: (e) => applyOopPatch({ distribution: { spacingMode: e.target.value } }, 'Modo de espaçamento'),
+        }, OOP_SPACING_MODES.map((m) => el('option', { value: m.id, selected: d.spacingMode === m.id }, m.label)))]),
+      ]));
+
+      oopSec.appendChild(el('div', { className: 'dim-prop-grid' }, [
+        el('label', { className: 'field-label' }, ['Quantidade', el('input', {
+          type: 'number', className: 'studio-input font-mono-num', min: '1', max: '240', step: '1',
+          value: String(Math.round(d.count ?? 8)),
+          onChange: (e) => applyOopPatch({ distribution: { count: Math.max(1, Number(e.target.value) || 1) } }, 'Quantidade no caminho'),
+        })]),
+        el('label', { className: 'field-label' }, ['Distância (px)', el('input', {
+          type: 'number', className: 'studio-input font-mono-num', min: '1', max: '1000', step: '2',
+          value: String(Math.round(d.spacing ?? 56)),
+          onChange: (e) => applyOopPatch({ distribution: { spacing: Math.max(1, Number(e.target.value) || 40) } }, 'Espaçamento no caminho'),
+        })]),
+      ]));
+
+      if (d.mode === 'percent') {
+        oopSec.appendChild(el('label', { className: 'field-label' }, ['Porcentagens (vírgula)', el('input', {
+          type: 'text', className: 'studio-input font-mono-num',
+          value: (d.percentages || [0, 25, 50, 75, 100]).join(', '),
+          onChange: (e) => {
+            const arr = String(e.target.value).split(/[,\s;]+/).map((s) => Number(s)).filter((n) => Number.isFinite(n));
+            if (arr.length > 0) applyOopPatch({ distribution: { percentages: arr } }, 'Posições percentuais');
+          },
+        })]));
+      }
+
+      if (d.mode === 'variable') {
+        oopSec.appendChild(el('div', { className: 'dim-prop-grid' }, [
+          el('label', { className: 'field-label' }, ['Semente', el('input', {
+            type: 'number', className: 'studio-input font-mono-num', min: '1', max: '99999',
+            value: String(d.seed ?? 1337),
+            onChange: (e) => applyOopPatch({ distribution: { seed: Math.max(1, Number(e.target.value) || 1) } }, 'Semente de variação'),
+          })]),
+          el('label', { className: 'field-label' }, ['Var. espaço %', el('input', {
+            type: 'number', className: 'studio-input font-mono-num', min: '0', max: '80', step: '5',
+            value: String(Math.round((d.spacingJitter ?? 0.15) * 100)),
+            onChange: (e) => applyOopPatch({ distribution: { spacingJitter: Math.max(0, Math.min(80, Number(e.target.value) || 0)) / 100 } }, 'Variação de espaço'),
+          })]),
+          el('label', { className: 'field-label' }, ['Var. escala %', el('input', {
+            type: 'number', className: 'studio-input font-mono-num', min: '0', max: '80', step: '5',
+            value: String(Math.round((d.scaleJitter ?? 0.2) * 100)),
+            onChange: (e) => applyOopPatch({ distribution: { scaleJitter: Math.max(0, Math.min(80, Number(e.target.value) || 0)) / 100 } }, 'Variação de escala'),
+          })]),
+          el('label', { className: 'field-label' }, ['Var. rot. (°)', el('input', {
+            type: 'number', className: 'studio-input font-mono-num', min: '0', max: '180', step: '2',
+            value: String(Math.round(d.rotationJitter ?? 18)),
+            onChange: (e) => applyOopPatch({ distribution: { rotationJitter: Math.max(0, Number(e.target.value) || 0) } }, 'Variação de rotação'),
+          })]),
+        ]));
+      }
+
+      // Path offsets & orientation
+      oopSec.appendChild(el('div', { className: 'dim-prop-grid' }, [
+        el('label', { className: 'field-label' }, ['Offset inicial', el('input', {
+          type: 'number', className: 'studio-input font-mono-num', min: '0', max: '2000', step: '2',
+          value: String(Math.round(d.startOffset ?? 0)),
+          onChange: (e) => applyOopPatch({ distribution: { startOffset: Math.max(0, Number(e.target.value) || 0) } }, 'Offset inicial'),
+        })]),
+        el('label', { className: 'field-label' }, ['Offset final', el('input', {
+          type: 'number', className: 'studio-input font-mono-num', min: '0', max: '2000', step: '2',
+          value: String(Math.round(d.endOffset ?? 0)),
+          onChange: (e) => applyOopPatch({ distribution: { endOffset: Math.max(0, Number(e.target.value) || 0) } }, 'Offset final'),
+        })]),
+      ]));
+
+      oopSec.appendChild(el('div', { className: 'dim-prop-grid' }, [
+        el('label', { className: 'field-label' }, ['Orientação', el('select', {
+          className: 'studio-input',
+          value: o.mode,
+          onChange: (e) => applyOopPatch({ orientation: { mode: e.target.value } }, 'Orientação no caminho'),
+        }, OOP_ORIENTATION_MODES.map((m) => el('option', { value: m.id, selected: o.mode === m.id }, m.label)))]),
+        el('label', { className: 'field-label' }, ['Alinhamento', el('select', {
+          className: 'studio-input',
+          value: o.alignment,
+          onChange: (e) => applyOopPatch({ orientation: { alignment: e.target.value } }, 'Alinhamento no caminho'),
+        }, OOP_ALIGNMENT_MODES.map((m) => el('option', { value: m.id, selected: o.alignment === m.id }, m.label)))]),
+      ]));
+
+      oopSec.appendChild(el('div', { className: 'dim-prop-grid' }, [
+        el('label', { className: 'field-label' }, ['Cantos agudos', el('select', {
+          className: 'studio-input',
+          value: o.cornerMode,
+          onChange: (e) => applyOopPatch({ orientation: { cornerMode: e.target.value } }, 'Suavidade em cantos'),
+        }, OOP_CORNER_MODES.map((m) => el('option', { value: m.id, selected: o.cornerMode === m.id }, m.label)))]),
+        el('label', { className: 'field-label' }, ['Rot. extra (°)', el('input', {
+          type: 'number', className: 'studio-input font-mono-num', min: '-360', max: '360', step: '5',
+          value: String(Math.round(o.rotationOffset ?? 0)),
+          onChange: (e) => applyOopPatch({ orientation: { rotationOffset: Number(e.target.value) || 0 } }, 'Rotação adicional'),
+        })]),
+      ]));
+
+      // Scale & normal offset
+      oopSec.appendChild(el('div', { className: 'dim-prop-grid' }, [
+        el('label', { className: 'field-label' }, ['Escala ini.', el('input', {
+          type: 'number', className: 'studio-input font-mono-num', min: '0.1', max: '6', step: '0.05',
+          value: String(Number((t.scaleStart ?? 1).toFixed(2))),
+          onChange: (e) => applyOopPatch({ transform: { scaleStart: Math.max(0.05, Number(e.target.value) || 1) } }, 'Escala inicial'),
+        })]),
+        el('label', { className: 'field-label' }, ['Escala fim', el('input', {
+          type: 'number', className: 'studio-input font-mono-num', min: '0.1', max: '6', step: '0.05',
+          value: String(Number((t.scaleEnd ?? 1).toFixed(2))),
+          onChange: (e) => applyOopPatch({ transform: { scaleEnd: Math.max(0.05, Number(e.target.value) || 1) } }, 'Escala final'),
+        })]),
+        el('label', { className: 'field-label' }, ['Offset N (px)', el('input', {
+          type: 'number', className: 'studio-input font-mono-num', min: '-500', max: '500', step: '2',
+          value: String(Math.round(t.normalOffset ?? 0)),
+          onChange: (e) => applyOopPatch({ transform: { normalOffset: Number(e.target.value) || 0 } }, 'Offset lateral'),
+        })]),
+        el('label', { className: 'field-label' }, ['Curva escala', el('select', {
+          className: 'studio-input',
+          value: t.scaleCurve || 'linear',
+          onChange: (e) => applyOopPatch({ transform: { scaleCurve: e.target.value } }, 'Curva de escala'),
+        }, OOP_SCALE_CURVES.map((c) => el('option', { value: c.id, selected: t.scaleCurve === c.id }, c.label)))]),
+      ]));
+
+      // Quick toggles
+      oopSec.appendChild(el('div', { className: 'dim-prop-grid' }, [
+        el('label', { className: 'sb-opt-row', style: { margin: '0' } }, [
+          el('input', {
+            type: 'checkbox', className: 'sb-opt-check', checked: d.closedLoop !== false,
+            onChange: (e) => applyOopPatch({ distribution: { closedLoop: e.target.checked } }, 'Loop em caminho fechado'),
+          }),
+          el('span', { className: 'sb-opt-label' }, 'Loop fechado'),
+        ]),
+        el('label', { className: 'sb-opt-row', style: { margin: '0' } }, [
+          el('input', {
+            type: 'checkbox', className: 'sb-opt-check', checked: Boolean(d.reversePath),
+            onChange: (e) => applyOopPatch({ distribution: { reversePath: e.target.checked } }, 'Inverter caminho'),
+          }),
+          el('span', { className: 'sb-opt-label' }, 'Inverter cam.'),
+        ]),
+        el('label', { className: 'sb-opt-row', style: { margin: '0' } }, [
+          el('input', {
+            type: 'checkbox', className: 'sb-opt-check', checked: Boolean(o.reverseOrientation),
+            onChange: (e) => applyOopPatch({ orientation: { reverseOrientation: e.target.checked } }, 'Inverter orientação'),
+          }),
+          el('span', { className: 'sb-opt-label' }, 'Inverter 180°'),
+        ]),
+        el('label', { className: 'sb-opt-row', style: { margin: '0' } }, [
+          el('input', {
+            type: 'checkbox', className: 'sb-opt-check', checked: Boolean(ap.hideSources),
+            onChange: (e) => applyOopPatch({ appearance: { hideSources: e.target.checked } }, 'Visibilidade dos originais'),
+          }),
+          el('span', { className: 'sb-opt-label' }, 'Ocultar orig.'),
+        ]),
+      ]));
+
+      // Actions: Select path, Select source, Expand, Delete
+      oopSec.appendChild(el('div', { className: 'dim-prop-grid' }, [
+        el('button', {
+          className: 'mini-btn',
+          onClick: () => { if (doc.objects?.[meta.pathId]) callbacks.onSelectIds?.([meta.pathId]); },
+        }, 'Editar caminho'),
+        el('button', {
+          className: 'mini-btn',
+          onClick: () => {
+            const alive = (meta.sourceObjectIds || []).filter((id) => doc.objects?.[id]);
+            if (alive.length > 0) callbacks.onSelectIds?.(alive);
+          },
+        }, 'Editar original'),
+        el('button', {
+          className: 'mini-btn',
+          onClick: () => {
+            const nextDoc = expandObjectsOnPathInDoc(doc, oopGroup.id);
+            callbacks.onCommitDoc?.(nextDoc, 'Expandir Objetos no Caminho');
+          },
+        }, 'Expandir'),
+        el('button', {
+          className: 'mini-btn',
+          style: { color: '#FCA5A5' },
+          onClick: () => {
+            const nextDoc = removeObjectsOnPathInDoc(doc, oopGroup.id);
+            callbacks.onCommitDoc?.(nextDoc, 'Excluir distribuição no caminho');
+            callbacks.onSelectIds?.([]);
+          },
+        }, 'Excluir'),
+      ]));
+
+      body.appendChild(oopSec);
     }
 
     // GERAL

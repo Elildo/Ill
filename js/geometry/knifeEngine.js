@@ -4,6 +4,7 @@ import { getEffectiveObjectLock, isObjectEffectivelyVisible, normalizeLayerTree 
 import { clamp, dist, evalCubicBezier, lerpVec } from './math.js';
 import { localToWorld, normalizePathObjectWorld, subdivideCubicAt, worldToLocal } from './nodeEngine.js';
 import { applySubpathsToObject, getResolvedSubpaths, getSubpaths, shapeToAnchors } from './pathParser.js';
+import { cutTextObjectWithStrokes } from './knifeTextEngine.js';
 
 const EPS_T = 1e-4;
 const EPS_PT = 0.08;
@@ -598,7 +599,13 @@ function splitClosedLoopsByChord(loops, tagA, tagB, chordLocalPts) {
  * Returns { modified: boolean, objects: PathObject[], intersections: Point[], affectedSegments: [] }
  */
 function cutSingleObjectWithStrokes(origObj, strokes, zoom = 1) {
-  if (!origObj || (origObj.kind !== 'path' && origObj.kind !== 'shape')) {
+  if (!origObj) {
+    return { modified: false, objects: [], intersections: [], affectedSegments: [] };
+  }
+  if (origObj.kind === 'text') {
+    return cutTextObjectWithStrokes(origObj, strokes);
+  }
+  if (origObj.kind !== 'path' && origObj.kind !== 'shape') {
     return { modified: false, objects: [origObj], intersections: [], affectedSegments: [] };
   }
 
@@ -871,7 +878,7 @@ function getOrderedRenderableLeafObjects(doc, isolatedItem = null) {
     if (!o) return;
     if (o.kind === 'group') {
       (o.childIds || []).forEach(walkObj);
-    } else if (o.kind === 'shape' || o.kind === 'path') {
+    } else if (o.kind === 'shape' || o.kind === 'path' || o.kind === 'text') {
       orderedIds.push(o.id);
     }
   };
@@ -927,6 +934,7 @@ function isPointOccludedByFrontObjects(doc, pt, candidateIndex, orderedIds) {
   for (let i = candidateIndex + 1; i < orderedIds.length; i++) {
     const front = doc.objects[orderedIds[i]];
     if (!front || !isObjectEffectivelyVisible(doc, front.id)) continue;
+    if (front.kind !== 'path' && front.kind !== 'shape') continue;
     if (front.fill?.type === 'none' || (front.opacity ?? 1) < 0.05) continue;
     const subs = front.kind === 'path' ? getSubpaths(front) : [{ ...shapeToAnchors(front) }];
     const polys = subs.filter((sp) => sp.closed).map((sp) => flattenSubpathWorld(front, sp, 14));
