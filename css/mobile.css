@@ -504,6 +504,31 @@
   border-radius: 14px;
 }
 
+.knife-confirm-bar.is-mobile {
+  bottom: 68px;
+  height: 46px;
+  padding: 4px 6px 4px 12px;
+  gap: 6px;
+  border-radius: 14px;
+}
+
+.knife-confirm-bar.is-mobile .knife-confirm-status {
+  font-size: 11.5px;
+}
+
+.knife-confirm-bar.is-mobile .knife-confirm-btn {
+  height: 36px;
+  padding: 0 13px;
+  border-radius: 10px;
+  font-size: 12.5px;
+}
+
+.knife-confirm-bar.is-mobile .knife-confirm-icon-btn {
+  width: 36px;
+  height: 36px;
+  border-radius: 10px;
+}
+
 .props-fab-btn.is-mobile {
   width: 46px;
   height: 46px;

@@ -677,13 +677,14 @@ export function createPropertiesPanel(callbacks) {
     );
 
     const hasAnyWork = st.hasPendingStrokes || st.strokesCount > 0 || st.multipointCount > 0;
+    const canConfirm = st.strokesCount > 0 || st.multipointCount >= 2;
     knifeSec.appendChild(
       el('div', { className: 'grid-2', style: { marginTop: '4px' } }, [
         el(
           'button',
           {
             className: 'studio-btn primary',
-            disabled: !hasAnyWork,
+            disabled: !canConfirm,
             onClick: () => callbacks.onConfirmKnife?.(),
           },
           [icon('check', 14), 'Confirmar Corte']

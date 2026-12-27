@@ -2224,6 +2224,114 @@ html.liquid-glass-heavy .xml-tok-val { color: #4ade80; }
   box-shadow: var(--shadow-md), var(--lg-specular);
 }
 
+/* Floating On-Screen Confirm Bar for Knife Multi-Point Cut */
+.knife-confirm-bar {
+  position: absolute;
+  left: 50%;
+  bottom: 16px;
+  transform: translateX(-50%);
+  z-index: 35;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  height: 40px;
+  max-width: calc(100% - 24px);
+  padding: 3px 5px 3px 11px;
+  border-radius: 12px;
+  background: var(--glass-elevated);
+  backdrop-filter: blur(14px);
+  -webkit-backdrop-filter: blur(14px);
+  border: 1px solid var(--border-strong);
+  box-shadow: var(--shadow-md), inset 0 1px 0 var(--hairline-inner);
+  pointer-events: auto;
+}
+
+.knife-confirm-status {
+  font-size: 11px;
+  font-weight: 700;
+  color: #fb7185;
+  white-space: nowrap;
+  padding-right: 4px;
+  user-select: none;
+}
+
+.knife-confirm-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  height: 32px;
+  padding: 0 12px;
+  border-radius: 9px;
+  border: 1px solid rgba(255, 255, 255, 0.2);
+  background: var(--accent-primary);
+  color: #ffffff;
+  font-family: 'Plus Jakarta Sans', sans-serif;
+  font-size: 12px;
+  font-weight: 700;
+  white-space: nowrap;
+  cursor: pointer;
+  box-shadow: 0 3px 12px var(--accent-glow);
+  transition: background-color 120ms ease, transform 100ms ease, opacity 120ms ease;
+}
+
+.knife-confirm-btn:hover:not(:disabled) {
+  background: var(--accent-bright);
+}
+
+.knife-confirm-btn:active:not(:disabled) {
+  transform: scale(0.96);
+}
+
+.knife-confirm-btn:disabled {
+  opacity: 0.42;
+  cursor: not-allowed;
+  box-shadow: none;
+}
+
+.knife-confirm-icon-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 30px;
+  height: 32px;
+  border-radius: 8px;
+  border: 1px solid transparent;
+  background: transparent;
+  color: var(--text-primary);
+  cursor: pointer;
+  transition: background-color 120ms ease, color 120ms ease, border-color 120ms ease, transform 100ms ease;
+}
+
+.knife-confirm-icon-btn:hover {
+  background: var(--bg-hover);
+  border-color: var(--border-subtle);
+}
+
+.knife-confirm-icon-btn.is-danger:hover {
+  background: rgba(239, 68, 68, 0.14);
+  color: var(--danger);
+  border-color: rgba(239, 68, 68, 0.35);
+}
+
+.knife-confirm-icon-btn:active {
+  transform: scale(0.94);
+}
+
+@media (max-width: 960px) {
+  .knife-confirm-bar:not(.is-mobile) {
+    bottom: 66px;
+  }
+}
+
+:is(html.liquid-glass, html.liquid-glass-heavy) .knife-confirm-bar {
+  background: var(--lg-surface-heavy);
+  backdrop-filter: var(--lg-blur-heavy);
+  -webkit-backdrop-filter: var(--lg-blur-heavy);
+  border-color: var(--lg-card-border);
+  box-shadow: var(--shadow-md), var(--lg-specular);
+}
+
 /* Bottom-Left Floating Rectangle Tool Shortcut */
 .rect-fab-shortcut {
   position: absolute;

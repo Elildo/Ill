@@ -2033,6 +2033,13 @@ export function createSvgCanvas(callbacks) {
     executeKnifeStrokes(strokes);
   }
 
+  function undoKnifePoint() {
+    if (knifeActiveStroke.length === 0) return;
+    knifeActiveStroke.pop();
+    knifeCursorWorld = knifeActiveStroke.length > 0 ? knifeActiveStroke[knifeActiveStroke.length - 1] : null;
+    updateKnifePreview();
+  }
+
   function cancelKnife() {
     const hadAny = knifeStagedStrokes.length > 0 || knifeActiveStroke.length > 0 || knifeLastAnalysis;
     knifeStagedStrokes = [];
@@ -10454,6 +10461,7 @@ export function createSvgCanvas(callbacks) {
       knifeActiveStroke = [];
       knifeCursorWorld = null;
       knifeLastAnalysis = null;
+      notifyKnifeStatus();
     }
     if (prevTool === 'objectCutter' && state.activeTool !== 'objectCutter') {
       liveTransforms.clear();
@@ -10734,6 +10742,7 @@ export function createSvgCanvas(callbacks) {
     el: root,
     update,
     confirmKnife,
+    undoKnifePoint,
     cancelKnife,
     commitCompassDraft,
     finalizePenPath,

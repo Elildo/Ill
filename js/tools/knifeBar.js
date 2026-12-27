@@ -110,6 +110,7 @@ export function buildKnifeContextBar(ctx) {
 
   // 4. Pending status & Confirm/Cancel actions
   const hasAnyWork = st.hasPendingStrokes || st.strokesCount > 0 || st.multipointCount > 0;
+  const canConfirm = st.strokesCount > 0 || st.multipointCount >= 2;
   if (hasAnyWork) {
     bar.appendChild(el('span', { className: 'node-ctx-sep' }));
     const countLabel =
@@ -127,7 +128,7 @@ export function buildKnifeContextBar(ctx) {
         'button',
         {
           className: `node-ctx-btn primary ${isMobile ? 'touch-target' : ''}`,
-          disabled: !hasAnyWork,
+          disabled: !canConfirm,
           title: 'Confirmar corte (Enter)',
           onClick: onConfirmKnife,
         },
@@ -161,4 +162,101 @@ export function buildKnifeContextBar(ctx) {
   }
 
   return bar;
+}
+
+/**
+ * On-screen floating confirmation bar shown directly over the canvas
+ * when cutting in Knife Multi-point (corte por ponto) mode.
+ */
+export function buildKnifeConfirmOverlay(ctx) {
+  const {
+    activeTool,
+    knifeConfig,
+    knifeStatus,
+    isMobile,
+    onConfirmKnife,
+    onUndoKnifePoint,
+    onCancelKnife,
+  } = ctx;
+
+  if (activeTool !== 'knife' || knifeConfig?.drawMode !== 'multipoint') return null;
+
+  const st = {
+    hasPendingStrokes: false,
+    strokesCount: 0,
+    multipointCount: 0,
+    intersectionsCount: 0,
+    affectedCount: 0,
+    ...(knifeStatus || {}),
+  };
+
+  const hasAnyWork = st.hasPendingStrokes || st.strokesCount > 0 || st.multipointCount > 0;
+  const canConfirm = st.strokesCount > 0 || st.multipointCount >= 2;
+  const canUndoPoint = st.multipointCount > 0;
+
+  let statusText = 'Marque os pontos';
+  if (st.multipointCount === 1 && st.intersectionsCount === 0 && st.strokesCount === 0) {
+    statusText = '1 pt · próx. ponto';
+  } else if (st.intersectionsCount > 0) {
+    const baseLabel = st.multipointCount > 0 ? `${st.multipointCount} pts` : `${st.strokesCount} traço(s)`;
+    statusText = `${baseLabel} · ${st.intersectionsCount} corte(s)`;
+  } else if (st.multipointCount >= 2) {
+    statusText = `${st.multipointCount} pts`;
+  } else if (st.strokesCount > 0) {
+    statusText = `${st.strokesCount} traço(s)`;
+  }
+
+  return el(
+    'div',
+    {
+      className: isMobile ? 'knife-confirm-bar is-mobile' : 'knife-confirm-bar',
+      role: 'toolbar',
+      'aria-label': 'Confirmar corte por ponto',
+      'data-knife-confirm-bar': 'true',
+      onPointerDown: (e) => e.stopPropagation(),
+    },
+    [
+      el('span', { className: 'knife-confirm-status font-mono-num' }, statusText),
+      canUndoPoint
+        ? el(
+            'button',
+            {
+              type: 'button',
+              className: 'knife-confirm-icon-btn',
+              'data-knife-action': 'undo-point',
+              title: 'Desfazer último ponto',
+              'aria-label': 'Desfazer último ponto',
+              onClick: () => onUndoKnifePoint?.(),
+            },
+            icon('undo', isMobile ? 16 : 14)
+          )
+        : null,
+      el(
+        'button',
+        {
+          type: 'button',
+          className: 'knife-confirm-btn',
+          'data-knife-action': 'confirm',
+          disabled: !canConfirm,
+          title: canConfirm ? 'Confirmar corte (Enter)' : 'Marque pelo menos 2 pontos para cortar',
+          onClick: () => onConfirmKnife?.(),
+        },
+        [icon('check', isMobile ? 16 : 14), el('span', {}, 'Confirmar corte')]
+      ),
+      hasAnyWork
+        ? el(
+            'button',
+            {
+              type: 'button',
+              className: 'knife-confirm-icon-btn is-danger',
+              'data-knife-action': 'cancel',
+              title: 'Cancelar corte (Esc)',
+              'aria-label': 'Cancelar corte',
+              onClick: () => onCancelKnife?.(),
+            },
+            icon('close', isMobile ? 16 : 14)
+          )
+        : null,
+    ].filter(Boolean)
+  );
 }

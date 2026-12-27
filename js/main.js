@@ -86,7 +86,7 @@ import {
   normalizeCompassConfig,
   swapCompassPivotAndLead,
 } from './geometry/compassEngine.js';
-import { buildKnifeContextBar } from './tools/knifeBar.js';
+import { buildKnifeConfirmOverlay, buildKnifeContextBar } from './tools/knifeBar.js';
 import { buildLightingContextBar } from './tools/lightingBar.js';
 import { buildPenContextBar } from './tools/penBar.js';
 import { buildPencilBrushContextBar } from './tools/pencilBrushBar.js';
@@ -529,6 +529,7 @@ function bootstrapStudio() {
   const mobileTextPillHost = el('div', { style: { display: 'contents' } });
   const ocPanelHost = el('div', { style: { display: 'contents' } });
   const pfPanelHost = el('div', { style: { display: 'contents' } });
+  const knifeConfirmHost = el('div', { style: { display: 'contents' } });
   const propsFloatingHost = el('div', { style: { display: 'contents' } });
   const rectFabHost = el('div', { style: { display: 'contents' } });
   const toastEl = el('div', { className: 'studio-toast hidden' });
@@ -3435,6 +3436,7 @@ function bootstrapStudio() {
       renderNodeContextBar();
     },
     onConfirmKnife: () => svgCanvas.confirmKnife(),
+    onUndoKnifePoint: () => svgCanvas.undoKnifePoint(),
     onCancelKnife: () => svgCanvas.cancelKnife(),
     onApplyStylePatch: applyRichStylePatch,
     onToggleStyleProp: toggleRichStyleProp,
@@ -5026,8 +5028,23 @@ function bootstrapStudio() {
     // Contextual Rich Text thumb bar already replaces standalone floating pill
   }
 
+  function renderKnifeConfirmBar() {
+    knifeConfirmHost.innerHTML = '';
+    const overlay = buildKnifeConfirmOverlay({
+      activeTool,
+      knifeConfig,
+      knifeStatus,
+      isMobile: device === 'mobile',
+      onConfirmKnife: nodeCallbacks.onConfirmKnife,
+      onUndoKnifePoint: nodeCallbacks.onUndoKnifePoint,
+      onCancelKnife: nodeCallbacks.onCancelKnife,
+    });
+    if (overlay) knifeConfirmHost.appendChild(overlay);
+  }
+
   function renderNodeContextBar() {
     nodeCtxHost.innerHTML = '';
+    renderKnifeConfirmBar();
     const bar =
       activeTool === 'eyedropper'
         ? buildEyedropperContextBar({
@@ -6623,7 +6640,7 @@ function bootstrapStudio() {
     bottomDock.el
   );
 
-  canvasHost.append(svgCanvas.el, ocPanelHost, pfPanelHost, selectionDialCtrl.el, mobileTextPillHost, rectFabHost, propsFloatingHost);
+  canvasHost.append(svgCanvas.el, ocPanelHost, pfPanelHost, knifeConfirmHost, selectionDialCtrl.el, mobileTextPillHost, rectFabHost, propsFloatingHost);
   centerCol.append(canvasHost, resizerY, dockHost);
   workspace.append(railHost, leftLayersHost, centerCol, resizerX, inspectorHost);
   shell.append(svgInput, imgInput, vidInput, topbarHost, workspace, mobileBarHost, mobileSheetHost, toastEl, toolToastEl);
