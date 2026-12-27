@@ -966,7 +966,7 @@ export function appendLiquidGlassDomNodes(hostG, obj, doc, context = {}) {
     const dispOpacityB = Number(Math.min(0.48, 0.38 * cfg.dispersion).toFixed(3));
     const dispOpacityC = Number(Math.min(0.36, 0.28 * cfg.dispersion).toFixed(3));
     const dispW = Number(Math.max(2.6, cfg.edgeThickness + 2.2 + cfg.dispersion * 1.2).toFixed(2));
-    const rimScale = 1.0 + Math.min(1.6, (cfg.refraction / 50) * 0.65 + cfg.dispersion * 0.45 + ((cfg.edgeRefraction ?? 1.6) - 1) * 0.18);
+    const rimScale = 1.0 + Math.min(2.6, (cfg.refraction / 50) * 0.65 + cfg.dispersion * 0.45 + ((cfg.edgeRefraction ?? 1.6) - 1) * 0.18);
     const dxRim = Number(Math.min(dispW * 0.42, 0.95 * rimScale).toFixed(2));
     const dyRim = Number(Math.min(dispW * 0.38, 0.80 * rimScale).toFixed(2));
     const vxRim = Number(Math.min(dispW * 0.50, dxRim * 1.22).toFixed(2));
@@ -1573,7 +1573,7 @@ export function buildLiquidGlassExportSvg(obj, objOutId, doc, allocId, defs, con
     const dispOpacityB = Number(Math.min(0.48, 0.38 * cfg.dispersion).toFixed(3));
     const dispOpacityC = Number(Math.min(0.36, 0.28 * cfg.dispersion).toFixed(3));
     const dispW = Number(Math.max(2.6, cfg.edgeThickness + 2.2 + cfg.dispersion * 1.2).toFixed(2));
-    const rimScale = 1.0 + Math.min(1.6, (cfg.refraction / 50) * 0.65 + cfg.dispersion * 0.45 + ((cfg.edgeRefraction ?? 1.6) - 1) * 0.18);
+    const rimScale = 1.0 + Math.min(2.6, (cfg.refraction / 50) * 0.65 + cfg.dispersion * 0.45 + ((cfg.edgeRefraction ?? 1.6) - 1) * 0.18);
     const dxRim = Number(Math.min(dispW * 0.42, 0.95 * rimScale).toFixed(2));
     const dyRim = Number(Math.min(dispW * 0.38, 0.80 * rimScale).toFixed(2));
     const vxRim = Number(Math.min(dispW * 0.50, dxRim * 1.22).toFixed(2));

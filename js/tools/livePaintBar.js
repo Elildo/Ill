@@ -36,13 +36,14 @@ export function buildLivePaintContextBar(ctx) {
     value: cfg.fillColor || '#38BDF8',
     title: 'Cor de preenchimento da região clicada',
     style: {
-      width: '28px',
-      height: '24px',
+      width: isMobile ? '44px' : '28px',
+      height: isMobile ? '44px' : '24px',
       padding: '0',
       border: '1px solid var(--border-strong)',
       borderRadius: '6px',
       background: 'transparent',
       cursor: 'pointer',
+      flexShrink: '0',
     },
     onInput: (e) => onUpdateConfig?.({ fillColor: e.target.value }),
   });

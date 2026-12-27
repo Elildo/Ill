@@ -68,7 +68,7 @@ export function buildWaterDropContextBar(ctx) {
   const presetSel = el(
     'select',
     {
-      className: 'node-ctx-btn',
+      className: `node-ctx-btn ${isMobile ? 'touch-target' : ''}`.trim(),
       title: 'Escolher material da gota de água',
       style: { maxWidth: isMobile ? '118px' : '155px', cursor: 'pointer' },
       onChange: (e) => {

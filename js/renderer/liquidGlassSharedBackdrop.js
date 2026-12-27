@@ -444,7 +444,10 @@ export class GlassObjectMaskCache {
     }
     if (obj.kind === 'text') {
       const t = obj.text || {};
-      return `tx:${obj.id}:${w}x${h}:${t.content || ''}:${t.fontSize || 24}:${t.fontWeight || 400}:${t.fontFamily || ''}:${t.align || ''}`;
+      const runsSig = Array.isArray(t.runs) && t.runs.length > 0
+        ? t.runs.map((r) => `${r.start || 0}-${r.end || 0}:${r.fontSize || ''}:${r.fontFamily || ''}:${r.fontWeight || ''}:${r.fontStyle || ''}:${r.italic ? 1 : 0}:${r.letterSpacing ?? ''}:${r.scaleX ?? ''}:${r.scaleY ?? ''}`).join(',')
+        : '';
+      return `tx:${obj.id}:${w}x${h}:${t.content || ''}:${t.fontSize || 24}:${t.fontWeight || 400}:${t.fontStyle || ''}:${t.fontFamily || ''}:${t.align || ''}:${t.letterSpacing || 0}:${t.lineHeight || 1.25}:${t.arcAmount || 0}:${t.textPathId || ''}:${t.textPathOffset ?? 0}:${t.writingMode || ''}:${t.textOrientation || ''}:${runsSig}`;
     }
     if (obj.kind === 'image') {
       const c = obj.crop || {};

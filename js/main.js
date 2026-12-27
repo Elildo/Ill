@@ -1601,7 +1601,7 @@ function bootstrapStudio() {
     if (!target) return;
     const inspected = inspectRangeStyles(target.obj.text, target.s, target.e, target.isEditing ? textEdit.pendingStyle : null);
     const base = isMixed(inspected.values.fontSize) ? (target.obj.text.fontSize || 36) : Number(inspected.values.fontSize || 36);
-    const nextSize = Math.max(4, Math.min(400, Math.round(base + delta)));
+    const nextSize = Math.max(4, Math.min(10000, Math.round(base + delta)));
     applyRichStylePatch({ fontSize: nextSize }, delta >= 0 ? 'Aumentar fonte' : 'Diminuir fonte');
   }
 
@@ -2553,7 +2553,7 @@ function bootstrapStudio() {
           if (!tObj || tObj.kind !== 'text') return;
           const base = Number(tObj.text?.fontSize || 36);
           const stepMag = large ? 10 : (direction < 0 ? (base <= 12 ? 1 : 2) : (base < 12 ? 1 : 2));
-          const nextSize = Math.max(4, Math.min(400, Math.round(base + direction * stepMag)));
+          const nextSize = Math.max(4, Math.min(10000, Math.round(base + direction * stepMag)));
           if (nextSize === Math.round(base)) return;
           const len = (tObj.text?.content || '').length;
           applyStyleToRange(tObj.text, 0, len, { fontSize: nextSize });

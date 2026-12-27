@@ -59,6 +59,7 @@ import {
   formatSvgMatrix,
   hasActiveLiquidGlass,
   invertAffineMatrix,
+  multiplyAffine,
   normalizeLiquidGlassConfig,
 } from '../geometry/liquidGlassEngine.js';
 import {
@@ -1770,22 +1771,47 @@ export function createSvgCanvas(callbacks) {
   function syncDependentTextPaths(changedIds, baseDoc, docProxyOverride = null) {
     if (!changedIds || changedIds.size === 0) return;
     const docProxy = docProxyOverride || buildLiveDocProxy(baseDoc);
-    const updatedTexts = new Set();
+    const expandedIds = new Set();
+    const expandSubtree = (oid) => {
+      if (!oid || expandedIds.has(oid)) return;
+      expandedIds.add(oid);
+      const o = getEffectiveObj(oid, docProxy);
+      if (o?.kind === 'group' && Array.isArray(o.childIds)) {
+        o.childIds.forEach(expandSubtree);
+      }
+    };
+    changedIds.forEach(expandSubtree);
 
-    changedIds.forEach((cid) => {
+    const updatedTexts = new Set();
+    const updateTextPathRef = (textObjId, targetId, refPathEl) => {
+      if (!textObjId || !targetId || !refPathEl || updatedTexts.has(textObjId)) return;
+      updatedTexts.add(textObjId);
+      const targetObj = getEffectiveObj(targetId, docProxy);
+      const textObj = getEffectiveObj(textObjId, docProxy);
+      if (!targetObj || !textObj) return;
+      const relMat = multiplyAffine(
+        invertAffineMatrix(computeCumulativeWorldMatrix(textObj, docProxy, 0, 0)),
+        computeCumulativeWorldMatrix(targetObj, docProxy, 0, 0)
+      );
+      refPathEl.setAttribute('d', pathObjectToSvgPath(targetObj));
+      refPathEl.setAttribute('transform', formatSvgMatrix(relMat, 5));
+    };
+
+    expandedIds.forEach((cid) => {
       const refs = layersG.querySelectorAll(`[data-text-path-ref="${cid}"]`);
       refs.forEach((refPathEl) => {
         const hostGroup = refPathEl.closest('[data-obj-id]');
         const textObjId = hostGroup?.getAttribute('data-obj-id');
-        if (!textObjId || updatedTexts.has(textObjId)) return;
-        updatedTexts.add(textObjId);
-
-        const targetObj = getEffectiveObj(cid, docProxy);
-        const textObj = getEffectiveObj(textObjId, docProxy);
-        if (!targetObj || !textObj) return;
-        refPathEl.setAttribute('d', pathObjectToSvgPath(targetObj));
-        refPathEl.setAttribute('transform', computeObjectTransformString(targetObj, textObj.transform.x, textObj.transform.y));
+        updateTextPathRef(textObjId, cid, refPathEl);
       });
+
+      const movedObj = getEffectiveObj(cid, docProxy);
+      if (movedObj?.kind === 'text' && movedObj.text?.textPathId) {
+        const refPathEl = layersG.querySelector(`#tpath_ref_${cid}`);
+        if (refPathEl) {
+          updateTextPathRef(cid, movedObj.text.textPathId, refPathEl);
+        }
+      }
     });
   }
 
@@ -7679,7 +7705,7 @@ export function createSvgCanvas(callbacks) {
         const te = state.textEdit;
         const { width: ew, height: eh } = editObj.transform;
         const eg = svgEl('g', {
-          transform: computeObjectTransformString(editObj),
+          transform: formatSvgMatrix(computeCumulativeWorldMatrix(editObj, doc, 0, 0), 5),
           'pointer-events': 'none',
         });
         eg.appendChild(svgEl('rect', {

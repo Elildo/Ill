@@ -94,14 +94,14 @@ export function buildRichTextContextBar(ctx) {
   const sizeInput = el('input', {
     type: 'number',
     min: '4',
-    max: '400',
+    max: '10000',
     className: 'studio-input font-mono-num rich-size-input',
     placeholder: sizeMixed ? 'Misto' : '',
     value: sizeMixed ? '' : String(currentSize),
     title: 'Tamanho da fonte (Ctrl+Shift+. / ,)',
     onChange: (ev) => {
       const v = Number(ev.target.value);
-      if (v >= 4 && v <= 400) onApplyStylePatch({ fontSize: v }, 'Alterar tamanho da fonte');
+      if (v >= 4 && v <= 10000) onApplyStylePatch({ fontSize: v }, 'Alterar tamanho da fonte');
     },
   });
   bar.append(
@@ -114,7 +114,7 @@ export function buildRichTextContextBar(ctx) {
     el('button', {
       className: `node-ctx-btn ${isMobile ? 'touch-target' : ''}`,
       title: 'Aumentar fonte (Ctrl+Shift+.)',
-      onClick: () => onApplyStylePatch({ fontSize: Math.min(400, currentSize + 2) }, 'Aumentar fonte'),
+      onClick: () => onApplyStylePatch({ fontSize: Math.min(10000, currentSize + 2) }, 'Aumentar fonte'),
     }, '+')
   );
 

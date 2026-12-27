@@ -842,7 +842,7 @@ export function normalizeLiquidGlassConfig(raw) {
     enabled: Boolean(src.enabled),
     presetId: typeof src.presetId === 'string' && src.presetId ? src.presetId : base.presetId,
     blur: num(src.blur, base.blur, 0, 60),
-    refraction: num(src.refraction, base.refraction, 0, 50),
+    refraction: num(src.refraction, base.refraction, 0, 200),
     ior: num(src.ior, base.ior, 0.0, 8.0),
     iorIncident: num(src.iorIncident, base.iorIncident ?? 1.0, 0.0, 8.0),
     snellThetaDeg: num(src.snellThetaDeg, base.snellThetaDeg ?? 44, 0, 89),
@@ -1801,9 +1801,15 @@ export function computeSnellGain(ior = 1.52, n1 = 1.0, options = null) {
  * escalating smoothly into dramatic lens distortion when controls are pushed toward their maximums.
  */
 export function computeHarmonicLensScale(refraction = 24, ior = 1.52, edgeRefraction = 1.45, equationOpts = null) {
-  const r = clamp(Number(refraction) || 0, 0, 50);
-  const rNorm = r / 50;
-  const refractEase = r * (0.40 + 0.82 * Math.pow(rNorm, 1.65));
+  const r = clamp(Number(refraction) || 0, 0, 200);
+  let refractEase;
+  if (r <= 50) {
+    const rNorm = r / 50;
+    refractEase = r * (0.40 + 0.82 * Math.pow(rNorm, 1.65));
+  } else {
+    const extra = (r - 50) / 50;
+    refractEase = 61.0 + extra * 92.0 + Math.pow(extra, 1.15) * 18.0;
+  }
   const e = clamp(Number(edgeRefraction) || 1.45, 0.2, 4.0);
   const edgeFactor = 0.65 + 0.24 * e + 0.08 * Math.pow(Math.max(0, e - 1.5), 1.4);
   const n1 = Number.isFinite(Number(equationOpts?.n1 ?? equationOpts?.iorIncident)) ? Number(equationOpts.n1 ?? equationOpts.iorIncident) : 1.0;
@@ -2445,7 +2451,7 @@ export function buildLiquidGlassFilterSpec(cfg, localBox, lowComplexity = false,
   const baseFreq = Number(clamp(2.4 / minDim, 0.004, 0.026).toFixed(4));
   const dispPad = lowComplexity ? 0 : Math.min(64, (computeHarmonicDispersion(c.dispersion) + (c.cauchyB || 0) * 6) * 42);
   const thermalPad = lowComplexity ? 0 : thermal.convectionScale * 1.4;
-  const margin = Math.min(280, Math.ceil(c.blur * 1.8 + Math.max(refraction * 1.4, (absLensScale + dispPad) * 1.15) + thermalPad + 36));
+  const margin = Math.min(520, Math.ceil(c.blur * 1.8 + Math.max(refraction * 1.4, (absLensScale + dispPad) * 1.15) + thermalPad + 36));
 
   const fx = Number((localBox.minX - margin).toFixed(2));
   const fy = Number((localBox.minY - margin).toFixed(2));
@@ -3137,7 +3143,7 @@ export function computeRefractedBackgroundLights(glassObj, doc, options = {}) {
   candidates.sort((a, b) => b.power - a.power);
   const topSources = candidates.slice(0, 4);
 
-  const refractRatio = clamp(cfg.refraction / 50, 0, 1);
+  const refractRatio = clamp(cfg.refraction / 50, 0, 1.6);
   const dispNorm = clamp(cfg.dispersion, 0, 2.5);
   const lobes = [];
   const causticArcs = [];

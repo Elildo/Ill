@@ -113,6 +113,10 @@ test('scaleTextObjectMetrics scales base and rich-text run sizes proportionally 
   assert.equal(obj.text.runs[1].style.fontSize, 4);
 
   scaleTextObjectMetrics(obj, snap, 50);
-  assert.equal(obj.text.fontSize, 400);
-  assert.equal(obj.text.runs[1].style.fontSize, 200);
+  assert.equal(obj.text.fontSize, 2000);
+  assert.equal(obj.text.runs[1].style.fontSize, 1000);
+
+  scaleTextObjectMetrics(obj, snap, 500);
+  assert.equal(obj.text.fontSize, 10000);
+  assert.equal(obj.text.runs[1].style.fontSize, 5000);
 });

@@ -143,7 +143,7 @@ uniform float u_objOpacity;
 
 // Optical parameters
 uniform float u_blur;          // world px
-uniform float u_refraction;    // 0..50
+uniform float u_refraction;    // 0..200
 uniform float u_ior;           // 0.0..8.0 (n2)
 uniform float u_iorIncident;   // 0.0..8.0 (n1)
 uniform float u_snellThetaRad; // 0..89 deg in radians
@@ -332,9 +332,15 @@ float computeSnellGainGlsl(float ior) {
 }
 
 float computeHarmonicLensScaleGlsl(float refraction, float ior, float edgeRefract) {
-  float r = clamp(refraction, 0.0, 50.0);
-  float rNorm = r / 50.0;
-  float refractEase = r * (0.40 + 0.82 * pow(rNorm, 1.65));
+  float r = clamp(refraction, 0.0, 200.0);
+  float refractEase;
+  if (r <= 50.0) {
+    float rNorm = r / 50.0;
+    refractEase = r * (0.40 + 0.82 * pow(rNorm, 1.65));
+  } else {
+    float extra = (r - 50.0) / 50.0;
+    refractEase = 61.0 + extra * 92.0 + pow(extra, 1.15) * 18.0;
+  }
   float e = clamp(edgeRefract, 0.2, 4.0);
   float edgeFactor = 0.65 + 0.24 * e + 0.08 * pow(max(0.0, e - 1.5), 1.4);
   return refractEase * edgeFactor * computeSnellGainGlsl(ior);
@@ -441,7 +447,7 @@ void main() {
   // Subtle optical barrel/pincushion magnification proportional to distortion & curvature
   vec2 centeredUv = v_uv - 0.5;
   float r2 = dot(centeredUv, centeredUv);
-  vec2 lensRadialDist = -centeredUv * (r2 * minDim * 0.14 * clamp(u_distortion, 0.0, 2.5) * clamp(u_refraction / 32.0, 0.0, 1.4));
+  vec2 lensRadialDist = -centeredUv * (r2 * minDim * 0.14 * clamp(u_distortion, 0.0, 2.5) * clamp(u_refraction / 32.0, 0.0, 3.6));
 
   // Exact unpolarized Fresnel reflectance + optical path length
   float cosT = 1.0;

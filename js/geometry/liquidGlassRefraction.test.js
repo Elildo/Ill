@@ -437,9 +437,14 @@ test('harmonic Snell helpers keep default refraction natural while allowing exag
   const mild = computeHarmonicLensScale(24, 1.52, 1.45);
   const strong = computeHarmonicLensScale(46, 1.82, 2.6);
   const extreme = computeHarmonicLensScale(50, 2.4, 4.0);
+  const ultra100 = computeHarmonicLensScale(100, 2.4, 4.0);
+  const ultra200 = computeHarmonicLensScale(200, 2.4, 4.0);
+  const clamped300 = computeHarmonicLensScale(300, 2.4, 4.0);
   assert.ok(mild > 10 && mild < 22, `expected natural default crystal lensScale, got ${mild}`);
   assert.ok(strong > mild * 4, `expected progressive prism boost: strong=${strong}, mild=${mild}`);
   assert.ok(extreme > strong * 1.8, `expected exaggerated max distortion: extreme=${extreme}, strong=${strong}`);
+  assert.ok(ultra100 > extreme && ultra200 > ultra100, `expected monotonic scaling 50->100->200: ${extreme}, ${ultra100}, ${ultra200}`);
+  assert.equal(clamped300, ultra200);
 
   assert.ok(computeHarmonicDispersion(0.55) < 0.35);
   assert.equal(computeHarmonicDispersion(2.5), 2.5);

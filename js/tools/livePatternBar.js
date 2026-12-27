@@ -52,7 +52,15 @@ export function buildLivePatternContextBar(ctx) {
     type: 'color',
     value: st.dotColor,
     title: 'Cor do motivo',
-    style: { width: '26px', height: '24px', padding: '0', border: '1px solid var(--border-strong)', borderRadius: '6px', cursor: 'pointer' },
+    style: {
+      width: isMobile ? '44px' : '26px',
+      height: isMobile ? '44px' : '24px',
+      padding: '0',
+      border: '1px solid var(--border-strong)',
+      borderRadius: '6px',
+      cursor: 'pointer',
+      flexShrink: '0',
+    },
     onInput: (e) => onUpdatePattern?.({ dotColor: e.target.value }),
   });
   bar.appendChild(colorInp);

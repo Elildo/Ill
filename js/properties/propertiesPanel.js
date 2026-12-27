@@ -5193,7 +5193,7 @@ export function createPropertiesPanel(callbacks) {
             el('div', { className: 'lg-obj-group' }, [
               el('div', { className: 'lg-obj-group-title' }, 'Material & Refração'),
               makeLgSlider({ propKey: 'ior', label: 'Meio Refrativo (n₂ / IOR)', min: 0, max: 800, step: 2, value: Math.round((lgCfg.ior ?? 1.52) * 100), displayFn: (v) => `${(v / 100).toFixed(2)} n`, parseFn: (v) => v / 100, commitLabel: 'Liquid Glass: Índice de Refração (n₂)' }),
-              makeLgSlider({ propKey: 'refraction', label: 'Intensidade da Refração', min: 0, max: 50, step: 1, value: Math.round(lgCfg.refraction), displayFn: (v) => `${Math.round(v)}`, commitLabel: 'Liquid Glass: Refração' }),
+              makeLgSlider({ propKey: 'refraction', label: 'Intensidade da Refração', min: 0, max: 200, step: 1, value: Math.round(lgCfg.refraction), displayFn: (v) => `${Math.round(v)}`, commitLabel: 'Liquid Glass: Refração' }),
               makeLgSlider({ propKey: 'distortion', label: 'Distorção Óptica', min: 0, max: 250, step: 5, value: Math.round((lgCfg.distortion ?? 0.35) * 100), displayFn: (v) => `${Math.round(v)}%`, parseFn: (v) => v / 100, commitLabel: 'Liquid Glass: Distorção' }),
               makeLgSlider({ propKey: 'dispersion', label: 'Dispersão Cromática', min: 0, max: 250, step: 5, value: Math.round(lgCfg.dispersion * 100), displayFn: (v) => `${Math.round(v)}%`, parseFn: (v) => v / 100, commitLabel: 'Liquid Glass: Dispersão' }),
               makeLgSlider({ propKey: 'dispersionLines', label: 'Linhas Espectrais', min: DISPERSION_MIN_LINES, max: DISPERSION_MAX_LINES, step: 1, value: Math.round(lgCfg.dispersionLines ?? 15), displayFn: (v) => `${Math.round(v)} linhas`, commitLabel: 'Liquid Glass: Linhas Espectrais' }),

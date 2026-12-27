@@ -21,6 +21,7 @@ import {
   computeObjectWorldAabb,
   formatSvgMatrix,
   hasActiveLiquidGlass,
+  invertAffineMatrix,
   multiplyAffine,
 } from '../geometry/liquidGlassEngine.js';
 import { buildLiquidGlassExportSvg } from '../renderer/liquidGlassSvgComposer.js';
@@ -1072,9 +1073,11 @@ function renderTextObjectToSvgString(obj, objOutId, defs, commonAttrs, doc, allo
     const pathD = pathObjectToSvgPath(target);
     if (pathD) {
       const pid = allocId(`tpath_${objOutId}`, 'tpath');
-      const dx = (target.transform?.x || 0) - (obj.transform?.x || 0);
-      const dy = (target.transform?.y || 0) - (obj.transform?.y || 0);
-      const tAttr = (Math.abs(dx) > 0.01 || Math.abs(dy) > 0.01) ? ` transform="translate(${fmtNum(dx, precision)}, ${fmtNum(dy, precision)})"` : '';
+      const relMat = multiplyAffine(
+        invertAffineMatrix(computeCumulativeWorldMatrix(obj, doc, 0, 0)),
+        computeCumulativeWorldMatrix(target, doc, 0, 0)
+      );
+      const tAttr = ` transform="${formatSvgMatrix(relMat, Math.max(4, precision))}"`;
       defs.push(`<path id="${pid}" d="${pathD}"${tAttr}/>`);
       const tspans = renderRichTspans(resolveStyledSegments(t, 1), true);
       const hrefAttr = exportMode === 'compatible' ? `href="#${pid}" xlink:href="#${pid}"` : `href="#${pid}"`;

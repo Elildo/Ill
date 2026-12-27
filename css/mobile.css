@@ -388,9 +388,9 @@
 }
 
 .node-ctx-bar.mobile-thumb .rich-size-input {
-  width: 54px !important;
+  width: 78px !important;
   height: 44px !important;
-  font-size: 13px !important;
+  font-size: 15px !important;
 }
 
 @media (max-width: 767px) {

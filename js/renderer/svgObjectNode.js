@@ -20,6 +20,7 @@ import {
   computeCumulativeWorldMatrix,
   formatSvgMatrix,
   hasActiveLiquidGlass,
+  invertAffineMatrix,
   multiplyAffine,
 } from '../geometry/liquidGlassEngine.js';
 import { appendLiquidGlassDomNodes, appendLiquidGlassGpuHostDomNodes } from './liquidGlassSvgComposer.js';
@@ -363,9 +364,16 @@ function buildTextContent(obj, doc, lowComplexity) {
     const pathD = pathObjectToSvgPath(target);
     if (pathD) {
       const pid = `tpath_ref_${obj.id}`;
-      const dx = target.transform.x - obj.transform.x;
-      const dy = target.transform.y - obj.transform.y;
-      defs.appendChild(svgEl('path', { id: pid, d: pathD, 'data-text-path-ref': target.id, transform: `translate(${dx}, ${dy})` }));
+      const relMat = multiplyAffine(
+        invertAffineMatrix(computeCumulativeWorldMatrix(obj, doc, 0, 0)),
+        computeCumulativeWorldMatrix(target, doc, 0, 0)
+      );
+      defs.appendChild(svgEl('path', {
+        id: pid,
+        d: pathD,
+        'data-text-path-ref': target.id,
+        transform: formatSvgMatrix(relMat, 5),
+      }));
       const tp = svgEl('textPath', { href: `#${pid}`, startOffset: `${t.textPathOffset}%` });
       appendRichTspans(tp, resolveStyledSegments(t, 1), true);
       g.appendChild(defs);

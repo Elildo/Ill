@@ -154,7 +154,7 @@ export function normalizeStylePatch(patch = {}) {
     out.fontStyle = out.italic ? 'italic' : 'normal';
   }
   if (out.fontSize !== undefined) {
-    out.fontSize = Math.max(4, Math.min(500, Number(out.fontSize) || 12));
+    out.fontSize = Math.max(4, Math.min(10000, Number(out.fontSize) || 12));
   }
   if (out.scaleX !== undefined) {
     out.scaleX = Math.max(20, Math.min(300, Number(out.scaleX) || 100));

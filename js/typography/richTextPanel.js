@@ -144,16 +144,16 @@ export function createRichTextPanelController(callbacks) {
               el('input', {
                 type: 'number',
                 min: '4',
-                max: '400',
+                max: '10000',
                 className: 'studio-input font-mono-num',
                 placeholder: sizeMixed ? 'Misto' : '',
                 value: sizeMixed ? '' : String(sizeVal),
                 onChange: (ev) => {
                   const v = Number(ev.target.value);
-                  if (v >= 4 && v <= 400) applyPatch({ fontSize: v }, 'Tamanho da fonte');
+                  if (v >= 4 && v <= 10000) applyPatch({ fontSize: v }, 'Tamanho da fonte');
                 },
               }),
-              el('button', { className: 'studio-btn outline', style: { padding: '4px 8px' }, onClick: () => applyPatch({ fontSize: Math.min(400, sizeVal + 2) }, 'Aumentar fonte') }, '+'),
+              el('button', { className: 'studio-btn outline', style: { padding: '4px 8px' }, onClick: () => applyPatch({ fontSize: Math.min(10000, sizeVal + 2) }, 'Aumentar fonte') }, '+'),
             ]),
           ]),
           el('label', { className: 'field-label' }, ['Peso', weightSel]),

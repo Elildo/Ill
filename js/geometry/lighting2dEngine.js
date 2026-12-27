@@ -2674,7 +2674,7 @@ export function computeLightField2D(lightObj, obstacles, artboard, opts = {}) {
 
     const ux = dx / d;
     const uy = dy / d;
-    const refractRatio = clamp((lgCfg.refraction ?? 34) / 50, 0.08, 1);
+    const refractRatio = clamp((lgCfg.refraction ?? 34) / 50, 0.08, 1.6);
     const ior = clamp(lgCfg.ior ?? 1.52, 0.0, 8.0);
     const safeIor = Math.max(0.05, ior);
     const thetaI = clamp(Math.atan2(obSpan * 0.45, Math.max(20, d * 0.65)), 0.14, 1.18);

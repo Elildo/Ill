@@ -52,8 +52,8 @@ export function buildPencilBrushContextBar(ctx) {
     value: cfg.color || '#A78BFA',
     title: 'Cor do traço / pincel',
     style: {
-      width: '26px',
-      height: '26px',
+      width: isMobile ? '40px' : '26px',
+      height: isMobile ? '40px' : '26px',
       padding: '1px',
       borderRadius: '6px',
       border: '1px solid var(--border-default)',
@@ -176,7 +176,7 @@ export function buildPencilBrushContextBar(ctx) {
   const symSel = el(
     'select',
     {
-      className: 'studio-input node-ctx-select',
+      className: `studio-input node-ctx-select ${isMobile ? 'touch-target' : ''}`.trim(),
       title: 'Modo de Simetria',
       onChange: (e) => onSetSymmetryMode?.(e.target.value),
     },

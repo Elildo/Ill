@@ -446,12 +446,12 @@ export function openTextEditorModal({ textObject, onApply, onCancel }) {
       const sizeInput = el('input', {
         type: 'number',
         min: '6',
-        max: '400',
+        max: '10000',
         placeholder: sizeMixed ? 'Misto' : '',
         value: sizeMixed ? '' : String(Math.round(vals.fontSize)),
         className: 'studio-input font-mono-num',
         onChange: (ev) => {
-          const v = Math.max(6, Number(ev.target.value) || 12);
+          const v = Math.max(6, Math.min(10000, Number(ev.target.value) || 12));
           applyRichOrGlobal({ fontSize: v }, {});
         },
       });

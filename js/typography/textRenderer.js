@@ -478,7 +478,7 @@ export function layoutTextBox(text, boxWidth, boxHeight) {
 }
 
 const FONT_SIZE_MIN = 4;
-const FONT_SIZE_MAX = 400;
+const FONT_SIZE_MAX = 10000;
 
 function round1(val) {
   return Math.round(val * 10) / 10;
@@ -539,7 +539,7 @@ export function fitTextObjectBounds(textObj, options = {}) {
  */
 export function scaleTextObjectMetrics(targetObj, origSnap, rawScale) {
   if (!targetObj || targetObj.kind !== 'text' || !targetObj.text || !origSnap) return 1;
-  const scale = Math.max(0.05, Math.min(40, Number(rawScale) || 1));
+  const scale = Math.max(0.05, Math.min(1000, Number(rawScale) || 1));
   const origFs = Math.max(1, Number(origSnap.textFontSize) || Number(targetObj.text.fontSize) || 36);
   const nextFs = Math.max(FONT_SIZE_MIN, Math.min(FONT_SIZE_MAX, round1(origFs * scale)));
   const effScale = nextFs / origFs;
