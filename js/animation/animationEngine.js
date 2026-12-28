@@ -8,6 +8,15 @@ import { createId } from '../core/id.js';
 import { cloneDeep } from '../core/objectManager.js';
 import { formatHex, parseColorString } from '../color/colorEngine.js';
 import { clamp, lerp } from '../geometry/math.js';
+import { applySvgPathDToObject, svgPathToSubpaths } from '../geometry/pathParser.js';
+import { applyCornerStyle } from '../geometry/nodeEngine.js';
+import { normalizeAdgsConfig } from '../adgs/adgsColorField.js';
+import { captureAdgsReference } from '../adgs/adgsGeometryAdapter.js';
+import {
+  mergeOopConfig,
+  OOP_DEFAULT_CONFIG,
+  syncObjectsOnPathGroupInShadowDoc,
+} from '../geometry/objectsOnPathEngine.js';
 import { evaluateEasing } from './animationEasings.js';
 import {
   ANIMATION_PRESETS,
@@ -30,7 +39,263 @@ export function interpolateColor(hexA, hexB, t) {
   return formatHex(rgba, { includeHash: true, includeAlpha: rgba.a < 0.995 });
 }
 
-export function interpolateTrackValue(desc, valA, valB, easedT) {
+function fmtMorphNum(n, precision = 2) {
+  const val = Number(n);
+  if (!Number.isFinite(val)) return '0';
+  const rounded = Number(val.toFixed(precision));
+  return Object.is(rounded, -0) ? '0' : String(rounded);
+}
+
+export function formatSubpathsToD(subpaths, precision = 2) {
+  const f = (v) => fmtMorphNum(v, precision);
+  return subpaths
+    .filter((sp) => Array.isArray(sp.anchors) && sp.anchors.length > 0)
+    .map((sp) => {
+      const a0 = sp.anchors[0];
+      const cmds = [`M ${f(a0.x)} ${f(a0.y)}`];
+      const segCount = sp.closed ? sp.anchors.length : sp.anchors.length - 1;
+      for (let i = 0; i < segCount; i++) {
+        const a = sp.anchors[i];
+        const b = sp.anchors[(i + 1) % sp.anchors.length];
+        if (!a.outHandle && !b.inHandle) {
+          if (sp.closed && i === segCount - 1) continue;
+          cmds.push(`L ${f(b.x)} ${f(b.y)}`);
+        } else {
+          const c1 = a.outHandle || a;
+          const c2 = b.inHandle || b;
+          cmds.push(`C ${f(c1.x)} ${f(c1.y)}, ${f(c2.x)} ${f(c2.y)}, ${f(b.x)} ${f(b.y)}`);
+        }
+      }
+      if (sp.closed) cmds.push('Z');
+      return cmds.join(' ');
+    })
+    .join(' ');
+}
+
+function estimateSegmentLength(a, b) {
+  if (!a.outHandle && !b.inHandle) {
+    return Math.hypot(b.x - a.x, b.y - a.y);
+  }
+  const c1 = a.outHandle || a;
+  const c2 = b.inHandle || b;
+  const chord = Math.hypot(b.x - a.x, b.y - a.y);
+  const net = Math.hypot(c1.x - a.x, c1.y - a.y) + Math.hypot(c2.x - c1.x, c2.y - c1.y) + Math.hypot(b.x - c2.x, b.y - c2.y);
+  return 0.5 * (chord + net);
+}
+
+function splitSegmentAtHalf(a, b) {
+  if (!a.outHandle && !b.inHandle) {
+    return {
+      aOut: null,
+      mid: { x: (a.x + b.x) * 0.5, y: (a.y + b.y) * 0.5, inHandle: null, outHandle: null },
+      bIn: null,
+    };
+  }
+  const p0 = { x: a.x, y: a.y };
+  const p1 = a.outHandle || p0;
+  const p3 = { x: b.x, y: b.y };
+  const p2 = b.inHandle || p3;
+  const p01 = { x: (p0.x + p1.x) * 0.5, y: (p0.y + p1.y) * 0.5 };
+  const p12 = { x: (p1.x + p2.x) * 0.5, y: (p1.y + p2.y) * 0.5 };
+  const p23 = { x: (p2.x + p3.x) * 0.5, y: (p2.y + p3.y) * 0.5 };
+  const p012 = { x: (p01.x + p12.x) * 0.5, y: (p01.y + p12.y) * 0.5 };
+  const p123 = { x: (p12.x + p23.x) * 0.5, y: (p12.y + p23.y) * 0.5 };
+  const p0123 = { x: (p012.x + p123.x) * 0.5, y: (p012.y + p123.y) * 0.5 };
+  return {
+    aOut: p01,
+    mid: { x: p0123.x, y: p0123.y, inHandle: p012, outHandle: p123 },
+    bIn: p23,
+  };
+}
+
+/**
+ * Subdivides the longest segment of a subpath repeatedly using exact De Casteljau splitting
+ * until it reaches `targetCount` anchors without altering its visible geometry.
+ */
+export function resampleSubpathToCount(subpath, targetCount) {
+  const closed = Boolean(subpath?.closed);
+  const anchors = (subpath?.anchors || []).map((a) => ({
+    x: Number(a.x) || 0,
+    y: Number(a.y) || 0,
+    inHandle: a.inHandle ? { x: Number(a.inHandle.x) || 0, y: Number(a.inHandle.y) || 0 } : null,
+    outHandle: a.outHandle ? { x: Number(a.outHandle.x) || 0, y: Number(a.outHandle.y) || 0 } : null,
+  }));
+  if (anchors.length < 2 || anchors.length >= targetCount) {
+    return { closed, anchors };
+  }
+  while (anchors.length < targetCount) {
+    const segCount = closed ? anchors.length : anchors.length - 1;
+    let bestIdx = 0;
+    let bestLen = -1;
+    for (let i = 0; i < segCount; i++) {
+      const len = estimateSegmentLength(anchors[i], anchors[(i + 1) % anchors.length]);
+      if (len > bestLen) {
+        bestLen = len;
+        bestIdx = i;
+      }
+    }
+    const nextIdx = (bestIdx + 1) % anchors.length;
+    const { aOut, mid, bIn } = splitSegmentAtHalf(anchors[bestIdx], anchors[nextIdx]);
+    anchors[bestIdx].outHandle = aOut;
+    anchors[nextIdx].inHandle = bIn;
+    anchors.splice(bestIdx + 1, 0, mid);
+  }
+  return { closed, anchors };
+}
+
+function alignClosedAnchors(refAnchors, targetAnchors) {
+  const n = refAnchors.length;
+  if (n !== targetAnchors.length || n < 2) return targetAnchors;
+  let bestShift = 0;
+  let bestDist = Infinity;
+  for (let shift = 0; shift < n; shift++) {
+    let dist = 0;
+    for (let i = 0; i < n; i++) {
+      const a = refAnchors[i];
+      const b = targetAnchors[(i + shift) % n];
+      const dx = a.x - b.x;
+      const dy = a.y - b.y;
+      dist += dx * dx + dy * dy;
+    }
+    if (dist < bestDist) {
+      bestDist = dist;
+      bestShift = shift;
+    }
+  }
+  if (bestShift === 0) return targetAnchors;
+  return targetAnchors.map((_, i) => targetAnchors[(i + bestShift) % n]);
+}
+
+export function interpolatePathD(dA, dB, t) {
+  const strA = String(dA ?? '').trim();
+  const strB = String(dB ?? '').trim();
+  if (t <= 0) return strA;
+  if (t >= 1) return strB;
+  if (!strA || !strB || strA === strB) return t < 0.999 ? strA : strB;
+
+  const subsA = svgPathToSubpaths(strA);
+  const subsB = svgPathToSubpaths(strB);
+  const compatible =
+    subsA.length > 0 &&
+    subsA.length === subsB.length &&
+    subsA.every((spA, idx) => spA.anchors.length >= 2 && subsB[idx].anchors.length >= 2 && Boolean(spA.closed) === Boolean(subsB[idx].closed));
+
+  if (!compatible) {
+    return t < 0.999 ? strA : strB;
+  }
+
+  const lerpHandle = (hA, hB, ancA, ancB) => {
+    if (!hA && !hB) return null;
+    const pA = hA || ancA;
+    const pB = hB || ancB;
+    return { x: lerp(pA.x, pB.x, t), y: lerp(pA.y, pB.y, t) };
+  };
+
+  const morphed = subsA.map((rawA, sIdx) => {
+    const rawB = subsB[sIdx];
+    const needsResample = rawA.anchors.length !== rawB.anchors.length;
+    const targetCount = Math.max(rawA.anchors.length, rawB.anchors.length);
+    const spA = needsResample ? resampleSubpathToCount(rawA, targetCount) : rawA;
+    const resampledB = needsResample ? resampleSubpathToCount(rawB, targetCount) : rawB;
+    // Preserve exact index-to-index order when counts match; minimize twist when auto-resampled.
+    const alignedB = needsResample && spA.closed
+      ? alignClosedAnchors(spA.anchors, resampledB.anchors)
+      : resampledB.anchors;
+    return {
+      closed: Boolean(spA.closed),
+      anchors: spA.anchors.map((aA, aIdx) => {
+        const aB = alignedB[aIdx];
+        return {
+          x: lerp(aA.x, aB.x, t),
+          y: lerp(aA.y, aB.y, t),
+          inHandle: lerpHandle(aA.inHandle, aB.inHandle, aA, aB),
+          outHandle: lerpHandle(aA.outHandle, aB.outHandle, aA, aB),
+        };
+      }),
+    };
+  });
+
+  return formatSubpathsToD(morphed, 2);
+}
+
+function sampleWidthProfileAtT(profile, u, baseHalf = 2) {
+  const safeHalf = Math.max(0.5, Number(baseHalf) || 2);
+  const sorted = (Array.isArray(profile) && profile.length > 0
+    ? profile
+    : [
+        { t: 0, widthLeft: safeHalf, widthRight: safeHalf },
+        { t: 1, widthLeft: safeHalf, widthRight: safeHalf },
+      ]
+  )
+    .map((pt) => ({
+      t: clamp(Number(pt.t) || 0, 0, 1),
+      widthLeft: Math.max(0, Number(pt.widthLeft ?? safeHalf)),
+      widthRight: Math.max(0, Number(pt.widthRight ?? safeHalf)),
+    }))
+    .sort((a, b) => a.t - b.t);
+
+  if (sorted.length === 1 || u <= sorted[0].t) return sorted[0];
+  const last = sorted[sorted.length - 1];
+  if (u >= last.t) return last;
+  for (let i = 0; i < sorted.length - 1; i++) {
+    const a = sorted[i];
+    const b = sorted[i + 1];
+    if (u >= a.t && u <= b.t) {
+      const span = Math.max(1e-5, b.t - a.t);
+      const k = (u - a.t) / span;
+      return {
+        t: u,
+        widthLeft: lerp(a.widthLeft, b.widthLeft, k),
+        widthRight: lerp(a.widthRight, b.widthRight, k),
+      };
+    }
+  }
+  return last;
+}
+
+/**
+ * Smoothly interpolates between two variable stroke width profiles even when they have
+ * different control-point counts by evaluating over the merged sorted `t` grid.
+ * Uses `baseHalf` (half of stroke.width in px) when interpolating from/to Uniforme ([]).
+ */
+export function interpolateWidthProfile(profA, profB, t, baseHalf = 2) {
+  const safeHalf = Number(Math.max(0.5, Number(baseHalf) || 2).toFixed(2));
+  const uniform = [
+    { t: 0, widthLeft: safeHalf, widthRight: safeHalf },
+    { t: 1, widthLeft: safeHalf, widthRight: safeHalf },
+  ];
+  const aList = Array.isArray(profA) && profA.length >= 2 ? profA : uniform;
+  const bList = Array.isArray(profB) && profB.length >= 2 ? profB : uniform;
+  if (t <= 0) return aList.map((pt) => ({ ...pt }));
+  if (t >= 1) return bList.map((pt) => ({ ...pt }));
+
+  const rawTs = [];
+  aList.forEach((p) => rawTs.push(clamp(Number(p.t) || 0, 0, 1)));
+  bList.forEach((p) => rawTs.push(clamp(Number(p.t) || 0, 0, 1)));
+  rawTs.sort((x, y) => x - y);
+
+  const uniqueTs = [];
+  for (const u of rawTs) {
+    if (uniqueTs.length === 0 || Math.abs(u - uniqueTs[uniqueTs.length - 1]) > 0.004) {
+      uniqueTs.push(u);
+    }
+  }
+  if (uniqueTs.length < 2) {
+    return uniform;
+  }
+
+  return uniqueTs.map((u) => {
+    const sA = sampleWidthProfileAtT(aList, u, safeHalf);
+    const sB = sampleWidthProfileAtT(bList, u, safeHalf);
+    return {
+      t: Number(u.toFixed(3)),
+      widthLeft: Number(lerp(sA.widthLeft, sB.widthLeft, t).toFixed(2)),
+      widthRight: Number(lerp(sA.widthRight, sB.widthRight, t).toFixed(2)),
+    };
+  });
+}
+
+export function interpolateTrackValue(desc, valA, valB, easedT, context = null) {
   if (easedT <= 0) return valA;
   if (easedT >= 1) return valB;
   const type = desc?.type || (typeof valA === 'number' ? 'number' : 'step');
@@ -46,10 +311,16 @@ export function interpolateTrackValue(desc, valA, valB, easedT) {
   if (type === 'color') {
     return interpolateColor(String(valA), String(valB), easedT);
   }
+  if (type === 'pathD') {
+    return interpolatePathD(String(valA ?? ''), String(valB ?? ''), easedT);
+  }
+  if (type === 'widthProfile') {
+    return interpolateWidthProfile(valA, valB, easedT, context?.baseHalf);
+  }
   return easedT < 0.999 ? valA : valB;
 }
 
-export function sampleTrackAtTime(track, timeMs, desc) {
+export function sampleTrackAtTime(track, timeMs, desc, context = null) {
   if (!track || track.enabled === false || !Array.isArray(track.keyframes) || track.keyframes.length === 0) {
     return { active: false, value: undefined };
   }
@@ -68,7 +339,7 @@ export function sampleTrackAtTime(track, timeMs, desc) {
       const span = Math.max(1e-4, b.timeMs - a.timeMs);
       const rawT = (timeMs - a.timeMs) / span;
       const easedT = evaluateEasing(a.easing || 'easeInOut', rawT, a.bezier);
-      return { active: true, value: interpolateTrackValue(desc, a.value, b.value, easedT) };
+      return { active: true, value: interpolateTrackValue(desc, a.value, b.value, easedT, context) };
     }
   }
   return { active: true, value: last.value };
@@ -145,6 +416,47 @@ export function moveKeyframe(anim, objId, propPath, kfId, newTimeMs) {
   return next;
 }
 
+export function moveKeyframeGroup(anim, objId, entries, newTimeMs) {
+  const next = normalizeArtboardAnimation(anim, anim?.artboardId);
+  const objTracks = next.tracks[objId];
+  if (!objTracks || !Array.isArray(entries) || entries.length === 0) return next;
+  const clampedTime = clamp(Math.round(Number(newTimeMs) || 0), 0, next.durationMs);
+  const touchedTracks = new Set();
+  for (const entry of entries) {
+    const track = objTracks[entry.propPath];
+    if (!track) continue;
+    const target = track.keyframes.find((k) => k.id === entry.kfId);
+    if (!target) continue;
+    target.timeMs = clampedTime;
+    touchedTracks.add(track);
+  }
+  touchedTracks.forEach((tr) => {
+    tr.keyframes.sort((a, b) => a.timeMs - b.timeMs);
+  });
+  return next;
+}
+
+export function deleteKeyframeGroup(anim, objId, entries) {
+  const next = normalizeArtboardAnimation(anim, anim?.artboardId);
+  const objTracks = next.tracks[objId];
+  if (!objTracks || !Array.isArray(entries) || entries.length === 0) return next;
+  const removeByTrack = new Map();
+  for (const entry of entries) {
+    if (!removeByTrack.has(entry.propPath)) removeByTrack.set(entry.propPath, new Set());
+    removeByTrack.get(entry.propPath).add(entry.kfId);
+  }
+  removeByTrack.forEach((idSet, propPath) => {
+    const track = objTracks[propPath];
+    if (!track) return;
+    track.keyframes = track.keyframes.filter((k) => !idSet.has(k.id));
+    if (track.keyframes.length === 0) delete objTracks[propPath];
+  });
+  if (Object.keys(objTracks).length === 0) {
+    delete next.tracks[objId];
+  }
+  return next;
+}
+
 export function updateKeyframeEasing(anim, objId, propPath, kfId, easing, bezier = null) {
   const next = normalizeArtboardAnimation(anim, anim?.artboardId);
   const track = next.tracks[objId]?.[propPath];
@@ -204,7 +516,10 @@ export function getAnimationStats(anim) {
 export function getEffectivePropertyValue(obj, anim, propPath, timeMs) {
   const desc = findParamDescriptor(obj, propPath);
   const track = anim?.tracks?.[obj?.id]?.[propPath];
-  const sampled = sampleTrackAtTime(track, timeMs, desc);
+  const context = propPath === 'widthProfile'
+    ? { baseHalf: Math.max(0.5, (Number(getEffectivePropertyValue(obj, anim, 'stroke.width', timeMs)) || 4) * 0.5) }
+    : null;
+  const sampled = sampleTrackAtTime(track, timeMs, desc, context);
   if (sampled.active) return sampled.value;
   return getValueAtPath(obj, propPath, desc?.defaultVal);
 }
@@ -217,27 +532,190 @@ export function evaluateArtboardAtTime(baseDoc, artboardId, anim, timeMs) {
   if (!baseDoc || !anim?.tracks) return baseDoc;
   const t = clamp(Number(timeMs) || 0, 0, anim.durationMs || 4000);
   const nextObjects = { ...baseDoc.objects };
+  const mutatedIds = new Set();
+  const oopDirectSyncIds = new Set();
   let mutated = false;
 
   Object.entries(anim.tracks).forEach(([objId, objTracks]) => {
     const orig = baseDoc.objects?.[objId];
     if (!orig || orig.artboardId !== artboardId) return;
     let clonedObj = null;
+    let touchedOopConfig = false;
 
-    Object.entries(objTracks || {}).forEach(([propPath, track]) => {
+    const entries = Object.entries(objTracks || {});
+    // Apply pathD first, fill.type before fill.adgs.*, stroke.width before widthProfile, and cornerStyle.* after pathD.
+    const orderRank = (k) => {
+      if (k === 'pathD') return 0;
+      if (k === 'fill.type') return 1;
+      if (k === 'widthProfile') return 3;
+      if (k.startsWith('fill.adgs.')) return 4;
+      if (k.startsWith('cornerStyle.')) return 5;
+      return 2;
+    };
+    entries.sort(([a], [b]) => orderRank(a) - orderRank(b));
+
+    let pendingCornerStyle = null;
+    let touchedAdgs = false;
+
+    entries.forEach(([propPath, track]) => {
       if (!track || track.enabled === false || !track.keyframes?.length) return;
-      const desc = findParamDescriptor(orig, propPath);
-      const sampled = sampleTrackAtTime(track, t, desc);
+      const descProbe = propPath.startsWith('fill.adgs.') || propPath.startsWith('cornerStyle.')
+        ? (clonedObj || orig)
+        : orig;
+      const desc = findParamDescriptor(descProbe, propPath);
+      const trackContext = propPath === 'widthProfile'
+        ? { baseHalf: Math.max(0.5, (Number((clonedObj || orig)?.stroke?.width) || 4) * 0.5) }
+        : null;
+      const sampled = sampleTrackAtTime(track, t, desc, trackContext);
       if (!sampled.active) return;
       if (!clonedObj) clonedObj = cloneDeep(orig);
-      setValueAtPath(clonedObj, propPath, coerceParamValue(desc, sampled.value));
+
+      if (propPath === 'pathD') {
+        const applied = applySvgPathDToObject(clonedObj, sampled.value, {
+          worldCoords: false,
+          normalizeBounds: false,
+        });
+        if (applied.ok && applied.nextObj) {
+          clonedObj = applied.nextObj;
+        }
+        return;
+      }
+
+      if (propPath === 'widthProfile') {
+        const cleanProf = coerceParamValue(desc || { type: 'widthProfile' }, sampled.value);
+        if (cleanProf.length >= 2) {
+          clonedObj.widthProfile = cleanProf;
+        } else {
+          delete clonedObj.widthProfile;
+        }
+        return;
+      }
+
+      if (propPath.startsWith('cornerStyle.')) {
+        if (!pendingCornerStyle) {
+          pendingCornerStyle = {
+            radius: Number(getValueAtPath(clonedObj, 'cornerStyle.radius', 0)) || 0,
+            radius2: Number(getValueAtPath(clonedObj, 'cornerStyle.radius2', 0)) || 0,
+            style: getValueAtPath(clonedObj, 'cornerStyle.style', 'round') || 'round',
+          };
+        }
+        const key = propPath.slice('cornerStyle.'.length);
+        pendingCornerStyle[key] = coerceParamValue(desc, sampled.value);
+        return;
+      }
+
+      if (propPath.startsWith('fill.adgs.')) {
+        if (!touchedAdgs) {
+          touchedAdgs = true;
+          if (!clonedObj.fill) clonedObj.fill = { type: 'deformable', opacity: 1 };
+          if (!clonedObj.fill.adgs) {
+            clonedObj.fill.adgs = normalizeAdgsConfig(
+              { ...captureAdgsReference(clonedObj) },
+              clonedObj.fill.gradientStops
+            );
+          } else {
+            clonedObj.fill.adgs = normalizeAdgsConfig(
+              clonedObj.fill.adgs,
+              clonedObj.fill.gradientStops
+            );
+          }
+        }
+      }
+
+      if (propPath.startsWith('objectsOnPathMeta.config.')) {
+        if (!touchedOopConfig) {
+          touchedOopConfig = true;
+          if (clonedObj.objectsOnPathMeta?.live) {
+            clonedObj.objectsOnPathMeta.config = mergeOopConfig(
+              OOP_DEFAULT_CONFIG,
+              clonedObj.objectsOnPathMeta.config || {}
+            );
+          }
+        }
+        oopDirectSyncIds.add(objId);
+      }
+
+      const coerced = coerceParamValue(desc, sampled.value);
+      setValueAtPath(clonedObj, propPath, coerced);
+
+      // Promote rect -> roundedRect so animating cornerRadius works on plain rectangles too.
+      if (propPath === 'cornerRadius' && clonedObj.kind === 'shape') {
+        if (clonedObj.shapeKind === 'rect' && Number(coerced) > 0) {
+          clonedObj.shapeKind = 'roundedRect';
+        }
+      }
+
+      // Auto-initialize ADGS config if a fill.type keyframe switched to 'deformable'.
+      if (propPath === 'fill.type' && coerced === 'deformable' && !clonedObj.fill?.adgs) {
+        clonedObj.fill.adgs = normalizeAdgsConfig(
+          { ...captureAdgsReference(clonedObj) },
+          clonedObj.fill.gradientStops
+        );
+      }
     });
+
+    if (pendingCornerStyle && clonedObj?.kind === 'path') {
+      clonedObj = applyCornerStyle(clonedObj, null, {
+        radius: Math.max(0, Number(pendingCornerStyle.radius) || 0),
+        radius2: Math.max(0, Number(pendingCornerStyle.radius2 ?? pendingCornerStyle.radius) || 0),
+        style: pendingCornerStyle.style || 'round',
+        cornersOnly: true,
+      });
+    }
 
     if (clonedObj) {
       nextObjects[objId] = clonedObj;
+      mutatedIds.add(objId);
       mutated = true;
     }
   });
+
+  // Sync live Objects on Path groups whose config OR referenced path/source objects changed
+  if (mutated) {
+    const oopToSync = new Set(oopDirectSyncIds);
+    Object.values(nextObjects).forEach((o) => {
+      const m = o?.objectsOnPathMeta;
+      if (!o || o.kind !== 'group' || !m?.live || o.artboardId !== artboardId) return;
+      if (oopToSync.has(o.id)) return;
+      const pathChanged = mutatedIds.has(m.pathId);
+      const sourceChanged = (m.sourceObjectIds || []).some((sid) => mutatedIds.has(sid));
+      if (pathChanged || sourceChanged) {
+        oopToSync.add(o.id);
+      }
+    });
+
+    if (oopToSync.size > 0) {
+      const shadowDoc = { ...baseDoc, objects: nextObjects };
+      oopToSync.forEach((gid) => {
+        const curG = nextObjects[gid];
+        if (!curG?.objectsOnPathMeta?.live) return;
+        const origG = baseDoc.objects?.[gid];
+        // Ensure we never mutate baseDoc objects or meta
+        const safeG = cloneDeep(curG);
+        safeG.objectsOnPathMeta.config = mergeOopConfig(OOP_DEFAULT_CONFIG, safeG.objectsOnPathMeta.config || {});
+        const savedTransform = { ...(safeG.transform || {}) };
+        const hasAnimScale =
+          Math.abs(Number(savedTransform.scaleX ?? 1) - 1) > 1e-4 ||
+          Math.abs(Number(savedTransform.scaleY ?? 1) - 1) > 1e-4;
+        const hasAnimRot =
+          origG?.transform && Math.abs(Number(savedTransform.rotation ?? 0) - Number(origG.transform.rotation ?? 0)) > 1e-4;
+        const savedOpacity = safeG.opacity;
+
+        nextObjects[gid] = safeG;
+        const synced = syncObjectsOnPathGroupInShadowDoc(shadowDoc, gid, { force: oopDirectSyncIds.has(gid) });
+        if (synced && nextObjects[gid]) {
+          nextObjects[gid].opacity = savedOpacity;
+          if (hasAnimScale) {
+            nextObjects[gid].transform.scaleX = savedTransform.scaleX;
+            nextObjects[gid].transform.scaleY = savedTransform.scaleY;
+          }
+          if (hasAnimRot) {
+            nextObjects[gid].transform.rotation = savedTransform.rotation;
+          }
+        }
+      });
+    }
+  }
 
   if (!mutated) return baseDoc;
   return { ...baseDoc, objects: nextObjects };

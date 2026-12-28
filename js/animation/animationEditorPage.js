@@ -14,11 +14,13 @@ import {
   clearObjectAnimation,
   clearTrack,
   deleteKeyframe,
+  deleteKeyframeGroup,
   evaluateArtboardAtTime,
   getAnimationStats,
   getEffectivePropertyValue,
   getKeyframeAtTime,
   moveKeyframe,
+  moveKeyframeGroup,
   stepPlayheadTime,
   updateKeyframeEasing,
   upsertKeyframe,
@@ -40,6 +42,16 @@ import {
   exportAnimationToJson,
   exportAnimationToSmilSnippet,
 } from './animationExporter.js';
+import {
+  VIDEO_QUALITY_OPTIONS,
+  VIDEO_SCALE_OPTIONS,
+  computeExportDimensions,
+  exportAnimationToVideo,
+  formatBytesCompact,
+  getSupportedVideoFormats,
+  isVideoExportSupported,
+  pickVideoFormat,
+} from './animationVideoExporter.js';
 
 const MAX_HISTORY = 60;
 const TIMELINE_PREF_KEY = 'ill_anim_timeline_open';
@@ -250,8 +262,42 @@ export function openAnimationEditorPage({
   let activeTab = 'params'; // mobile docked tabs: 'layers' | 'params' | 'presets' | 'export'
   let activeCategoryId = 'transform';
   let focusedParamPath = 'transform.x';
-  let exportFormat = 'css'; // 'css' | 'json' | 'smil'
+  let selectedKeyframe = null; // { objId, propPath, kfId, timeMs } | { objId, propPath: null, entries: [{ propPath, kfId }], timeMs }
+  let exportFormat = 'video'; // 'video' | 'css' | 'json' | 'smil'
   let searchQuery = '';
+  let videoState = {
+    scale: 1,
+    fps: 30,
+    quality: 'high',
+    formatId: pickVideoFormat()?.id || null,
+    cycles: 1,
+    transparent: false,
+    busy: false,
+    progress: null,
+    error: '',
+    result: null,
+    objectUrl: '',
+  };
+  let activeVideoAbort = null;
+
+  function clearLastVideoResult() {
+    if (videoState.objectUrl) {
+      try { URL.revokeObjectURL(videoState.objectUrl); } catch { /* noop */ }
+      videoState.objectUrl = '';
+    }
+    videoState.result = null;
+  }
+
+  function downloadBlobFile(filename, blob) {
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = filename;
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    window.setTimeout(() => URL.revokeObjectURL(url), 1500);
+  }
   let timelineOpen = (() => {
     try {
       return window.localStorage?.getItem(TIMELINE_PREF_KEY) !== '0';
@@ -265,6 +311,8 @@ export function openAnimationEditorPage({
     initialObjectId && initialObjs.some((o) => o.id === initialObjectId)
       ? initialObjectId
       : (initialObjs[0]?.id || null);
+  let vertexEditMode = false;
+  let activeVertexRef = null;
 
   // Seed initial history baseline
   history = [takeSnapshot()];
@@ -409,11 +457,62 @@ export function openAnimationEditorPage({
   ]);
 
   // Stage & Timeline components
+  function handleStageEditPathD(objId, nextD, committed) {
+    stopPlayback();
+    if (!objId) return;
+    if (selectedObjectId !== objId) selectedObjectId = objId;
+    focusedParamPath = 'pathD';
+    if (!committed) beginGestureEdit();
+    const anim = getAnim();
+    const existingKf = getKeyframeAtTime(anim, objId, 'pathD', playheadMs, 40);
+    setAnim(
+      upsertKeyframe(anim, objId, 'pathD', playheadMs, String(nextD || '').trim(), existingKf?.easing || 'easeInOut', existingKf?.bezier || null),
+      { recordHistory: false }
+    );
+    renderStageOnly();
+    if (committed) {
+      endGestureEdit();
+      const savedKf = getKeyframeAtTime(getAnim(), objId, 'pathD', playheadMs, 40);
+      if (savedKf) selectedKeyframe = { objId, propPath: 'pathD', kfId: savedKf.id, timeMs: savedKf.timeMs };
+      refreshTimelineOnly();
+      renderMetaAndObjects();
+      refreshParamsOnly();
+    }
+  }
+
+  function toggleVertexEditMode() {
+    const selObj = getSelectedObject();
+    if (!selObj || (selObj.kind !== 'path' && selObj.kind !== 'shape')) return;
+    stopPlayback();
+    vertexEditMode = !vertexEditMode;
+    if (vertexEditMode) {
+      focusedParamPath = 'pathD';
+      activeCategoryId = 'shape';
+    } else {
+      activeVertexRef = null;
+    }
+    renderStageOnly();
+    refreshParamsOnly();
+  }
+
   const stage = createAnimationStage({
     lgRenderMode,
     onSelectObject: (oid) => {
+      if (selectedObjectId !== oid) {
+        activeVertexRef = null;
+        const nextObj = workingDoc.objects?.[oid];
+        if (!nextObj || (nextObj.kind !== 'path' && nextObj.kind !== 'shape')) {
+          vertexEditMode = false;
+        }
+      }
       selectedObjectId = oid;
       refreshAll();
+    },
+    onEditPathD: handleStageEditPathD,
+    onToggleVertexMode: toggleVertexEditMode,
+    onSelectVertex: (ref) => {
+      activeVertexRef = ref || null;
+      renderStageOnly();
     },
   });
 
@@ -467,6 +566,7 @@ export function openAnimationEditorPage({
       playSpeed = sp;
     },
     onSelectObject: (oid) => {
+      if (selectedObjectId !== oid) selectedKeyframe = null;
       selectedObjectId = oid;
       refreshAll();
     },
@@ -475,6 +575,17 @@ export function openAnimationEditorPage({
       refreshParamsOnly();
       refreshTimelineOnly();
     },
+    onSelectKeyframe: (sel) => {
+      selectedKeyframe = sel || null;
+      if (sel?.objId) selectedObjectId = sel.objId;
+      if (sel?.propPath) focusedParamPath = sel.propPath;
+      if (typeof sel?.timeMs === 'number') {
+        playheadMs = Math.max(0, Math.min(getAnim().durationMs, sel.timeMs));
+      }
+      renderStageOnly();
+      refreshTimelineOnly();
+      refreshParamsOnly();
+    },
     onBeginEdit: () => {
       beginGestureEdit();
     },
@@ -482,18 +593,106 @@ export function openAnimationEditorPage({
       if (!committed) beginGestureEdit();
       setAnim(moveKeyframe(getAnim(), objId, propPath, kfId, newMs), { recordHistory: false });
       playheadMs = newMs;
+      selectedKeyframe = { objId, propPath, kfId, timeMs: newMs };
       renderStageOnly();
       if (committed) {
         endGestureEdit();
         refreshAll();
       }
     },
+    onMoveKeyframeGroup: (objId, entries, newMs, committed) => {
+      if (!committed) beginGestureEdit();
+      setAnim(moveKeyframeGroup(getAnim(), objId, entries, newMs), { recordHistory: false });
+      playheadMs = newMs;
+      selectedKeyframe = { objId, propPath: null, entries, timeMs: newMs };
+      renderStageOnly();
+      if (committed) {
+        endGestureEdit();
+        refreshAll();
+      }
+    },
+    onAddKeyframe: () => {
+      addKeyframeAtPlayhead();
+    },
+    onDeleteSelectedKeyframe: () => {
+      deleteSelectedKeyframeAction();
+    },
     onDeleteKeyframe: (objId, propPath, kfId) => {
       setAnim(deleteKeyframe(getAnim(), objId, propPath, kfId));
+      if (selectedKeyframe?.kfId === kfId) selectedKeyframe = null;
       refreshAll();
     },
     onToggleExpanded: toggleTimelineOpen,
   });
+
+  function resolveValidSelectedKeyframe() {
+    const anim = getAnim();
+    if (selectedKeyframe) {
+      const objTracks = anim.tracks?.[selectedKeyframe.objId];
+      if (objTracks) {
+        if (selectedKeyframe.propPath) {
+          const kf = objTracks[selectedKeyframe.propPath]?.keyframes?.find((k) => k.id === selectedKeyframe.kfId);
+          if (kf) return { objId: selectedKeyframe.objId, propPath: selectedKeyframe.propPath, kfId: kf.id, timeMs: kf.timeMs };
+        } else if (Array.isArray(selectedKeyframe.entries)) {
+          const alive = selectedKeyframe.entries.filter((e) =>
+            Boolean(objTracks[e.propPath]?.keyframes?.some((k) => k.id === e.kfId))
+          );
+          if (alive.length > 0) return { objId: selectedKeyframe.objId, propPath: null, entries: alive, timeMs: selectedKeyframe.timeMs };
+        }
+      }
+    }
+    const selObj = getSelectedObject();
+    if (selObj && focusedParamPath) {
+      const kfAtNow = getKeyframeAtTime(anim, selObj.id, focusedParamPath, playheadMs, 40);
+      if (kfAtNow) return { objId: selObj.id, propPath: focusedParamPath, kfId: kfAtNow.id, timeMs: kfAtNow.timeMs };
+    }
+    return null;
+  }
+
+  function addKeyframeAtPlayhead() {
+    const selObj = getSelectedObject();
+    if (!selObj) return;
+    stopPlayback();
+    const anim = getAnim();
+    let desc = findParamDescriptor(selObj, focusedParamPath);
+    if (!desc) {
+      const groups = getObjectParameterGroups(selObj);
+      desc = groups[0]?.params?.[0] || null;
+      if (desc) focusedParamPath = desc.path;
+    }
+    if (!desc) return;
+    const effVal = getEffectivePropertyValue(selObj, anim, desc.path, playheadMs);
+    const coerced = coerceParamValue(desc, effVal);
+    const existing = getKeyframeAtTime(anim, selObj.id, desc.path, playheadMs, 20);
+    const nextAnim = upsertKeyframe(
+      anim,
+      selObj.id,
+      desc.path,
+      playheadMs,
+      coerced,
+      existing?.easing || 'easeInOut',
+      existing?.bezier || null
+    );
+    setAnim(nextAnim);
+    const savedKf = getKeyframeAtTime(getAnim(), selObj.id, desc.path, playheadMs, 25);
+    selectedKeyframe = savedKf ? { objId: selObj.id, propPath: desc.path, kfId: savedKf.id, timeMs: savedKf.timeMs } : null;
+    refreshAll();
+    onNotify?.(`Keyframe adicionado em ${desc.label} (${(playheadMs / 1000).toFixed(2)}s).`, 'success');
+  }
+
+  function deleteSelectedKeyframeAction() {
+    const target = resolveValidSelectedKeyframe();
+    if (!target) return;
+    stopPlayback();
+    if (target.propPath) {
+      setAnim(deleteKeyframe(getAnim(), target.objId, target.propPath, target.kfId));
+    } else {
+      setAnim(deleteKeyframeGroup(getAnim(), target.objId, target.entries));
+    }
+    selectedKeyframe = null;
+    refreshAll();
+    onNotify?.('Keyframe removido.', 'info');
+  }
 
   // Panels
   const metaLine = el('div', { className: 'anim-meta-line' });
@@ -589,6 +788,8 @@ export function openAnimationEditorPage({
       selectedObjectId,
       showSelectionOutline: !isPlaying,
       isPlaying,
+      vertexEditMode: Boolean(vertexEditMode && !isPlaying),
+      activeVertexRef,
     });
   }
 
@@ -693,7 +894,12 @@ export function openAnimationEditorPage({
     }
 
     const grid = el('div', { className: 'anim-presets-grid' });
-    ANIMATION_PRESETS.forEach((pr) => {
+    const visiblePresets = ANIMATION_PRESETS.filter((pr) => {
+      if (!pr.onlyFor) return true;
+      if (pr.onlyFor === 'objectsOnPath') return Boolean(selObj.objectsOnPathMeta?.live);
+      return true;
+    });
+    visiblePresets.forEach((pr) => {
       grid.appendChild(
         el(
           'button',
@@ -751,7 +957,11 @@ export function openAnimationEditorPage({
     }
 
     const anim = getAnim();
-    const groups = getObjectParameterGroups(selObj);
+    const effFillType = getEffectivePropertyValue(selObj, anim, 'fill.type', playheadMs);
+    const groupProbe = effFillType && effFillType !== selObj.fill?.type
+      ? { ...selObj, fill: { ...(selObj.fill || {}), type: effFillType } }
+      : selObj;
+    const groups = getObjectParameterGroups(groupProbe);
     if (!groups.some((g) => g.id === activeCategoryId)) {
       activeCategoryId = groups[0]?.id || 'transform';
     }
@@ -847,9 +1057,10 @@ export function openAnimationEditorPage({
       }
 
       const curAnim = getAnim();
+      const effStrokeWidth = Number(getEffectivePropertyValue(groupProbe, curAnim, 'stroke.width', playheadMs)) || 4;
       targetParams.forEach((desc) => {
-        const baseVal = getValueAtPath(selObj, desc.path, desc.defaultVal);
-        const effVal = getEffectivePropertyValue(selObj, curAnim, desc.path, playheadMs);
+        const baseVal = getValueAtPath(groupProbe, desc.path, desc.defaultVal);
+        const effVal = getEffectivePropertyValue(groupProbe, curAnim, desc.path, playheadMs);
         const track = curAnim.tracks?.[selObj.id]?.[desc.path];
         const kfAtNow = getKeyframeAtTime(curAnim, selObj.id, desc.path, playheadMs, 40);
 
@@ -858,9 +1069,17 @@ export function openAnimationEditorPage({
             desc,
             value: effVal,
             baseValue: baseVal,
+            strokeWidth: effStrokeWidth,
             hasTrack: Boolean(track?.keyframes?.length),
             keyframeAtPlayhead: Boolean(kfAtNow),
             isFocused: focusedParamPath === desc.path,
+            vertexEditMode: Boolean(vertexEditMode && !isPlaying),
+            activeVertexRef,
+            onToggleVertexMode: toggleVertexEditMode,
+            onSelectVertex: (ref) => {
+              activeVertexRef = ref || null;
+              renderStageOnly();
+            },
             onFocus: (path) => {
               if (focusedParamPath === path) return;
               focusedParamPath = path;
@@ -877,6 +1096,12 @@ export function openAnimationEditorPage({
               renderStageOnly();
               if (committed) {
                 endGestureEdit();
+                if (d.path === 'widthProfile' && Array.isArray(coerced) && coerced.length >= 2) {
+                  const sw = Number(getEffectivePropertyValue(selObj, getAnim(), 'stroke.width', playheadMs)) || 0;
+                  if (sw <= 0) {
+                    onNotify?.('Aumente a Espessura do traço para visualizar o perfil variável.', 'info');
+                  }
+                }
                 refreshTimelineOnly();
                 renderMetaAndObjects();
                 refreshParamsOnly();
@@ -913,6 +1138,7 @@ export function openAnimationEditorPage({
     const anim = getAnim();
 
     const formatTabs = el('div', { className: 'anim-export-tabs' }, [
+      ['video', 'Vídeo'],
       ['css', 'CSS @keyframes'],
       ['json', 'JSON'],
       ['smil', 'SVG SMIL'],
@@ -922,6 +1148,7 @@ export function openAnimationEditorPage({
         {
           type: 'button',
           className: `anim-cat-tab${exportFormat === id ? ' is-active' : ''}`,
+          disabled: videoState.busy && id !== 'video',
           onClick: () => {
             exportFormat = id;
             renderExportPanel();
@@ -930,6 +1157,311 @@ export function openAnimationEditorPage({
         label
       )
     ));
+
+    exportPanelEl.append(
+      el('div', { className: 'anim-section-head' }, [
+        el('h2', { className: 'anim-section-title' }, 'Exportar Animação'),
+        el(
+          'button',
+          {
+            type: 'button',
+            className: 'anim-icon-btn',
+            'aria-label': 'Fechar exportação',
+            onClick: () => {
+              if (activeVideoAbort) {
+                activeVideoAbort.abort();
+                activeVideoAbort = null;
+              }
+              activeTab = 'params';
+              syncMobileTab();
+              renderBottomNav();
+            },
+          },
+          icon('close', 16)
+        ),
+      ]),
+      formatTabs
+    );
+
+    if (exportFormat === 'video') {
+      const supported = isVideoExportSupported();
+      const formats = getSupportedVideoFormats();
+      if (!videoState.formatId || !formats.some((f) => f.id === videoState.formatId)) {
+        videoState.formatId = formats[0]?.id || null;
+      }
+      const chosenFormat = formats.find((f) => f.id === videoState.formatId) || formats[0];
+      const targetFps = [24, 30, 60].includes(videoState.fps) ? videoState.fps : (anim.fps || 30);
+      videoState.fps = targetFps;
+      const dims = computeExportDimensions(art, videoState.scale);
+      const baseSlug = (art.name || 'animacao').toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '').replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '') || 'animacao';
+
+      if (!supported) {
+        exportPanelEl.append(
+          el('div', { className: 'anim-empty-card' }, [
+            icon('film', 26),
+            el('p', { className: 'anim-empty-hint' }, 'Seu navegador não oferece suporte nativo à exportação de vídeo (MediaRecorder / captureStream). Tente Chrome, Edge, Firefox ou Safari atualizado.'),
+          ])
+        );
+        return;
+      }
+
+      const fmtSelect = el(
+        'select',
+        {
+          className: 'anim-select',
+          disabled: videoState.busy,
+          'aria-label': 'Formato do vídeo',
+          onChange: () => {
+            videoState.formatId = fmtSelect.value;
+            const nextFmt = formats.find((f) => f.id === videoState.formatId);
+            if (!nextFmt?.supportsAlpha) videoState.transparent = false;
+            renderExportPanel();
+          },
+        },
+        formats.map((f) => el('option', { value: f.id, selected: f.id === videoState.formatId }, f.label))
+      );
+      fmtSelect.value = videoState.formatId || '';
+
+      const scaleSelect = el(
+        'select',
+        {
+          className: 'anim-select',
+          disabled: videoState.busy,
+          'aria-label': 'Escala de resolução',
+          onChange: () => {
+            videoState.scale = Number(scaleSelect.value) || 1;
+            renderExportPanel();
+          },
+        },
+        VIDEO_SCALE_OPTIONS.map((opt) => el('option', { value: String(opt.value), selected: opt.value === videoState.scale }, opt.label))
+      );
+      scaleSelect.value = String(videoState.scale);
+
+      const fpsSelect = el(
+        'select',
+        {
+          className: 'anim-select',
+          disabled: videoState.busy,
+          'aria-label': 'Quadros por segundo',
+          onChange: () => {
+            videoState.fps = Number(fpsSelect.value) || 30;
+          },
+        },
+        [24, 30, 60].map((v) => el('option', { value: String(v), selected: v === videoState.fps }, `${v} fps`))
+      );
+      fpsSelect.value = String(videoState.fps);
+
+      const qualSelect = el(
+        'select',
+        {
+          className: 'anim-select',
+          disabled: videoState.busy,
+          'aria-label': 'Qualidade do vídeo',
+          onChange: () => {
+            videoState.quality = qualSelect.value;
+          },
+        },
+        VIDEO_QUALITY_OPTIONS.map((q) => el('option', { value: q.id, selected: q.id === videoState.quality }, q.label))
+      );
+      qualSelect.value = videoState.quality;
+
+      const cyclesSelect = el(
+        'select',
+        {
+          className: 'anim-select',
+          disabled: videoState.busy,
+          'aria-label': 'Número de ciclos',
+          onChange: () => {
+            videoState.cycles = Number(cyclesSelect.value) || 1;
+          },
+        },
+        [1, 2, 3].map((c) => el('option', { value: String(c), selected: c === videoState.cycles }, anim.pingPong ? `${c}× (ida e volta)` : (c === 1 ? '1 ciclo' : `${c} ciclos`)))
+      );
+      cyclesSelect.value = String(videoState.cycles);
+
+      const alphaInput = el('input', {
+        type: 'checkbox',
+        checked: Boolean(videoState.transparent && chosenFormat?.supportsAlpha),
+        disabled: videoState.busy || !chosenFormat?.supportsAlpha,
+        onChange: () => {
+          videoState.transparent = alphaInput.checked;
+        },
+      });
+
+      const totalPasses = anim.pingPong ? videoState.cycles * 2 : videoState.cycles;
+      const durPreviewSec = ((anim.durationMs * totalPasses) / 1000).toFixed(1);
+
+      const form = el('div', { className: 'anim-video-form' }, [
+        el('div', { className: 'anim-video-summary' }, [
+          el('span', {}, `${dims.width} × ${dims.height} px`),
+          el('span', {}, `${videoState.fps} fps · ~${durPreviewSec}s`),
+        ]),
+        el('label', { className: 'anim-video-field' }, [el('span', {}, 'Formato'), fmtSelect]),
+        el('div', { className: 'anim-video-grid' }, [
+          el('label', { className: 'anim-video-field' }, [el('span', {}, 'Resolução'), scaleSelect]),
+          el('label', { className: 'anim-video-field' }, [el('span', {}, 'FPS'), fpsSelect]),
+          el('label', { className: 'anim-video-field' }, [el('span', {}, 'Qualidade'), qualSelect]),
+          el('label', { className: 'anim-video-field' }, [el('span', {}, 'Repetição'), cyclesSelect]),
+        ]),
+        chosenFormat?.supportsAlpha
+          ? el('label', { className: 'anim-video-check' }, [alphaInput, el('span', {}, 'Fundo transparente (WebM)')])
+          : null,
+      ]);
+
+      exportPanelEl.appendChild(form);
+
+      if (videoState.error) {
+        exportPanelEl.appendChild(el('p', { className: 'anim-video-error' }, videoState.error));
+      }
+
+      if (videoState.busy && videoState.progress) {
+        const p = videoState.progress;
+        const statusTxt =
+          p.phase === 'preparing'
+            ? 'Preparando exportação...'
+            : p.phase === 'rendering'
+            ? `Renderizando quadro ${p.frame} / ${p.totalFrames} (${p.percent}%)`
+            : p.phase === 'encoding'
+            ? `Codificando quadro ${p.frame} / ${p.totalFrames} (${p.percent}%)`
+            : p.phase === 'finalizing'
+            ? 'Finalizando arquivo de vídeo...'
+            : `Gravando vídeo ${p.frame} / ${p.totalFrames} (${p.percent}%)`;
+
+        exportPanelEl.appendChild(
+          el('div', { className: 'anim-video-progress' }, [
+            el('div', { className: 'anim-video-progress-bar' }, [
+              el('div', { className: 'anim-video-progress-fill', style: { width: `${p.percent}%` } }),
+            ]),
+            el('div', { className: 'anim-video-progress-meta' }, [el('span', {}, statusTxt)]),
+          ])
+        );
+      }
+
+      const startVideoExport = async () => {
+        if (videoState.busy) return;
+        stopPlayback();
+        clearLastVideoResult();
+        videoState.error = '';
+        videoState.busy = true;
+        videoState.progress = { phase: 'preparing', frame: 0, totalFrames: 1, percent: 0 };
+        const controller = new AbortController();
+        activeVideoAbort = controller;
+        renderExportPanel();
+
+        try {
+          const res = await exportAnimationToVideo({
+            doc: workingDoc,
+            artboard: art,
+            anim,
+            lgRenderMode,
+            scale: videoState.scale,
+            fps: videoState.fps,
+            quality: videoState.quality,
+            formatId: videoState.formatId,
+            cycles: anim.pingPong ? videoState.cycles * 2 : videoState.cycles,
+            transparent: Boolean(videoState.transparent && chosenFormat?.supportsAlpha),
+            signal: controller.signal,
+            onProgress: (prog) => {
+              videoState.progress = prog;
+              const fill = exportPanelEl.querySelector('.anim-video-progress-fill');
+              const meta = exportPanelEl.querySelector('.anim-video-progress-meta span');
+              if (fill) fill.style.width = `${prog.percent}%`;
+              if (meta) {
+                meta.textContent =
+                  prog.phase === 'preparing'
+                    ? 'Preparando exportação...'
+                    : prog.phase === 'rendering'
+                    ? `Renderizando quadro ${prog.frame} / ${prog.totalFrames} (${prog.percent}%)`
+                    : prog.phase === 'encoding'
+                    ? `Codificando quadro ${prog.frame} / ${prog.totalFrames} (${prog.percent}%)`
+                    : prog.phase === 'finalizing'
+                    ? 'Finalizando arquivo de vídeo...'
+                    : `Gravando vídeo ${prog.frame} / ${prog.totalFrames} (${prog.percent}%)`;
+              }
+            },
+          });
+
+          videoState.result = res;
+          videoState.objectUrl = URL.createObjectURL(res.blob);
+          onNotify?.(`Vídeo exportado (${res.ext.toUpperCase()} · ${formatBytesCompact(res.sizeBytes)})!`, 'success');
+        } catch (err) {
+          if (err?.name === 'AbortError') {
+            onNotify?.('Exportação de vídeo cancelada.', 'info');
+          } else {
+            videoState.error = err?.message || 'Não foi possível exportar o vídeo.';
+            onNotify?.(videoState.error, 'warning');
+          }
+        } finally {
+          if (activeVideoAbort === controller) activeVideoAbort = null;
+          videoState.busy = false;
+          videoState.progress = null;
+          if (activeTab === 'export') renderExportPanel();
+        }
+      };
+
+      const actionRow = videoState.busy
+        ? el('div', { className: 'anim-export-actions is-single' }, [
+            el(
+              'button',
+              {
+                type: 'button',
+                className: 'anim-action-btn',
+                onClick: () => {
+                  activeVideoAbort?.abort();
+                },
+              },
+              [icon('close', 16), el('span', {}, 'Cancelar gravação')]
+            ),
+          ])
+        : el('div', { className: `anim-export-actions${videoState.result ? '' : ' is-single'}` }, [
+            el(
+              'button',
+              {
+                type: 'button',
+                className: `anim-action-btn${videoState.result ? '' : ' is-primary'}`,
+                onClick: startVideoExport,
+              },
+              [icon('film', 16), el('span', {}, videoState.result ? 'Gravar novo' : 'Exportar Vídeo')]
+            ),
+            videoState.result
+              ? el(
+                  'button',
+                  {
+                    type: 'button',
+                    className: 'anim-action-btn is-primary',
+                    onClick: () => {
+                      downloadBlobFile(`${baseSlug}-animacao.${videoState.result.ext}`, videoState.result.blob);
+                      onNotify?.(`Download iniciado: ${baseSlug}-animacao.${videoState.result.ext}`, 'success');
+                    },
+                  },
+                  [icon('download', 16), el('span', {}, `Baixar .${videoState.result.ext}`)]
+                )
+              : null,
+          ]);
+
+      exportPanelEl.appendChild(actionRow);
+
+      if (videoState.result && videoState.objectUrl) {
+        const res = videoState.result;
+        const videoEl = el('video', {
+          className: 'anim-video-preview',
+          src: videoState.objectUrl,
+          controls: true,
+          playsInline: true,
+          loop: true,
+          muted: true,
+        });
+        exportPanelEl.appendChild(
+          el('div', { className: 'anim-video-result' }, [
+            videoEl,
+            el('div', { className: 'anim-video-result-meta' }, [
+              `${res.ext.toUpperCase()} · ${res.width}×${res.height} · ${res.fps} fps · ${(res.durationMs / 1000).toFixed(1)}s · ${formatBytesCompact(res.sizeBytes)}`,
+            ]),
+          ])
+        );
+      }
+      return;
+    }
 
     const code =
       exportFormat === 'css'
@@ -979,31 +1511,11 @@ export function openAnimationEditorPage({
       ),
     ]);
 
-    exportPanelEl.append(
-      el('div', { className: 'anim-section-head' }, [
-        el('h2', { className: 'anim-section-title' }, 'Exportar Animação'),
-        el(
-          'button',
-          {
-            type: 'button',
-            className: 'anim-icon-btn',
-            'aria-label': 'Fechar exportação',
-            onClick: () => {
-              activeTab = 'params';
-              syncMobileTab();
-              renderBottomNav();
-            },
-          },
-          icon('close', 16)
-        ),
-      ]),
-      formatTabs,
-      codeArea,
-      actions
-    );
+    exportPanelEl.append(codeArea, actions);
   }
 
   function refreshTimelineOnly() {
+    const validSelKf = resolveValidSelectedKeyframe();
     timeline.render({
       doc: workingDoc,
       anim: getAnim(),
@@ -1011,6 +1523,9 @@ export function openAnimationEditorPage({
       isPlaying,
       speed: playSpeed,
       selectedObjectId,
+      selectedKeyframe,
+      canAddKeyframe: Boolean(getSelectedObject()),
+      canDeleteKeyframe: Boolean(validSelKf),
       focusedParamPath,
       artboardObjects: getObjectsForActiveArtboard(),
       findParamLabel,
@@ -1107,10 +1622,20 @@ export function openAnimationEditorPage({
       stopPlayback();
       playheadMs = getAnim().durationMs;
       refreshAll();
+    } else if (e.key === 'Delete' || e.key === 'Backspace') {
+      if (resolveValidSelectedKeyframe()) {
+        e.preventDefault();
+        deleteSelectedKeyframeAction();
+      }
     }
   }
 
   function closePage() {
+    if (activeVideoAbort) {
+      activeVideoAbort.abort();
+      activeVideoAbort = null;
+    }
+    clearLastVideoResult();
     stopPlayback();
     window.removeEventListener('keydown', onKeyDown);
     stage.destroy?.();

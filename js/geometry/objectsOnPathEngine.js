@@ -1165,6 +1165,58 @@ export function syncAllObjectsOnPathInDoc(doc) {
 }
 
 /**
+ * Synchronizes a single live Objects on Path group inside a shadow document snapshot
+ * (used by the Animator so frames regenerate only affected groups without full-doc cloning).
+ */
+export function syncObjectsOnPathGroupInShadowDoc(shadowDoc, groupId, { force = false } = {}) {
+  const g = shadowDoc?.objects?.[groupId];
+  const meta = g?.objectsOnPathMeta;
+  if (!g || g.kind !== 'group' || !meta?.live) return false;
+
+  if (!force) {
+    if (meta.associative === false) return false;
+    const sig = computeOopSyncSignature(shadowDoc, g);
+    if (sig === meta.lastSyncSig) return false;
+  }
+
+  const pathObj = shadowDoc.objects[meta.pathId];
+  if (!pathObj || !canUseAsTargetPath(pathObj)) {
+    meta.brokenReason = 'Caminho removido';
+    return false;
+  }
+
+  const aliveSources = (meta.sourceObjectIds || []).filter((sid) => Boolean(shadowDoc.objects[sid]));
+  if (aliveSources.length === 0) {
+    meta.brokenReason = 'Objeto original removido';
+    return false;
+  }
+
+  const srcShadowObjs = { ...shadowDoc.objects };
+  aliveSources.forEach((sid) => {
+    if (srcShadowObjs[sid] && srcShadowObjs[sid].visible === false) {
+      srcShadowObjs[sid] = { ...srcShadowObjs[sid], visible: true };
+    }
+  });
+  const srcShadowDoc = { ...shadowDoc, objects: srcShadowObjs };
+
+  const preview = computeObjectsOnPathPreview(srcShadowDoc, aliveSources, meta.pathId, meta.config);
+  if (!preview.ok) {
+    meta.brokenReason = preview.reason || 'Falha ao recalcular distribuição';
+    return false;
+  }
+
+  meta.brokenReason = '';
+  meta.totalLength = preview.totalLength;
+  meta.usefulLength = preview.usefulLength;
+  meta.curvatureWarning = preview.curvatureWarning;
+
+  (g.childIds || []).forEach((cid) => deleteSubtree(shadowDoc, cid));
+  populateGroupInstances(srcShadowDoc, shadowDoc, g.id, preview, meta);
+  meta.lastSyncSig = computeOopSyncSignature(shadowDoc, g);
+  return true;
+}
+
+/**
  * Unlinks a single instance out of an Objects on Path group, promoting it to an
  * independent editable object while keeping all remaining instances associative.
  */

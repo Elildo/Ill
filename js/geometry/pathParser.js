@@ -480,3 +480,154 @@ export function svgPathToAnchors(d) {
   const first = subpaths[0] || { anchors: [], closed: false };
   return { anchors: first.anchors, closed: first.closed, subpaths };
 }
+
+function fmtCleanPathNum(n, precision = 2) {
+  const val = Number(n);
+  if (!Number.isFinite(val)) return '0';
+  const rounded = Number(val.toFixed(precision));
+  return Object.is(rounded, -0) ? '0' : String(rounded);
+}
+
+/**
+ * Formats an object's SVG path `d` string cleanly (trimmed decimals, one command per segment line option).
+ */
+export function formatPathDReadable(obj, { precision = 2, worldCoords = false, multiline = false } = {}) {
+  if (!obj) return '';
+  const subs = obj.kind === 'shape'
+    ? (() => {
+        const res = shapeToAnchors(obj);
+        return res.anchors?.length ? [{ closed: res.closed, anchors: res.anchors }] : [];
+      })()
+    : getResolvedSubpaths(obj);
+
+  const ox = worldCoords ? (Number(obj.transform?.x) || 0) : 0;
+  const oy = worldCoords ? (Number(obj.transform?.y) || 0) : 0;
+  const f = (v) => fmtCleanPathNum(v, precision);
+
+  const subStrings = subs
+    .filter((sp) => Array.isArray(sp.anchors) && sp.anchors.length > 0)
+    .map((sp) => {
+      const a0 = sp.anchors[0];
+      const cmds = [`M ${f(a0.x + ox)} ${f(a0.y + oy)}`];
+      const segCount = sp.closed ? sp.anchors.length : sp.anchors.length - 1;
+      for (let i = 0; i < segCount; i++) {
+        const a = sp.anchors[i];
+        const b = sp.anchors[(i + 1) % sp.anchors.length];
+        if (!a.outHandle && !b.inHandle) {
+          if (sp.closed && i === segCount - 1) continue;
+          cmds.push(`L ${f(b.x + ox)} ${f(b.y + oy)}`);
+        } else {
+          const c1 = a.outHandle || a;
+          const c2 = b.inHandle || b;
+          cmds.push(
+            `C ${f(c1.x + ox)} ${f(c1.y + oy)}, ${f(c2.x + ox)} ${f(c2.y + oy)}, ${f(b.x + ox)} ${f(b.y + oy)}`
+          );
+        }
+      }
+      if (sp.closed) cmds.push('Z');
+      return cmds.join(multiline ? '\n' : ' ');
+    });
+
+  return subStrings.join(multiline ? '\n' : ' ');
+}
+
+function computeSubpathsControlBounds(subpaths) {
+  let minX = Infinity;
+  let minY = Infinity;
+  let maxX = -Infinity;
+  let maxY = -Infinity;
+  const includePt = (pt) => {
+    if (!pt || !Number.isFinite(pt.x) || !Number.isFinite(pt.y)) return;
+    if (pt.x < minX) minX = pt.x;
+    if (pt.y < minY) minY = pt.y;
+    if (pt.x > maxX) maxX = pt.x;
+    if (pt.y > maxY) maxY = pt.y;
+  };
+  for (const sp of subpaths) {
+    for (const a of sp.anchors || []) {
+      includePt(a);
+      if (a.inHandle) includePt(a.inHandle);
+      if (a.outHandle) includePt(a.outHandle);
+    }
+  }
+  if (!Number.isFinite(minX)) {
+    return { minX: 0, minY: 0, maxX: 0, maxY: 0, width: 1, height: 1 };
+  }
+  return {
+    minX,
+    minY,
+    maxX,
+    maxY,
+    width: Math.max(1, maxX - minX),
+    height: Math.max(1, maxY - minY),
+  };
+}
+
+/**
+ * Validates and applies an edited SVG path `d` string to a path (or shape) object.
+ * Preserves style, fill, stroke, effects, and updates object bounds cleanly.
+ */
+export function applySvgPathDToObject(obj, rawD, { worldCoords = false, normalizeBounds = true } = {}) {
+  if (!obj) return { ok: false, error: 'Nenhum objeto selecionado.' };
+  const text = String(rawD ?? '').trim();
+  if (!text) return { ok: false, error: 'O atributo "d" não pode ficar vazio.' };
+  if (/[^a-zA-Z0-9.,+\-\s]/.test(text)) {
+    return { ok: false, error: 'Caractere inválido detectado no path SVG.' };
+  }
+  if (!/^[Mm]/.test(text)) {
+    return { ok: false, error: 'O caminho SVG deve começar com o comando M ou m.' };
+  }
+  const invalidCmds = text.match(/[bdfgijkoprsuwxyBDFGIJKOPRSUWXY]/g);
+  if (invalidCmds && invalidCmds.length > 0) {
+    return { ok: false, error: `Comando SVG não suportado: "${invalidCmds[0]}".` };
+  }
+
+  const parsedSubs = svgPathToSubpaths(text);
+  const validSubs = parsedSubs.filter((sp) => Array.isArray(sp.anchors) && sp.anchors.length >= 2);
+  if (validSubs.length === 0) {
+    return { ok: false, error: 'Informe pelo menos 2 pontos válidos no caminho (ex: M 0 0 L 100 0 L 100 100 Z).' };
+  }
+
+  const bounds = computeSubpathsControlBounds(validSubs);
+  const shiftX = (normalizeBounds || worldCoords) ? bounds.minX : 0;
+  const shiftY = (normalizeBounds || worldCoords) ? bounds.minY : 0;
+
+  const shiftedSubs = validSubs.map((sp) => ({
+    id: sp.id || createId('sub'),
+    closed: Boolean(sp.closed),
+    anchors: sp.anchors.map((a) => ({
+      ...a,
+      x: a.x - shiftX,
+      y: a.y - shiftY,
+      inHandle: a.inHandle ? { x: a.inHandle.x - shiftX, y: a.inHandle.y - shiftY } : null,
+      outHandle: a.outHandle ? { x: a.outHandle.x - shiftX, y: a.outHandle.y - shiftY } : null,
+    })),
+  }));
+
+  const prevTr = obj.transform || { x: 0, y: 0, width: 1, height: 1, rotation: 0 };
+  const nextTransform = worldCoords
+    ? { ...prevTr, x: bounds.minX, y: bounds.minY, width: bounds.width, height: bounds.height }
+    : normalizeBounds
+    ? { ...prevTr, x: (Number(prevTr.x) || 0) + bounds.minX, y: (Number(prevTr.y) || 0) + bounds.minY, width: bounds.width, height: bounds.height }
+    : { ...prevTr, width: Math.max(1, bounds.maxX), height: Math.max(1, bounds.maxY) };
+
+  const baseObj = {
+    ...obj,
+    kind: 'path',
+    transform: nextTransform,
+  };
+  if (baseObj.kind === 'path') {
+    delete baseObj.shapeKind;
+    delete baseObj.cornerRadius;
+    delete baseObj.sides;
+  }
+
+  const nextObj = applySubpathsToObject(baseObj, shiftedSubs);
+  const anchorCount = shiftedSubs.reduce((sum, sp) => sum + sp.anchors.length, 0);
+  return {
+    ok: true,
+    nextObj,
+    subpathCount: shiftedSubs.length,
+    anchorCount,
+  };
+}

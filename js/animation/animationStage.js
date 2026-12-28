@@ -20,6 +20,8 @@ import {
   renderArtboardLightingDom,
 } from '../renderer/lightingSvgComposer.js';
 import { LiquidGlassRendererManager } from '../renderer/liquidGlassRendererManager.js';
+import { formatPathDReadable, svgPathToSubpaths } from '../geometry/pathParser.js';
+import { formatSubpathsToD } from './animationEngine.js';
 
 const STAGE_ID_PREFIX = 'animst_';
 
@@ -198,7 +200,13 @@ function applyAnimatedScaleToNode(node, obj) {
   node.setAttribute('transform', `${cur} translate(${px}, ${py}) scale(${sx}, ${sy}) translate(${-px}, ${-py})`.trim());
 }
 
-export function createAnimationStage({ onSelectObject, lgRenderMode = 'auto' }) {
+export function createAnimationStage({
+  onSelectObject,
+  onEditPathD,
+  onToggleVertexMode,
+  onSelectVertex,
+  lgRenderMode = 'auto',
+}) {
   const root = el('div', { className: 'anim-stage-shell' });
   const stageFrame = el('div', { className: 'anim-stage-frame' });
 
@@ -242,7 +250,24 @@ export function createAnimationStage({ onSelectObject, lgRenderMode = 'auto' }) 
     el('p', { className: 'anim-stage-empty-sub' }, 'Adicione formas, textos ou camadas no editor para animar aqui.'),
   ]);
 
-  stageFrame.append(svg, lgCanvas, upperSvg, overlaySvg, emptyState);
+  const vertexToggleBtn = el(
+    'button',
+    {
+      type: 'button',
+      className: 'anim-stage-vertex-toggle',
+      'aria-pressed': 'false',
+      title: 'Arraste vértices e alças diretamente no palco para animar o path (d)',
+      style: { display: 'none' },
+      onPointerDown: (e) => e.stopPropagation(),
+      onClick: (e) => {
+        e.stopPropagation();
+        onToggleVertexMode?.();
+      },
+    },
+    [icon('nodeSelect', 14), el('span', {}, 'Vértices')]
+  );
+
+  stageFrame.append(svg, lgCanvas, upperSvg, overlaySvg, vertexToggleBtn, emptyState);
   root.append(stageFrame);
 
   let lgRendererManager = null;
@@ -250,12 +275,22 @@ export function createAnimationStage({ onSelectObject, lgRenderMode = 'auto' }) 
   let lastArtboard = null;
   let lastLowComplexity = false;
   let lastHasGpuGlass = false;
+  let backdropWaiters = [];
+  let activeVertexDrag = null;
+
+  const flushBackdropWaiters = () => {
+    if (backdropWaiters.length === 0) return;
+    const list = backdropWaiters;
+    backdropWaiters = [];
+    for (let i = 0; i < list.length; i++) list[i]();
+  };
 
   const initLgManager = () => {
     if (lgRendererManager || typeof document === 'undefined') return lgRendererManager;
     try {
       lgRendererManager = new LiquidGlassRendererManager(lgCanvas, () => {
         drawGpuFrameNow(lastLowComplexity);
+        flushBackdropWaiters();
       });
       lgRendererManager.setMode(lgRenderMode || 'auto');
     } catch {
@@ -327,7 +362,81 @@ export function createAnimationStage({ onSelectObject, lgRenderMode = 'auto' }) 
     upperSvg.style.display = hasAny ? 'block' : 'none';
   }
 
-  function renderFrame({ doc, artboard, selectedObjectId, showSelectionOutline = true, isPlaying = false }) {
+  function endActiveVertexDrag(commit = true) {
+    if (!activeVertexDrag) return;
+    const drag = activeVertexDrag;
+    activeVertexDrag = null;
+    window.removeEventListener('pointermove', handleVertexPointerMove);
+    window.removeEventListener('pointerup', handleVertexPointerUp);
+    window.removeEventListener('pointercancel', handleVertexPointerCancel);
+    if (commit && drag.moved && drag.lastD) {
+      onEditPathD?.(drag.objId, drag.lastD, true);
+    }
+  }
+
+  function handleVertexPointerMove(e) {
+    const drag = activeVertexDrag;
+    if (!drag || e.pointerId !== drag.pointerId) return;
+    e.preventDefault();
+    const pt = overlaySvg.createSVGPoint();
+    pt.x = e.clientX;
+    pt.y = e.clientY;
+    const local = drag.invCtm ? pt.matrixTransform(drag.invCtm) : { x: e.clientX, y: e.clientY };
+    const nx = Math.round(local.x * 10) / 10;
+    const ny = Math.round(local.y * 10) / 10;
+    const sp = drag.subpaths[drag.subpathIndex];
+    const anc = sp?.anchors?.[drag.anchorIndex];
+    if (!anc) return;
+
+    if (drag.kind === 'anchor') {
+      const dx = nx - anc.x;
+      const dy = ny - anc.y;
+      if (Math.abs(dx) < 1e-4 && Math.abs(dy) < 1e-4) return;
+      anc.x = nx;
+      anc.y = ny;
+      if (anc.inHandle) {
+        anc.inHandle.x = Math.round((anc.inHandle.x + dx) * 10) / 10;
+        anc.inHandle.y = Math.round((anc.inHandle.y + dy) * 10) / 10;
+      }
+      if (anc.outHandle) {
+        anc.outHandle.x = Math.round((anc.outHandle.x + dx) * 10) / 10;
+        anc.outHandle.y = Math.round((anc.outHandle.y + dy) * 10) / 10;
+      }
+    } else if (drag.kind === 'inHandle' && anc.inHandle) {
+      anc.inHandle.x = nx;
+      anc.inHandle.y = ny;
+    } else if (drag.kind === 'outHandle' && anc.outHandle) {
+      anc.outHandle.x = nx;
+      anc.outHandle.y = ny;
+    } else {
+      return;
+    }
+
+    drag.moved = true;
+    const nextD = formatSubpathsToD(drag.subpaths, 2);
+    drag.lastD = nextD;
+    onEditPathD?.(drag.objId, nextD, false);
+  }
+
+  function handleVertexPointerUp(e) {
+    if (!activeVertexDrag || e.pointerId !== activeVertexDrag.pointerId) return;
+    endActiveVertexDrag(true);
+  }
+
+  function handleVertexPointerCancel(e) {
+    if (!activeVertexDrag || e.pointerId !== activeVertexDrag.pointerId) return;
+    endActiveVertexDrag(true);
+  }
+
+  function renderFrame({
+    doc,
+    artboard,
+    selectedObjectId,
+    showSelectionOutline = true,
+    isPlaying = false,
+    vertexEditMode = false,
+    activeVertexRef = null,
+  }) {
     if (!doc || !artboard) {
       lastDoc = null;
       lastArtboard = null;
@@ -337,6 +446,7 @@ export function createAnimationStage({ onSelectObject, lgRenderMode = 'auto' }) 
       lgCanvas.style.display = 'none';
       upperSvg.style.display = 'none';
       overlaySvg.style.display = 'none';
+      vertexToggleBtn.style.display = 'none';
       return;
     }
 
@@ -587,24 +697,162 @@ export function createAnimationStage({ onSelectObject, lgRenderMode = 'auto' }) 
       if (canvasEl) canvasEl.style.display = 'none';
     }
 
-    // Selection outline overlay (always visible above objects, lights & GPU glass)
+    // Selection outline & interactive vertex editing overlay (always visible above objects, lights & GPU glass)
     overlayLayer.replaceChildren();
-    if (showSelectionOutline && selectedObjectId) {
-      const selObj = doc.objects?.[selectedObjectId];
-      if (selObj && selObj.artboardId === artboard.id && selObj.transform) {
-        const sw = Math.max(1.5, Math.min(w, h) * 0.0035);
-        const tr = computeObjectTransformString(selObj, 0, 0);
-        const sx = Number(selObj.transform.scaleX ?? 1);
-        const sy = Number(selObj.transform.scaleY ?? 1);
-        const ow = Math.max(2, selObj.transform.width || 0);
-        const oh = Math.max(2, selObj.transform.height || 0);
-        const px = ow * (selObj.transform.pivotX ?? 0.5);
-        const py = oh * (selObj.transform.pivotY ?? 0.5);
-        const fullTr =
-          Math.abs(sx - 1) > 1e-4 || Math.abs(sy - 1) > 1e-4
-            ? `${tr} translate(${px}, ${py}) scale(${sx}, ${sy}) translate(${-px}, ${-py})`
-            : tr;
+    const selObj = selectedObjectId ? doc.objects?.[selectedObjectId] : null;
+    const canEditVertices = Boolean(!isPlaying && selObj && selObj.artboardId === artboard.id && (selObj.kind === 'path' || selObj.kind === 'shape'));
+    vertexToggleBtn.style.display = canEditVertices ? 'inline-flex' : 'none';
+    vertexToggleBtn.classList.toggle('is-active', Boolean(canEditVertices && vertexEditMode));
+    vertexToggleBtn.setAttribute('aria-pressed', String(Boolean(canEditVertices && vertexEditMode)));
 
+    if (showSelectionOutline && selObj && selObj.artboardId === artboard.id && selObj.transform) {
+      const sw = Math.max(1.5, Math.min(w, h) * 0.0035);
+      const tr = computeObjectTransformString(selObj, 0, 0);
+      const sx = Number(selObj.transform.scaleX ?? 1);
+      const sy = Number(selObj.transform.scaleY ?? 1);
+      const ow = Math.max(2, selObj.transform.width || 0);
+      const oh = Math.max(2, selObj.transform.height || 0);
+      const px = ow * (selObj.transform.pivotX ?? 0.5);
+      const py = oh * (selObj.transform.pivotY ?? 0.5);
+      const fullTr =
+        Math.abs(sx - 1) > 1e-4 || Math.abs(sy - 1) > 1e-4
+          ? `${tr} translate(${px}, ${py}) scale(${sx}, ${sy}) translate(${-px}, ${-py})`
+          : tr;
+
+      if (canEditVertices && vertexEditMode) {
+        const dStr = formatPathDReadable(selObj, { precision: 2, worldCoords: false, multiline: false });
+        const subpaths = svgPathToSubpaths(dStr).map((sp) => ({
+          closed: Boolean(sp.closed),
+          anchors: (sp.anchors || []).map((a) => ({
+            x: Number(a.x) || 0,
+            y: Number(a.y) || 0,
+            inHandle: a.inHandle ? { x: Number(a.inHandle.x) || 0, y: Number(a.inHandle.y) || 0 } : null,
+            outHandle: a.outHandle ? { x: Number(a.outHandle.x) || 0, y: Number(a.outHandle.y) || 0 } : null,
+          })),
+        }));
+
+        const vertexGroup = svgEl('g', {
+          class: 'anim-vertex-group',
+          transform: fullTr,
+        });
+
+        const unit = Math.max(2.2, Math.min(w, h) * 0.006);
+        const startDrag = (e, kind, subpathIndex, anchorIndex) => {
+          e.stopPropagation();
+          e.preventDefault();
+          const ctm = vertexGroup.getScreenCTM?.();
+          const invCtm = ctm ? ctm.inverse() : null;
+          onSelectVertex?.({ subpathIndex, anchorIndex });
+          activeVertexDrag = {
+            pointerId: e.pointerId,
+            objId: selObj.id,
+            kind,
+            subpathIndex,
+            anchorIndex,
+            invCtm,
+            subpaths: subpaths.map((sp) => ({
+              closed: sp.closed,
+              anchors: sp.anchors.map((a) => ({
+                x: a.x,
+                y: a.y,
+                inHandle: a.inHandle ? { ...a.inHandle } : null,
+                outHandle: a.outHandle ? { ...a.outHandle } : null,
+              })),
+            })),
+            moved: false,
+            lastD: dStr,
+          };
+          window.addEventListener('pointermove', handleVertexPointerMove);
+          window.addEventListener('pointerup', handleVertexPointerUp);
+          window.addEventListener('pointercancel', handleVertexPointerCancel);
+        };
+
+        // Crisp live contour outline
+        vertexGroup.appendChild(
+          svgEl('path', {
+            d: dStr,
+            fill: 'none',
+            stroke: '#2563EB',
+            'stroke-width': unit * 0.45,
+            'stroke-opacity': '0.82',
+            'pointer-events': 'none',
+          })
+        );
+
+        // Render Bezier handles first so anchor vertices stay on top
+        subpaths.forEach((sp, sIdx) => {
+          sp.anchors.forEach((anc, aIdx) => {
+            ['inHandle', 'outHandle'].forEach((hKey) => {
+              const hp = anc[hKey];
+              if (!hp) return;
+              vertexGroup.appendChild(
+                svgEl('line', {
+                  x1: anc.x,
+                  y1: anc.y,
+                  x2: hp.x,
+                  y2: hp.y,
+                  stroke: '#60A5FA',
+                  'stroke-width': unit * 0.35,
+                  'pointer-events': 'none',
+                })
+              );
+              const hDot = svgEl('circle', {
+                cx: hp.x,
+                cy: hp.y,
+                r: unit * 0.95,
+                fill: '#FFFFFF',
+                stroke: '#3B82F6',
+                'stroke-width': unit * 0.38,
+                class: 'anim-vertex-handle',
+                'pointer-events': 'none',
+              });
+              const hHit = svgEl('circle', {
+                cx: hp.x,
+                cy: hp.y,
+                r: unit * 3.1,
+                fill: 'transparent',
+                class: 'anim-vertex-hit',
+                'pointer-events': 'all',
+              });
+              hHit.addEventListener('pointerdown', (e) => startDrag(e, hKey, sIdx, aIdx));
+              vertexGroup.append(hDot, hHit);
+            });
+          });
+        });
+
+        // Render draggable anchor vertices
+        subpaths.forEach((sp, sIdx) => {
+          sp.anchors.forEach((anc, aIdx) => {
+            const isAct =
+              (activeVertexDrag && activeVertexDrag.subpathIndex === sIdx && activeVertexDrag.anchorIndex === aIdx) ||
+              (activeVertexRef && activeVertexRef.subpathIndex === sIdx && activeVertexRef.anchorIndex === aIdx);
+
+            const vDot = svgEl('circle', {
+              cx: anc.x,
+              cy: anc.y,
+              r: unit * (isAct ? 1.55 : 1.35),
+              fill: isAct ? '#2563EB' : '#FFFFFF',
+              stroke: isAct ? '#FFFFFF' : '#2563EB',
+              'stroke-width': unit * (isAct ? 0.52 : 0.48),
+              class: `anim-vertex-anchor${isAct ? ' is-active' : ''}`,
+              'pointer-events': 'none',
+            });
+            const vHit = svgEl('circle', {
+              cx: anc.x,
+              cy: anc.y,
+              r: unit * 3.6,
+              fill: 'transparent',
+              class: 'anim-vertex-hit',
+              'pointer-events': 'all',
+              'aria-label': `Vértice ${aIdx}`,
+            });
+            vHit.addEventListener('pointerdown', (e) => startDrag(e, 'anchor', sIdx, aIdx));
+            vertexGroup.append(vDot, vHit);
+          });
+        });
+
+        overlayLayer.appendChild(vertexGroup);
+      } else {
         const rect = svgEl('rect', {
           x: 0,
           y: 0,
@@ -622,7 +870,39 @@ export function createAnimationStage({ onSelectObject, lgRenderMode = 'auto' }) 
     }
   }
 
+  function awaitBackdropReady(timeoutMs = 160) {
+    if (!lastHasGpuGlass || !lgRendererManager?.isGpuOrCanvasActive()) {
+      return Promise.resolve();
+    }
+    return new Promise((resolve) => {
+      let done = false;
+      const finish = () => {
+        if (done) return;
+        done = true;
+        window.clearTimeout(timer);
+        resolve();
+      };
+      const timer = window.setTimeout(finish, timeoutMs);
+      backdropWaiters.push(finish);
+    });
+  }
+
+  function getExportSnapshot() {
+    const activeGpuCanvas = lgRendererManager?.getCanvasElement?.() || lgCanvas;
+    const hasUpperObjects = upperSvg.style.display !== 'none' && upperLayersG.childNodes.length > 0;
+    return {
+      svg,
+      upperSvg: hasUpperObjects ? upperSvg : null,
+      hasGpuGlass: lastHasGpuGlass,
+      gpuCanvas: lastHasGpuGlass ? activeGpuCanvas : null,
+      redrawGpu: () => drawGpuFrameNow(false),
+      awaitBackdropReady,
+    };
+  }
+
   function destroy() {
+    endActiveVertexDrag(false);
+    flushBackdropWaiters();
     if (resizeObserver) {
       resizeObserver.disconnect();
       resizeObserver = null;
@@ -639,6 +919,7 @@ export function createAnimationStage({ onSelectObject, lgRenderMode = 'auto' }) 
   return {
     el: root,
     renderFrame,
+    getExportSnapshot,
     destroy,
     getOrderedRootObjectIds,
     getOrderedArtboardObjects,

@@ -1,5 +1,8 @@
 /**
  * Touch-friendly Liquid Glass Light Keyframe Timeline & Transport bar.
+ * Supports free horizontal dragging of both individual property keyframes and
+ * object summary keyframe groups (without mid-drag DOM teardown), explicit
+ * keyframe selection, and dedicated Add / Delete keyframe controls.
  */
 
 import { el } from '../core/dom.js';
@@ -23,7 +26,11 @@ export function createAnimationTimeline({
   onChangeSpeed,
   onSelectObject,
   onFocusTrack,
+  onSelectKeyframe,
   onMoveKeyframe,
+  onMoveKeyframeGroup,
+  onAddKeyframe,
+  onDeleteSelectedKeyframe,
   onDeleteKeyframe,
   onBeginEdit,
   onToggleExpanded,
@@ -37,6 +44,100 @@ export function createAnimationTimeline({
 
   let activeScrubEl = null;
 
+  function isSameEntry(selKf, objId, propPath, kfId) {
+    if (!selKf || selKf.objId !== objId) return false;
+    if (selKf.propPath) {
+      return selKf.propPath === propPath && selKf.kfId === kfId;
+    }
+    return Array.isArray(selKf.entries) && selKf.entries.some((e) => e.propPath === propPath && e.kfId === kfId);
+  }
+
+  function isGroupSelected(selKf, objId, entries) {
+    if (!selKf || selKf.objId !== objId || !Array.isArray(entries) || entries.length === 0) return false;
+    if (selKf.propPath) {
+      return entries.some((e) => e.propPath === selKf.propPath && e.kfId === selKf.kfId);
+    }
+    return Array.isArray(selKf.entries) && entries.every((e) => selKf.entries.some((s) => s.propPath === e.propPath && s.kfId === e.kfId));
+  }
+
+  function attachFreeDrag({ diamond, trackEl, dur, initialMs, onClickOnly, onDragMove, onDragEnd }) {
+    let dragging = false;
+    let moved = false;
+    let startX = 0;
+    let activePointerId = null;
+    let dragTip = null;
+    let latestMs = initialMs;
+
+    const showTip = (pct, ms) => {
+      if (!dragTip) {
+        dragTip = el('div', { className: 'anim-kf-drag-tip' });
+        trackEl.appendChild(dragTip);
+      }
+      dragTip.textContent = formatSec(ms);
+      dragTip.style.left = `${pct}%`;
+    };
+
+    const removeTip = () => {
+      if (dragTip) {
+        dragTip.remove();
+        dragTip = null;
+      }
+    };
+
+    const calcFromEvent = (e) => {
+      const rect = trackEl.getBoundingClientRect();
+      if (rect.width <= 0) return { ratio: 0, ms: 0 };
+      const ratio = Math.max(0, Math.min(1, (e.clientX - rect.left) / rect.width));
+      return { ratio, ms: Math.round(ratio * dur) };
+    };
+
+    diamond.addEventListener('pointerdown', (e) => {
+      if (e.button !== undefined && e.button !== 0) return;
+      e.stopPropagation();
+      e.preventDefault();
+      dragging = true;
+      moved = false;
+      startX = e.clientX;
+      latestMs = initialMs;
+      activePointerId = e.pointerId;
+      diamond.classList.add('is-dragging');
+      try { diamond.setPointerCapture?.(e.pointerId); } catch { /* noop */ }
+      onBeginEdit?.();
+    });
+
+    diamond.addEventListener('pointermove', (e) => {
+      if (!dragging || e.pointerId !== activePointerId) return;
+      if (!moved && Math.abs(e.clientX - startX) < 3) return;
+      moved = true;
+      const { ratio, ms } = calcFromEvent(e);
+      latestMs = ms;
+      const pct = ratio * 100;
+      diamond.style.left = `${pct}%`;
+      showTip(pct, ms);
+      updatePlayheadFast(ms, dur);
+      onDragMove?.(ms);
+    });
+
+    const finish = (e) => {
+      if (!dragging || e.pointerId !== activePointerId) return;
+      dragging = false;
+      activePointerId = null;
+      diamond.classList.remove('is-dragging');
+      removeTip();
+      try { diamond.releasePointerCapture?.(e.pointerId); } catch { /* noop */ }
+      if (!moved) {
+        onClickOnly?.();
+      } else {
+        const { ms } = calcFromEvent(e);
+        latestMs = ms;
+        onDragEnd?.(latestMs);
+      }
+    };
+
+    diamond.addEventListener('pointerup', finish);
+    diamond.addEventListener('pointercancel', finish);
+  }
+
   function render({
     doc,
     anim,
@@ -44,6 +145,9 @@ export function createAnimationTimeline({
     isPlaying,
     speed,
     selectedObjectId,
+    selectedKeyframe = null,
+    canAddKeyframe = false,
+    canDeleteKeyframe = false,
     focusedParamPath,
     artboardObjects,
     findParamLabel,
@@ -100,6 +204,30 @@ export function createAnimationTimeline({
         'button',
         {
           type: 'button',
+          className: 'anim-tbtn anim-kf-quick-btn',
+          title: 'Adicionar keyframe no cursor',
+          'aria-label': 'Adicionar keyframe',
+          disabled: !canAddKeyframe,
+          onClick: () => onAddKeyframe?.(),
+        },
+        icon('plus', 15)
+      ),
+      el(
+        'button',
+        {
+          type: 'button',
+          className: `anim-tbtn anim-kf-quick-btn is-danger${canDeleteKeyframe ? ' is-ready' : ''}`,
+          title: 'Excluir keyframe selecionado (Delete)',
+          'aria-label': 'Excluir keyframe selecionado',
+          disabled: !canDeleteKeyframe,
+          onClick: () => onDeleteSelectedKeyframe?.(),
+        },
+        icon('trash', 15)
+      ),
+      el(
+        'button',
+        {
+          type: 'button',
           className: `anim-tbtn${anim?.loop ? ' is-active' : ''}`,
           title: 'Repetir em loop',
           'aria-label': 'Repetir em loop',
@@ -148,7 +276,7 @@ export function createAnimationTimeline({
         if (e.target.closest('.anim-kf-diamond')) return;
         e.preventDefault();
         activeScrubEl = targetEl;
-        targetEl.setPointerCapture?.(e.pointerId);
+        try { targetEl.setPointerCapture?.(e.pointerId); } catch { /* noop */ }
         onSeek?.(calcMs(e.clientX));
       });
       targetEl.addEventListener('pointermove', (e) => {
@@ -157,7 +285,7 @@ export function createAnimationTimeline({
       });
       const stopScrub = (e) => {
         if (activeScrubEl === targetEl) {
-          targetEl.releasePointerCapture?.(e.pointerId);
+          try { targetEl.releasePointerCapture?.(e.pointerId); } catch { /* noop */ }
           activeScrubEl = null;
         }
       };
@@ -181,7 +309,7 @@ export function createAnimationTimeline({
     bindScrub(miniTrack);
     miniScrubRow.append(miniTrack);
 
-    // Compact timing settings row
+    // Compact timing settings row + explicit Add/Delete keyframe action pills
     settingsRow.innerHTML = '';
     const durInput = el('input', {
       type: 'number',
@@ -220,10 +348,36 @@ export function createAnimationTimeline({
     );
     speedSel.value = String(speed || 1);
 
+    const kfActionGroup = el('div', { className: 'anim-tl-kf-actions' }, [
+      el(
+        'button',
+        {
+          type: 'button',
+          className: 'anim-tl-kf-btn',
+          disabled: !canAddKeyframe,
+          title: 'Adicionar keyframe no cursor',
+          onClick: () => onAddKeyframe?.(),
+        },
+        [icon('plus', 13), el('span', {}, 'Key')]
+      ),
+      el(
+        'button',
+        {
+          type: 'button',
+          className: 'anim-tl-kf-btn is-danger',
+          disabled: !canDeleteKeyframe,
+          title: 'Excluir keyframe selecionado (Delete)',
+          onClick: () => onDeleteSelectedKeyframe?.(),
+        },
+        [icon('trash', 13), el('span', {}, 'Excluir')]
+      ),
+    ]);
+
     settingsRow.append(
       el('label', { className: 'anim-mini-field' }, [el('span', {}, 'Duração'), durInput, el('span', {}, 's')]),
       el('label', { className: 'anim-mini-field' }, [el('span', {}, 'FPS'), fpsSel]),
-      el('label', { className: 'anim-mini-field' }, [el('span', {}, 'Veloc.'), speedSel])
+      el('label', { className: 'anim-mini-field' }, [el('span', {}, 'Veloc.'), speedSel]),
+      kfActionGroup
     );
 
     // Ruler & Track Lanes
@@ -267,29 +421,55 @@ export function createAnimationTimeline({
         const summaryLane = el('div', { className: 'anim-lane-track' });
         summaryLane.appendChild(el('div', { className: 'anim-playhead-line is-thin', style: { left: `${pct}%` } }));
 
-        // Aggregated keyframe diamonds on the object lane
-        const seenTimes = new Set();
+        // Group object keyframes by rounded timestamp so dragging a summary diamond moves the whole group freely!
+        const timeGroups = new Map();
         propKeys.forEach((pp) => {
           (objTracks[pp]?.keyframes || []).forEach((kf) => {
-            const bucket = Math.round(kf.timeMs / 10);
-            if (seenTimes.has(bucket)) return;
-            seenTimes.add(bucket);
-            const leftPct = Math.max(0, Math.min(100, (kf.timeMs / dur) * 100));
-            summaryLane.appendChild(
-              el('button', {
-                type: 'button',
-                className: 'anim-kf-diamond is-summary',
-                style: { left: `${leftPct}%` },
-                title: `${obj.name} · ${formatSec(kf.timeMs)}`,
-                'aria-label': `Ir para keyframe em ${formatSec(kf.timeMs)}`,
-                onClick: (e) => {
-                  e.stopPropagation();
-                  onSelectObject?.(obj.id);
-                  onSeek?.(kf.timeMs);
-                },
-              })
-            );
+            const bucket = Math.round(kf.timeMs / 15);
+            if (!timeGroups.has(bucket)) {
+              timeGroups.set(bucket, { timeMs: kf.timeMs, entries: [] });
+            }
+            timeGroups.get(bucket).entries.push({ propPath: pp, kfId: kf.id });
           });
+        });
+
+        timeGroups.forEach((grp) => {
+          const leftPct = Math.max(0, Math.min(100, (grp.timeMs / dur) * 100));
+          const grpSelected = isGroupSelected(selectedKeyframe, obj.id, grp.entries);
+          const isNear = Math.abs(grp.timeMs - playheadMs) <= 40;
+          const diamond = el('button', {
+            type: 'button',
+            className: `anim-kf-diamond is-summary${isNear ? ' is-near' : ''}${grpSelected ? ' is-selected' : ''}`,
+            style: { left: `${leftPct}%` },
+            title: `${obj.name || 'Objeto'} · ${formatSec(grp.timeMs)} (${grp.entries.length} key${grp.entries.length > 1 ? 's' : ''}) — arraste para mover livremente`,
+            'aria-label': `Keyframe de ${obj.name || 'objeto'} em ${formatSec(grp.timeMs)}`,
+            'aria-pressed': String(grpSelected),
+            onDblClick: (e) => {
+              e.stopPropagation();
+              onSelectKeyframe?.({ objId: obj.id, propPath: null, entries: grp.entries, timeMs: grp.timeMs });
+              onDeleteSelectedKeyframe?.();
+            },
+          });
+
+          attachFreeDrag({
+            diamond,
+            trackEl: summaryLane,
+            dur,
+            initialMs: grp.timeMs,
+            onClickOnly: () => {
+              onSelectObject?.(obj.id);
+              onSelectKeyframe?.({ objId: obj.id, propPath: null, entries: grp.entries, timeMs: grp.timeMs });
+              onSeek?.(grp.timeMs);
+            },
+            onDragMove: (nextMs) => {
+              onMoveKeyframeGroup?.(obj.id, grp.entries, nextMs, false);
+            },
+            onDragEnd: (finalMs) => {
+              onMoveKeyframeGroup?.(obj.id, grp.entries, finalMs, true);
+            },
+          });
+
+          summaryLane.appendChild(diamond);
         });
         bindScrub(summaryLane);
 
@@ -327,54 +507,37 @@ export function createAnimationTimeline({
             kfs.forEach((kf) => {
               const leftPct = Math.max(0, Math.min(100, (kf.timeMs / dur) * 100));
               const isNear = Math.abs(kf.timeMs - playheadMs) <= 40;
+              const isKfSel = isSameEntry(selectedKeyframe, obj.id, propPath, kf.id);
               const diamond = el('button', {
                 type: 'button',
-                className: `anim-kf-diamond${isNear ? ' is-active' : ''}`,
+                className: `anim-kf-diamond${isNear ? ' is-near' : ''}${isKfSel ? ' is-selected' : ''}`,
                 style: { left: `${leftPct}%` },
-                title: `${findParamLabel?.(obj, propPath) || propPath} · ${formatSec(kf.timeMs)} (arraste para mover, clique duplo para remover)`,
-                'aria-label': `Keyframe em ${formatSec(kf.timeMs)}`,
+                title: `${findParamLabel?.(obj, propPath) || propPath} · ${formatSec(kf.timeMs)} — clique para selecionar, arraste para mover livremente, clique duplo para excluir`,
+                'aria-label': `Keyframe de ${findParamLabel?.(obj, propPath) || propPath} em ${formatSec(kf.timeMs)}`,
+                'aria-pressed': String(isKfSel),
                 onDblClick: (e) => {
                   e.stopPropagation();
                   onDeleteKeyframe?.(obj.id, propPath, kf.id);
                 },
               });
 
-              // Drag diamond horizontally to retime keyframe
-              let dragging = false;
-              let moved = false;
-              diamond.addEventListener('pointerdown', (e) => {
-                e.stopPropagation();
-                e.preventDefault();
-                dragging = true;
-                moved = false;
-                onBeginEdit?.();
-                diamond.setPointerCapture?.(e.pointerId);
-                onFocusTrack?.(propPath);
-              });
-              diamond.addEventListener('pointermove', (e) => {
-                if (!dragging) return;
-                moved = true;
-                const rect = propLane.getBoundingClientRect();
-                if (rect.width <= 0) return;
-                const ratio = Math.max(0, Math.min(1, (e.clientX - rect.left) / rect.width));
-                const nextMs = Math.round(ratio * dur);
-                diamond.style.left = `${ratio * 100}%`;
-                onMoveKeyframe?.(obj.id, propPath, kf.id, nextMs, false);
-              });
-              const finishDrag = (e) => {
-                if (!dragging) return;
-                dragging = false;
-                diamond.releasePointerCapture?.(e.pointerId);
-                if (!moved) {
+              attachFreeDrag({
+                diamond,
+                trackEl: propLane,
+                dur,
+                initialMs: kf.timeMs,
+                onClickOnly: () => {
+                  onSelectKeyframe?.({ objId: obj.id, propPath, kfId: kf.id, timeMs: kf.timeMs });
                   onSeek?.(kf.timeMs);
-                } else {
-                  const rect = propLane.getBoundingClientRect();
-                  const ratio = rect.width > 0 ? Math.max(0, Math.min(1, (e.clientX - rect.left) / rect.width)) : 0;
-                  onMoveKeyframe?.(obj.id, propPath, kf.id, Math.round(ratio * dur), true);
-                }
-              };
-              diamond.addEventListener('pointerup', finishDrag);
-              diamond.addEventListener('pointercancel', finishDrag);
+                },
+                onDragMove: (nextMs) => {
+                  onMoveKeyframe?.(obj.id, propPath, kf.id, nextMs, false);
+                },
+                onDragEnd: (finalMs) => {
+                  onMoveKeyframe?.(obj.id, propPath, kf.id, finalMs, true);
+                },
+              });
+
               propLane.appendChild(diamond);
             });
             bindScrub(propLane);

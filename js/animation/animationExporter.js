@@ -148,6 +148,13 @@ export function exportAnimationToSmilSnippet(doc, artboard, anim) {
       const times = rotTrack.keyframes.map((k) => (k.timeMs / clean.durationMs).toFixed(3)).join(';');
       lines.push(`  <animateTransform attributeName="transform" type="rotate" additive="sum" dur="${durSec}s" repeatCount="${repeat}" values="${vals}" keyTimes="${times}" />`);
     }
+
+    const dTrack = objTracks.pathD;
+    if (dTrack?.keyframes?.length >= 2) {
+      const vals = dTrack.keyframes.map((k) => String(k.value ?? '').trim()).join(';');
+      const times = dTrack.keyframes.map((k) => (k.timeMs / clean.durationMs).toFixed(3)).join(';');
+      lines.push(`  <animate attributeName="d" dur="${durSec}s" repeatCount="${repeat}" values="${vals}" keyTimes="${times}" />`);
+    }
   });
 
   if (lines.length === 0) {

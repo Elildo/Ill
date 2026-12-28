@@ -10,6 +10,18 @@ import { canObjectUseLiquidGlass, DEFAULT_LIQUID_GLASS_CONFIG } from '../geometr
 import { canObjectUseWaterDrop, DEFAULT_WATER_DROP_CONFIG } from '../geometry/waterDropEngine.js';
 import { DEFAULT_LIGHT_CONFIG } from '../core/objectManager.js';
 import { clamp } from '../geometry/math.js';
+import { formatPathDReadable } from '../geometry/pathParser.js';
+import { DEFAULT_ADGS_PARAMS, normalizeAdgsConfig } from '../adgs/adgsColorField.js';
+import {
+  mergeOopConfig,
+  OOP_ALIGNMENT_MODES,
+  OOP_CORNER_MODES,
+  OOP_DEFAULT_CONFIG,
+  OOP_DISTRIBUTION_MODES,
+  OOP_ORIENTATION_MODES,
+  OOP_SCALE_CURVES,
+  OOP_SPACING_MODES,
+} from '../geometry/objectsOnPathEngine.js';
 
 export const DEFAULT_ANIM_DURATION_MS = 4000;
 export const DEFAULT_ANIM_FPS = 30;
@@ -23,12 +35,30 @@ const FILL_TYPE_OPTIONS = [
   { value: 'solid', label: 'Sólido' },
   { value: 'linear', label: 'Gradiente Linear' },
   { value: 'radial', label: 'Gradiente Radial' },
+  { value: 'deformable', label: 'Gradiente Deformável' },
   { value: 'pattern', label: 'Padrão' },
 ];
 const DASH_STYLE_OPTIONS = [
   { value: 'solid', label: 'Contínuo' },
   { value: 'dashed', label: 'Tracejado' },
   { value: 'dotted', label: 'Pontilhado' },
+];
+const LINE_CAP_OPTIONS = [
+  { value: 'round', label: 'Arredondada' },
+  { value: 'butt', label: 'Reta' },
+  { value: 'square', label: 'Quadrada' },
+];
+const LINE_JOIN_OPTIONS = [
+  { value: 'round', label: 'Arredondada' },
+  { value: 'miter', label: 'Pontiaguda (Miter)' },
+  { value: 'bevel', label: 'Chanfrada' },
+];
+const CORNER_STYLE_OPTIONS = [
+  { value: 'round', label: 'Arredondado' },
+  { value: 'chamfer', label: 'Chanfrado' },
+  { value: 'concave', label: 'Côncavo' },
+  { value: 'convex', label: 'Convexo' },
+  { value: 'asymmetric', label: 'Assimétrico' },
 ];
 const TEXT_ALIGN_OPTIONS = [
   { value: 'left', label: 'Esquerda' },
@@ -63,11 +93,56 @@ export const ANIM_CATEGORIES = [
   { id: 'liquidGlass', label: 'Liquid Glass', shortLabel: 'Glass' },
   { id: 'waterDrop', label: 'Gota d’água', shortLabel: 'Gota' },
   { id: 'effects', label: 'Efeitos SVG', shortLabel: 'Efeitos' },
+  { id: 'deformable', label: 'Gradiente Deformável', shortLabel: 'Deform.' },
+  { id: 'objectsOnPath', label: 'Objetos no Caminho', shortLabel: 'Caminho' },
 ];
 
 function p(path, label, type, extra = {}) {
   return { path, label, type, ...extra };
 }
+
+const OOP_DIST_MODE_OPTIONS = OOP_DISTRIBUTION_MODES.map((m) => ({ value: m.id, label: m.label }));
+const OOP_SPACING_MODE_OPTIONS = OOP_SPACING_MODES.map((m) => ({ value: m.id, label: m.label }));
+const OOP_ORIENT_MODE_OPTIONS = OOP_ORIENTATION_MODES.map((m) => ({ value: m.id, label: m.label }));
+const OOP_ALIGN_MODE_OPTIONS = OOP_ALIGNMENT_MODES.map((m) => ({ value: m.id, label: m.label }));
+const OOP_CORNER_MODE_OPTIONS = OOP_CORNER_MODES.map((m) => ({ value: m.id, label: m.label }));
+const OOP_SCALE_CURVE_OPTIONS = OOP_SCALE_CURVES.map((m) => ({ value: m.id, label: m.label }));
+
+const OBJECTS_ON_PATH_PARAMS = [
+  // Distribuição
+  p('objectsOnPathMeta.config.distribution.mode', 'Modo de Distribuição', 'select', { options: OOP_DIST_MODE_OPTIONS, defaultVal: OOP_DEFAULT_CONFIG.distribution.mode }),
+  p('objectsOnPathMeta.config.distribution.startPosition', 'Posição no Loop (%)', 'number', { min: -200, max: 200, step: 0.5, unit: '%', defaultVal: OOP_DEFAULT_CONFIG.distribution.startPosition }),
+  p('objectsOnPathMeta.config.distribution.count', 'Quantidade', 'number', { min: 1, max: 120, step: 1, unit: '×', defaultVal: OOP_DEFAULT_CONFIG.distribution.count }),
+  p('objectsOnPathMeta.config.distribution.spacing', 'Espaçamento', 'number', { min: 4, max: 500, step: 1, unit: 'px', defaultVal: OOP_DEFAULT_CONFIG.distribution.spacing }),
+  p('objectsOnPathMeta.config.distribution.spacingMode', 'Base do Espaço', 'select', { options: OOP_SPACING_MODE_OPTIONS, defaultVal: OOP_DEFAULT_CONFIG.distribution.spacingMode }),
+  p('objectsOnPathMeta.config.distribution.startOffset', 'Offset Inicial', 'number', { min: 0, max: 2000, step: 1, unit: 'px', defaultVal: OOP_DEFAULT_CONFIG.distribution.startOffset }),
+  p('objectsOnPathMeta.config.distribution.endOffset', 'Offset Final', 'number', { min: 0, max: 2000, step: 1, unit: 'px', defaultVal: OOP_DEFAULT_CONFIG.distribution.endOffset }),
+  p('objectsOnPathMeta.config.distribution.closedLoop', 'Loop Fechado', 'boolean', { defaultVal: OOP_DEFAULT_CONFIG.distribution.closedLoop }),
+  p('objectsOnPathMeta.config.distribution.reversePath', 'Inverter Caminho', 'boolean', { defaultVal: OOP_DEFAULT_CONFIG.distribution.reversePath }),
+  // Orientação
+  p('objectsOnPathMeta.config.orientation.mode', 'Orientação', 'select', { options: OOP_ORIENT_MODE_OPTIONS, defaultVal: OOP_DEFAULT_CONFIG.orientation.mode }),
+  p('objectsOnPathMeta.config.orientation.rotationOffset', 'Rotação Extra', 'number', { min: -720, max: 720, step: 1, unit: '°', defaultVal: OOP_DEFAULT_CONFIG.orientation.rotationOffset }),
+  p('objectsOnPathMeta.config.orientation.reverseOrientation', 'Inverter Orientação (+180°)', 'boolean', { defaultVal: OOP_DEFAULT_CONFIG.orientation.reverseOrientation }),
+  p('objectsOnPathMeta.config.orientation.alignment', 'Alinhamento', 'select', { options: OOP_ALIGN_MODE_OPTIONS, defaultVal: OOP_DEFAULT_CONFIG.orientation.alignment }),
+  p('objectsOnPathMeta.config.orientation.refX', 'Âncora Ref. X', 'number', { min: 0, max: 1, step: 0.01, unit: '%', scaleDisplay: 100, defaultVal: OOP_DEFAULT_CONFIG.orientation.refX }),
+  p('objectsOnPathMeta.config.orientation.refY', 'Âncora Ref. Y', 'number', { min: 0, max: 1, step: 0.01, unit: '%', scaleDisplay: 100, defaultVal: OOP_DEFAULT_CONFIG.orientation.refY }),
+  p('objectsOnPathMeta.config.orientation.cornerMode', 'Modo em Cantos', 'select', { options: OOP_CORNER_MODE_OPTIONS, defaultVal: OOP_DEFAULT_CONFIG.orientation.cornerMode }),
+  // Escala e deslocamentos
+  p('objectsOnPathMeta.config.transform.scaleStart', 'Escala Inicial', 'number', { min: 0.05, max: 5, step: 0.02, unit: '×', defaultVal: OOP_DEFAULT_CONFIG.transform.scaleStart }),
+  p('objectsOnPathMeta.config.transform.scaleEnd', 'Escala Final', 'number', { min: 0.05, max: 5, step: 0.02, unit: '×', defaultVal: OOP_DEFAULT_CONFIG.transform.scaleEnd }),
+  p('objectsOnPathMeta.config.transform.scaleCurve', 'Curva de Escala', 'select', { options: OOP_SCALE_CURVE_OPTIONS, defaultVal: OOP_DEFAULT_CONFIG.transform.scaleCurve }),
+  p('objectsOnPathMeta.config.transform.scaleX', 'Escala X', 'number', { min: 0.05, max: 5, step: 0.02, unit: '×', defaultVal: OOP_DEFAULT_CONFIG.transform.scaleX }),
+  p('objectsOnPathMeta.config.transform.scaleY', 'Escala Y', 'number', { min: 0.05, max: 5, step: 0.02, unit: '×', defaultVal: OOP_DEFAULT_CONFIG.transform.scaleY }),
+  p('objectsOnPathMeta.config.transform.normalOffset', 'Offset Lateral', 'number', { min: -500, max: 500, step: 1, unit: 'px', defaultVal: OOP_DEFAULT_CONFIG.transform.normalOffset }),
+  p('objectsOnPathMeta.config.transform.tangentOffset', 'Offset Longitudinal', 'number', { min: -500, max: 500, step: 1, unit: 'px', defaultVal: OOP_DEFAULT_CONFIG.transform.tangentOffset }),
+  // Variação (modo variável)
+  p('objectsOnPathMeta.config.distribution.seed', 'Semente Aleatória', 'number', { min: 1, max: 99999, step: 1, unit: '', defaultVal: OOP_DEFAULT_CONFIG.distribution.seed }),
+  p('objectsOnPathMeta.config.distribution.spacingJitter', 'Variação Espaço', 'number', { min: 0, max: 0.8, step: 0.01, unit: '%', scaleDisplay: 100, defaultVal: OOP_DEFAULT_CONFIG.distribution.spacingJitter }),
+  p('objectsOnPathMeta.config.distribution.scaleJitter', 'Variação Escala', 'number', { min: 0, max: 0.8, step: 0.01, unit: '%', scaleDisplay: 100, defaultVal: OOP_DEFAULT_CONFIG.distribution.scaleJitter }),
+  p('objectsOnPathMeta.config.distribution.rotationJitter', 'Variação Rotação', 'number', { min: 0, max: 180, step: 1, unit: '°', defaultVal: OOP_DEFAULT_CONFIG.distribution.rotationJitter }),
+  p('objectsOnPathMeta.config.distribution.normalJitter', 'Variação Lateral', 'number', { min: 0, max: 200, step: 1, unit: 'px', defaultVal: OOP_DEFAULT_CONFIG.distribution.normalJitter }),
+  p('objectsOnPathMeta.config.distribution.tangentJitter', 'Variação Longitudinal', 'number', { min: 0, max: 200, step: 1, unit: 'px', defaultVal: OOP_DEFAULT_CONFIG.distribution.tangentJitter }),
+];
 
 const TRANSFORM_PARAMS = [
   p('transform.x', 'Posição X', 'number', { min: -2000, max: 4000, step: 1, unit: 'px', defaultVal: 0 }),
@@ -91,10 +166,21 @@ const APPEARANCE_PARAMS = [
   p('visible', 'Visibilidade', 'boolean', { defaultVal: true }),
 ];
 
+const PATH_D_PARAM = p('pathD', 'Path SVG (d)', 'pathD', { defaultVal: '' });
+
+const PATH_CORNER_PARAMS = [
+  p('cornerStyle.radius', 'Raio dos Cantos', 'number', { min: 0, max: 400, step: 1, unit: 'px', defaultVal: 0 }),
+  p('cornerStyle.radius2', 'Raio Secundário', 'number', { min: 0, max: 400, step: 1, unit: 'px', defaultVal: 0 }),
+  p('cornerStyle.style', 'Estilo do Canto', 'select', { options: CORNER_STYLE_OPTIONS, defaultVal: 'round' }),
+];
+
+const WIDTH_PROFILE_PARAM = p('widthProfile', 'Largura Variável (Perfil)', 'widthProfile', { defaultVal: [] });
+
 const SHAPE_PARAMS = [
   p('cornerRadius', 'Raio dos Cantos', 'number', { min: 0, max: 400, step: 1, unit: 'px', defaultVal: 0 }),
   p('sides', 'Número de Lados', 'number', { min: 3, max: 24, step: 1, unit: '', defaultVal: 6 }),
   p('innerRadiusRatio', 'Proporção Interna', 'number', { min: 0.1, max: 0.95, step: 0.02, unit: '', defaultVal: 0.5 }),
+  PATH_D_PARAM,
 ];
 
 const FILL_PARAMS = [
@@ -114,9 +200,13 @@ const FILL_PARAMS = [
 const STROKE_PARAMS = [
   p('stroke.color', 'Cor do Contorno', 'color', { defaultVal: '#E2E8F0' }),
   p('stroke.width', 'Espessura', 'number', { min: 0, max: 200, step: 0.5, unit: 'px', defaultVal: 0 }),
+  WIDTH_PROFILE_PARAM,
   p('stroke.opacity', 'Opacidade do Traço', 'number', { min: 0, max: 1, step: 0.01, unit: '%', scaleDisplay: 100, defaultVal: 1 }),
   p('stroke.dashStyle', 'Estilo do Traço', 'select', { options: DASH_STYLE_OPTIONS, defaultVal: 'solid' }),
   p('stroke.dashOffset', 'Offset do Tracejado', 'number', { min: -400, max: 400, step: 1, unit: 'px', defaultVal: 0 }),
+  p('stroke.lineCap', 'Ponta do Traço', 'select', { options: LINE_CAP_OPTIONS, defaultVal: 'round' }),
+  p('stroke.lineJoin', 'Junção do Traço', 'select', { options: LINE_JOIN_OPTIONS, defaultVal: 'round' }),
+  p('stroke.miterLimit', 'Limite Miter', 'number', { min: 1, max: 20, step: 0.5, unit: '', defaultVal: 4 }),
   p('stroke.markerScale', 'Escala das Pontas', 'number', { min: 0.2, max: 5, step: 0.1, unit: '×', defaultVal: 1 }),
   p('stroke.trimStart', 'Recorte Inicial', 'number', { min: 0, max: 100, step: 1, unit: '%', defaultVal: 0 }),
   p('stroke.trimEnd', 'Recorte Final', 'number', { min: 0, max: 100, step: 1, unit: '%', defaultVal: 100 }),
@@ -271,6 +361,63 @@ function buildEffectParams(obj) {
   return out;
 }
 
+function readPathCornerStyle(obj) {
+  const subs = [];
+  if (Array.isArray(obj?.subpaths) && obj.subpaths.length > 0) subs.push(...obj.subpaths);
+  else if (Array.isArray(obj?.anchors) && obj.anchors.length > 0) subs.push({ anchors: obj.anchors });
+  for (const sp of subs) {
+    for (const a of sp.anchors || []) {
+      if (a?.corner && Number.isFinite(Number(a.corner.radius))) {
+        return {
+          radius: Number(a.corner.radius) || 0,
+          radius2: Number(a.corner.radius2 ?? a.corner.radius) || 0,
+          style: a.corner.style || 'round',
+        };
+      }
+    }
+  }
+  return { radius: 0, radius2: 0, style: 'round' };
+}
+
+function buildDeformableGradientParams(obj) {
+  if (!obj || obj.fill?.type !== 'deformable') return [];
+  const cfg = normalizeAdgsConfig(obj.fill?.adgs, obj.fill?.gradientStops);
+  const out = [
+    p('fill.adgs.enabled', 'Ativar ADGS', 'boolean', { defaultVal: DEFAULT_ADGS_PARAMS.enabled }),
+    p('fill.adgs.baseMode', 'Modo Base', 'select', {
+      options: [
+        { value: 'linear', label: 'Base Linear' },
+        { value: 'radial', label: 'Base Radial' },
+      ],
+      defaultVal: DEFAULT_ADGS_PARAMS.baseMode,
+    }),
+    p('fill.adgs.angle', 'Ângulo do Campo', 'number', { min: -180, max: 180, step: 1, unit: '°', defaultVal: DEFAULT_ADGS_PARAMS.angle }),
+    p('fill.adgs.influence', 'Influência', 'number', { min: 0.05, max: 1, step: 0.01, unit: '%', scaleDisplay: 100, defaultVal: DEFAULT_ADGS_PARAMS.influence }),
+    p('fill.adgs.elasticity', 'Elasticidade', 'number', { min: 0, max: 1, step: 0.01, unit: '%', scaleDisplay: 100, defaultVal: DEFAULT_ADGS_PARAMS.elasticity }),
+    p('fill.adgs.smoothness', 'Suavidade', 'number', { min: 0, max: 1, step: 0.01, unit: '%', scaleDisplay: 100, defaultVal: DEFAULT_ADGS_PARAMS.smoothness }),
+    p('fill.adgs.stiffness', 'Rigidez', 'number', { min: 0, max: 1, step: 0.01, unit: '%', scaleDisplay: 100, defaultVal: DEFAULT_ADGS_PARAMS.stiffness }),
+    p('fill.adgs.precision', 'Precisão', 'number', { min: 0.1, max: 1, step: 0.01, unit: '%', scaleDisplay: 100, defaultVal: DEFAULT_ADGS_PARAMS.precision }),
+    p('fill.adgs.propagation', 'Propagação', 'number', { min: 0, max: 1.5, step: 0.01, unit: '%', scaleDisplay: 100, defaultVal: DEFAULT_ADGS_PARAMS.propagation }),
+    p('fill.adgs.tension', 'Tensão', 'number', { min: 0, max: 1, step: 0.01, unit: '%', scaleDisplay: 100, defaultVal: DEFAULT_ADGS_PARAMS.tension }),
+    p('fill.adgs.preserveColors', 'Preservar Cores', 'boolean', { defaultVal: DEFAULT_ADGS_PARAMS.preserveColors }),
+    p('fill.adgs.showMesh', 'Visualizar Malha', 'boolean', { defaultVal: DEFAULT_ADGS_PARAMS.showMesh }),
+    p('fill.adgs.blockAverage', 'Cor Média por Bloco', 'boolean', { defaultVal: DEFAULT_ADGS_PARAMS.blockAverage }),
+    p('fill.adgs.blockLiquidGlass', 'Liquid Glass por Bloco', 'boolean', { defaultVal: DEFAULT_ADGS_PARAMS.blockLiquidGlass }),
+    p('fill.adgs.blockGlassIntensity', 'Vidro · Intensidade', 'number', { min: 0, max: 1, step: 0.01, unit: '%', scaleDisplay: 100, defaultVal: DEFAULT_ADGS_PARAMS.blockGlassIntensity }),
+    p('fill.adgs.blockGlassBevel', 'Vidro · Bisel', 'number', { min: 0.05, max: 0.6, step: 0.01, unit: '%', scaleDisplay: 100, defaultVal: DEFAULT_ADGS_PARAMS.blockGlassBevel }),
+    p('fill.adgs.blockGlassSpecular', 'Vidro · Especular', 'number', { min: 0, max: 1.5, step: 0.01, unit: '%', scaleDisplay: 100, defaultVal: DEFAULT_ADGS_PARAMS.blockGlassSpecular }),
+    p('fill.adgs.blockGlassRefraction', 'Vidro · Refração', 'number', { min: 0, max: 1, step: 0.01, unit: '%', scaleDisplay: 100, defaultVal: DEFAULT_ADGS_PARAMS.blockGlassRefraction }),
+    p('fill.adgs.blockGlassLightAngle', 'Vidro · Ângulo da Luz', 'number', { min: -180, max: 180, step: 1, unit: '°', defaultVal: DEFAULT_ADGS_PARAMS.blockGlassLightAngle }),
+  ];
+  (cfg.stops || []).forEach((st, idx) => {
+    const tag = `Parada #${idx + 1}`;
+    out.push(p(`fill.adgs.stops.${idx}.color`, `${tag} · Cor`, 'color', { defaultVal: st.color || '#8752FC' }));
+    out.push(p(`fill.adgs.stops.${idx}.offset`, `${tag} · Posição`, 'number', { min: 0, max: 1, step: 0.01, unit: '%', scaleDisplay: 100, defaultVal: st.offset ?? (idx / Math.max(1, cfg.stops.length - 1)) }));
+    out.push(p(`fill.adgs.stops.${idx}.opacity`, `${tag} · Opacidade`, 'number', { min: 0, max: 1, step: 0.01, unit: '%', scaleDisplay: 100, defaultVal: st.opacity ?? 1 }));
+  });
+  return out;
+}
+
 /**
  * Returns every animatable parameter descriptor available for a specific object, grouped by category.
  */
@@ -289,11 +436,22 @@ export function getObjectParameterGroups(obj) {
       return true;
     });
     if (shapeParams.length > 0) groups.push({ ...ANIM_CATEGORIES[2], params: shapeParams });
+  } else if (obj.kind === 'path') {
+    groups.push({ ...ANIM_CATEGORIES[2], label: 'Caminho SVG & Cantos', shortLabel: 'Path (d)', params: [PATH_D_PARAM, ...PATH_CORNER_PARAMS] });
   }
 
   if (obj.kind === 'shape' || obj.kind === 'path' || obj.kind === 'group') {
     groups.push({ ...ANIM_CATEGORIES[3], params: FILL_PARAMS });
-    groups.push({ ...ANIM_CATEGORIES[4], params: STROKE_PARAMS });
+    if (obj.fill?.type === 'deformable') {
+      const adgsParams = buildDeformableGradientParams(obj);
+      if (adgsParams.length > 0) {
+        groups.push({ ...ANIM_CATEGORIES[10], params: adgsParams });
+      }
+    }
+    const strokeParams = obj.kind === 'group'
+      ? STROKE_PARAMS.filter((sp) => sp.path !== 'widthProfile')
+      : STROKE_PARAMS;
+    groups.push({ ...ANIM_CATEGORIES[4], params: strokeParams });
   }
 
   if (obj.kind === 'text') {
@@ -310,6 +468,10 @@ export function getObjectParameterGroups(obj) {
 
   if (canObjectUseWaterDrop(obj)) {
     groups.push({ ...ANIM_CATEGORIES[8], params: WATER_DROP_PARAMS });
+  }
+
+  if (obj.objectsOnPathMeta?.live) {
+    groups.push({ ...ANIM_CATEGORIES[11], params: OBJECTS_ON_PATH_PARAMS });
   }
 
   const fxParams = buildEffectParams(obj);
@@ -331,11 +493,55 @@ export function findParamDescriptor(obj, propPath) {
 
 export function getValueAtPath(obj, path, fallback = undefined) {
   if (!obj || !path) return fallback;
+  if (path === 'pathD') {
+    if (obj.kind === 'path' || obj.kind === 'shape') {
+      return formatPathDReadable(obj, { precision: 2, worldCoords: false, multiline: false });
+    }
+    return fallback ?? '';
+  }
+  if (path === 'widthProfile') {
+    const baseHalf = Math.max(0.5, (Number(obj.stroke?.width) || 4) * 0.5);
+    return Array.isArray(obj.widthProfile)
+      ? obj.widthProfile.map((pt) => ({
+          t: clamp(Number(pt.t) || 0, 0, 1),
+          widthLeft: Math.max(0, Number(pt.widthLeft ?? baseHalf)),
+          widthRight: Math.max(0, Number(pt.widthRight ?? baseHalf)),
+        }))
+      : [];
+  }
+  if (path.startsWith('cornerStyle.')) {
+    const key = path.slice('cornerStyle.'.length);
+    const cs = readPathCornerStyle(obj);
+    return cs[key] !== undefined ? cs[key] : fallback;
+  }
   const parts = String(path).split('.');
   let cur = obj;
   for (const key of parts) {
-    if (cur === null || cur === undefined) return fallback;
+    if (cur === null || cur === undefined) {
+      cur = undefined;
+      break;
+    }
     cur = cur[key];
+  }
+  if (cur === undefined && path.startsWith('fill.adgs.') && obj.fill?.type === 'deformable') {
+    const normAdgs = normalizeAdgsConfig(obj.fill?.adgs, obj.fill?.gradientStops);
+    const subParts = path.slice('fill.adgs.'.length).split('.');
+    let adgsCur = normAdgs;
+    for (const k of subParts) {
+      if (adgsCur === null || adgsCur === undefined) return fallback;
+      adgsCur = adgsCur[k];
+    }
+    return adgsCur === undefined ? fallback : adgsCur;
+  }
+  if (cur === undefined && path.startsWith('objectsOnPathMeta.config.') && obj.objectsOnPathMeta?.live) {
+    const normCfg = mergeOopConfig(OOP_DEFAULT_CONFIG, obj.objectsOnPathMeta?.config || {});
+    const subParts = path.slice('objectsOnPathMeta.config.'.length).split('.');
+    let oopCur = normCfg;
+    for (const k of subParts) {
+      if (oopCur === null || oopCur === undefined) return fallback;
+      oopCur = oopCur[k];
+    }
+    return oopCur === undefined ? fallback : oopCur;
   }
   return cur === undefined ? fallback : cur;
 }
@@ -359,6 +565,18 @@ export function setValueAtPath(obj, path, value) {
 export function coerceParamValue(desc, raw) {
   if (!desc) return raw;
   if (desc.type === 'boolean') return Boolean(raw);
+  if (desc.type === 'pathD') return typeof raw === 'string' ? raw.trim() : String(raw ?? '').trim();
+  if (desc.type === 'widthProfile') {
+    if (!Array.isArray(raw)) return [];
+    return raw
+      .filter((pt) => pt && typeof pt === 'object')
+      .map((pt) => ({
+        t: Number(clamp(Number(pt.t) || 0, 0, 1).toFixed(3)),
+        widthLeft: Number(Math.max(0, Math.min(200, Number(pt.widthLeft ?? 0))).toFixed(2)),
+        widthRight: Number(Math.max(0, Math.min(200, Number(pt.widthRight ?? 0))).toFixed(2)),
+      }))
+      .sort((a, b) => a.t - b.t);
+  }
   if (desc.type === 'color') return typeof raw === 'string' && raw.trim() ? raw.trim() : (desc.defaultVal || '#000000');
   if (desc.type === 'select') return raw ?? desc.defaultVal ?? '';
   const n = Number(raw);
@@ -575,6 +793,135 @@ export const ANIMATION_PRESETS = [
           { t: 0, v: -120, e: 'easeInOut' },
           { t: Math.round(durationMs * 0.5), v: 60, e: 'easeInOut' },
           { t: durationMs, v: -120, e: 'easeInOut' },
+        ],
+      };
+    },
+  },
+  {
+    id: 'cornerPulse',
+    name: 'Pulso de Cantos',
+    description: 'Anima suavemente o raio dos cantos.',
+    build(obj, durationMs) {
+      if (obj.kind === 'path') {
+        const base = Number(getValueAtPath(obj, 'cornerStyle.radius', 0)) || 0;
+        const peak = Math.min(200, Math.max(28, base + 28));
+        return {
+          'cornerStyle.radius': [
+            { t: 0, v: base, e: 'easeInOut' },
+            { t: Math.round(durationMs * 0.5), v: peak, e: 'easeInOut' },
+            { t: durationMs, v: base, e: 'easeInOut' },
+          ],
+        };
+      }
+      const base = Number(getValueAtPath(obj, 'cornerRadius', 0)) || 0;
+      const maxR = Math.min(200, Math.round(Math.min(obj.transform?.width || 120, obj.transform?.height || 120) * 0.5));
+      return {
+        cornerRadius: [
+          { t: 0, v: base, e: 'easeInOut' },
+          { t: Math.round(durationMs * 0.5), v: Math.max(16, maxR), e: 'easeInOut' },
+          { t: durationMs, v: base, e: 'easeInOut' },
+        ],
+      };
+    },
+  },
+  {
+    id: 'strokePulse',
+    name: 'Pulso de Traço',
+    description: 'Respira a espessura e perfil do contorno.',
+    build(obj, durationMs) {
+      const base = Math.max(2, Number(getValueAtPath(obj, 'stroke.width', 4)) || 4);
+      return {
+        'stroke.width': [
+          { t: 0, v: base, e: 'easeInOut' },
+          { t: Math.round(durationMs * 0.5), v: Math.min(200, Number((base * 2.4).toFixed(1))), e: 'easeInOut' },
+          { t: durationMs, v: base, e: 'easeInOut' },
+        ],
+      };
+    },
+  },
+  {
+    id: 'deformFlow',
+    name: 'Fluxo Deformável',
+    description: 'Gira o ângulo e pulsa a propagação ADGS.',
+    build(obj, durationMs) {
+      const angle = Number(getValueAtPath(obj, 'fill.adgs.angle', 90)) || 90;
+      const prop = Number(getValueAtPath(obj, 'fill.adgs.propagation', 1)) || 1;
+      return {
+        'fill.type': [{ t: 0, v: 'deformable', e: 'step' }],
+        'fill.adgs.angle': [
+          { t: 0, v: angle, e: 'easeInOut' },
+          { t: Math.round(durationMs * 0.5), v: angle >= 0 ? angle - 120 : angle + 120, e: 'easeInOut' },
+          { t: durationMs, v: angle, e: 'easeInOut' },
+        ],
+        'fill.adgs.propagation': [
+          { t: 0, v: prop, e: 'easeInOut' },
+          { t: Math.round(durationMs * 0.5), v: Math.min(1.5, Number((prop * 1.35).toFixed(2))), e: 'easeInOut' },
+          { t: durationMs, v: prop, e: 'easeInOut' },
+        ],
+      };
+    },
+  },
+  {
+    id: 'oopOrbit',
+    name: 'Órbita no Caminho',
+    description: 'Desloca todas as instâncias 0% → 100% em loop.',
+    onlyFor: 'objectsOnPath',
+    build(obj, durationMs) {
+      const start = Number(getValueAtPath(obj, 'objectsOnPathMeta.config.distribution.startPosition', 0)) || 0;
+      return {
+        'objectsOnPathMeta.config.distribution.closedLoop': [{ t: 0, v: true, e: 'step' }],
+        'objectsOnPathMeta.config.distribution.startPosition': [
+          { t: 0, v: start, e: 'linear' },
+          { t: durationMs, v: start + 100, e: 'linear' },
+        ],
+      };
+    },
+  },
+  {
+    id: 'oopTravel',
+    name: 'Percorrer Caminho',
+    description: 'Avança os objetos ao longo do traço aberto.',
+    onlyFor: 'objectsOnPath',
+    build(obj, durationMs) {
+      const totalLen = Math.max(80, Number(obj?.objectsOnPathMeta?.totalLength) || 320);
+      const maxSlide = Math.min(1800, Math.round(totalLen * 0.65));
+      return {
+        'objectsOnPathMeta.config.distribution.startOffset': [
+          { t: 0, v: 0, e: 'easeInOut' },
+          { t: Math.round(durationMs * 0.5), v: maxSlide, e: 'easeInOut' },
+          { t: durationMs, v: 0, e: 'easeInOut' },
+        ],
+        'objectsOnPathMeta.config.orientation.rotationOffset': [
+          { t: 0, v: 0, e: 'easeInOut' },
+          { t: Math.round(durationMs * 0.5), v: 180, e: 'easeInOut' },
+          { t: durationMs, v: 360, e: 'linear' },
+        ],
+      };
+    },
+  },
+  {
+    id: 'oopWaveScale',
+    name: 'Onda no Caminho',
+    description: 'Oscila escala e afastamento lateral dos objetos.',
+    onlyFor: 'objectsOnPath',
+    build(obj, durationMs) {
+      const norm = Number(getValueAtPath(obj, 'objectsOnPathMeta.config.transform.normalOffset', 0)) || 0;
+      return {
+        'objectsOnPathMeta.config.transform.scaleCurve': [{ t: 0, v: 'wave', e: 'step' }],
+        'objectsOnPathMeta.config.transform.scaleStart': [
+          { t: 0, v: 0.7, e: 'easeInOut' },
+          { t: Math.round(durationMs * 0.5), v: 1.35, e: 'easeInOut' },
+          { t: durationMs, v: 0.7, e: 'easeInOut' },
+        ],
+        'objectsOnPathMeta.config.transform.scaleEnd': [
+          { t: 0, v: 1.35, e: 'easeInOut' },
+          { t: Math.round(durationMs * 0.5), v: 0.7, e: 'easeInOut' },
+          { t: durationMs, v: 1.35, e: 'easeInOut' },
+        ],
+        'objectsOnPathMeta.config.transform.normalOffset': [
+          { t: 0, v: norm, e: 'easeInOut' },
+          { t: Math.round(durationMs * 0.5), v: norm + 28, e: 'easeInOut' },
+          { t: durationMs, v: norm, e: 'easeInOut' },
         ],
       };
     },

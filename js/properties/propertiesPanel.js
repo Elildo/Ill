@@ -102,7 +102,13 @@ import { hasActiveWaterDrop } from '../geometry/waterDropEngine.js';
 import { connectObjectsWithVertexSegments } from '../geometry/objectConnectNN.js';
 import { performStrokeAwareBooleanOperation, shouldCutWithStroke } from '../geometry/objectCutterEngine.js';
 import { localToWorld, reverseSubpaths } from '../geometry/nodeEngine.js';
-import { getResolvedSubpaths, pathObjectToSvgPath, shapeToAnchors } from '../geometry/pathParser.js';
+import {
+  applySvgPathDToObject,
+  formatPathDReadable,
+  getResolvedSubpaths,
+  pathObjectToSvgPath,
+  shapeToAnchors,
+} from '../geometry/pathParser.js';
 import { DEFAULT_ADGS_STOPS, normalizeAdgsConfig, normalizeAdgsStops } from '../adgs/adgsColorField.js';
 import { captureAdgsReference } from '../adgs/adgsGeometryAdapter.js';
 import { renderAdgsFillData } from '../adgs/adgsRenderer.js';
@@ -486,6 +492,8 @@ export function createPropertiesPanel(callbacks) {
     });
     return inputEl;
   }
+
+  let pathDWorldCoords = false;
 
   function updateSelected(updater, label) {
     callbacks.onClearLivePreview?.(false);
@@ -7723,6 +7731,176 @@ export function createPropertiesPanel(callbacks) {
           endpointTarget: state.endpointTarget,
           preserveTangent: state.preserveTangent,
         });
+      }
+
+      if (primary.kind === 'path' || primary.kind === 'shape') {
+        const dWrap = el('div', {
+          style: {
+            display: 'flex',
+            flexDirection: 'column',
+            gap: '6px',
+            marginTop: '10px',
+            paddingTop: '10px',
+            borderTop: '1px solid var(--border-subtle, rgba(148,163,184,0.22))',
+          },
+        });
+
+        const dTextarea = el('textarea', {
+          className: 'studio-input font-mono-num',
+          rows: '5',
+          spellcheck: 'false',
+          'aria-label': 'Atributo d do path SVG',
+          style: {
+            width: '100%',
+            minHeight: '92px',
+            resize: 'vertical',
+            fontSize: '11px',
+            lineHeight: '1.45',
+            padding: '8px',
+            wordBreak: 'break-word',
+          },
+          value: formatPathDReadable(primary, { precision: 2, worldCoords: pathDWorldCoords, multiline: true }),
+        });
+
+        const getCountsText = (obj) => {
+          const subs = obj.kind === 'shape' ? [shapeToAnchors(obj)] : getResolvedSubpaths(obj);
+          const subCount = subs.filter((s) => s?.anchors?.length).length;
+          const ptCount = subs.reduce((sum, s) => sum + (s?.anchors?.length || 0), 0);
+          return `${subCount} sub · ${ptCount} nós`;
+        };
+
+        const dStatus = el('div', {
+          style: {
+            fontSize: '11px',
+            color: 'var(--text-muted, #94a3b8)',
+            minHeight: '14px',
+          },
+        }, getCountsText(primary));
+
+        const setStatus = (msg, isErr = false) => {
+          dStatus.textContent = msg;
+          dStatus.style.color = isErr ? '#EF4444' : 'var(--text-muted, #94a3b8)';
+        };
+
+        const applyPathD = () => {
+          const res = applySvgPathDToObject(primary, dTextarea.value, {
+            worldCoords: pathDWorldCoords,
+            normalizeBounds: true,
+          });
+          if (!res.ok) {
+            setStatus(res.error || 'Path SVG inválido.', true);
+            return;
+          }
+          const next = cloneDeep(state.doc);
+          next.objects[primary.id] = res.nextObj;
+          callbacks.onCommitDoc(next, 'Editar atributo "d" do path SVG');
+        };
+
+        dTextarea.addEventListener('keydown', (e) => {
+          if ((e.ctrlKey || e.metaKey) && e.key === 'Enter') {
+            e.preventDefault();
+            applyPathD();
+          }
+          e.stopPropagation();
+        });
+
+        const coordToggle = el(
+          'button',
+          {
+            type: 'button',
+            className: 'studio-btn',
+            style: { fontSize: '10px', padding: '3px 7px', minHeight: '24px' },
+            title: 'Alternar entre coordenadas locais do objeto e coordenadas da prancheta',
+            onClick: () => {
+              pathDWorldCoords = !pathDWorldCoords;
+              coordToggle.textContent = pathDWorldCoords ? 'Prancheta' : 'Local';
+              dTextarea.value = formatPathDReadable(primary, {
+                precision: 2,
+                worldCoords: pathDWorldCoords,
+                multiline: true,
+              });
+              setStatus(getCountsText(primary), false);
+            },
+          },
+          pathDWorldCoords ? 'Prancheta' : 'Local'
+        );
+
+        const dHeader = el('div', {
+          style: { display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '8px' },
+        }, [
+          el('div', { className: 'panel-title', style: { margin: '0' } }, 'Path SVG (d)'),
+          coordToggle,
+        ]);
+
+        const dActions = el('div', {
+          style: { display: 'grid', gridTemplateColumns: '1fr 1fr 1fr', gap: '6px' },
+        }, [
+          el(
+            'button',
+            {
+              type: 'button',
+              className: 'studio-btn studio-btn-primary',
+              style: { fontSize: '11px', padding: '6px 8px' },
+              title: 'Aplicar alterações no path (Ctrl+Enter)',
+              onClick: applyPathD,
+            },
+            'Aplicar'
+          ),
+          el(
+            'button',
+            {
+              type: 'button',
+              className: 'studio-btn',
+              style: { fontSize: '11px', padding: '6px 8px' },
+              title: 'Validar e formatar os comandos do path',
+              onClick: () => {
+                const res = applySvgPathDToObject(primary, dTextarea.value, {
+                  worldCoords: pathDWorldCoords,
+                  normalizeBounds: false,
+                });
+                if (!res.ok) {
+                  setStatus(res.error || 'Path SVG inválido.', true);
+                  return;
+                }
+                dTextarea.value = formatPathDReadable(res.nextObj, {
+                  precision: 2,
+                  worldCoords: pathDWorldCoords,
+                  multiline: true,
+                });
+                setStatus(`${res.subpathCount} sub · ${res.anchorCount} nós (formatado)`, false);
+              },
+            },
+            'Formatar'
+          ),
+          el(
+            'button',
+            {
+              type: 'button',
+              className: 'studio-btn',
+              style: { fontSize: '11px', padding: '6px 8px' },
+              title: 'Copiar atributo d',
+              onClick: async () => {
+                const compact = dTextarea.value.replace(/\s+/g, ' ').trim();
+                try {
+                  await navigator.clipboard.writeText(compact);
+                  setStatus('Atributo "d" copiado!', false);
+                } catch {
+                  dTextarea.select();
+                  setStatus('Texto selecionado para cópia.', false);
+                }
+              },
+            },
+            'Copiar'
+          ),
+        ]);
+
+        const hint = primary.kind === 'shape'
+          ? el('div', { style: { fontSize: '10px', color: 'var(--text-muted, #94a3b8)' } }, 'Ao aplicar, a forma será convertida em caminho editável preservando estilos.')
+          : null;
+
+        dWrap.append(dHeader, dTextarea, dStatus, dActions);
+        if (hint) dWrap.appendChild(hint);
+        sec.appendChild(dWrap);
       }
 
       if (primary.kind === 'image') {

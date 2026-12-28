@@ -6,10 +6,24 @@
 import { el, svgEl } from '../core/dom.js';
 import { icon } from '../ui/icons.js';
 import { buildEasingPreviewPath, EASING_LIST } from './animationEasings.js';
+import { applySvgPathDToObject, formatPathDReadable, svgPathToSubpaths } from '../geometry/pathParser.js';
+import { formatSubpathsToD, resampleSubpathToCount } from './animationEngine.js';
+import { applyWidthProfilePreset, WIDTH_PROFILE_PRESETS } from '../geometry/widthProfileEngine.js';
 
 function formatDisplayValue(desc, rawVal) {
   if (desc.type === 'boolean') return rawVal ? 'Ativo' : 'Inativo';
   if (desc.type === 'color') return String(rawVal || '#000000').toUpperCase();
+  if (desc.type === 'pathD') {
+    const text = String(rawVal ?? '').trim();
+    if (!text) return 'vazio';
+    const subs = svgPathToSubpaths(text);
+    const count = subs.reduce((sum, sp) => sum + (sp.anchors?.length || 0), 0);
+    return count > 0 ? `${count} nós` : `${text.length} ch`;
+  }
+  if (desc.type === 'widthProfile') {
+    const arr = Array.isArray(rawVal) ? rawVal : [];
+    return arr.length >= 2 ? `${arr.length} pts` : 'Uniforme';
+  }
   if (desc.type === 'select') {
     const opt = (desc.options || []).find((o) => o.value === rawVal);
     return opt ? opt.label : String(rawVal ?? '');
@@ -68,17 +82,26 @@ export function buildParamControlRow({
   desc,
   value,
   baseValue,
+  strokeWidth = 4,
   hasTrack,
   keyframeAtPlayhead,
   isFocused,
+  vertexEditMode = false,
+  activeVertexRef = null,
+  onToggleVertexMode,
+  onSelectVertex,
   onFocus,
   onChange,
   onToggleKeyframe,
   onReset,
 }) {
-  const isDiffFromBase = value !== baseValue;
+  const isDiffFromBase = desc.type === 'pathD'
+    ? String(value ?? '').trim() !== String(baseValue ?? '').trim()
+    : desc.type === 'widthProfile'
+    ? JSON.stringify(value || []) !== JSON.stringify(baseValue || [])
+    : value !== baseValue;
   const row = el('div', {
-    className: `anim-param-row${isFocused ? ' is-focused' : ''}${hasTrack ? ' has-track' : ''}`,
+    className: `anim-param-row${desc.type === 'pathD' || desc.type === 'widthProfile' ? ' is-pathd' : ''}${isFocused ? ' is-focused' : ''}${hasTrack ? ' has-track' : ''}`,
     onClick: () => onFocus?.(desc.path),
   });
 
@@ -251,6 +274,450 @@ export function buildParamControlRow({
     );
     sel.value = value ?? desc.defaultVal ?? '';
     controlHost.append(sel);
+  } else if (desc.type === 'pathD') {
+    const initialD = String(value ?? '');
+    const wrap = el('div', { className: 'anim-pathd-wrap' });
+    const statusEl = el('div', { className: 'anim-pathd-status' }, 'Edite o atributo d e aplique (Ctrl+Enter).');
+
+    const setStatus = (msg, isError = false) => {
+      statusEl.textContent = msg;
+      statusEl.classList.toggle('is-error', Boolean(isError));
+    };
+
+    const probeObj = { kind: 'path', transform: { x: 0, y: 0, width: 1, height: 1, rotation: 0 } };
+
+    const textarea = el('textarea', {
+      className: 'anim-pathd-input',
+      rows: 4,
+      spellcheck: 'false',
+      placeholder: 'M 0 0 L 120 0 L 120 80 Z',
+      'aria-label': 'Editor de Path SVG (d)',
+      value: initialD,
+      onClick: (e) => e.stopPropagation(),
+      onPointerdown: (e) => e.stopPropagation(),
+      onInput: (e) => {
+        e.stopPropagation();
+        readoutEl.textContent = formatDisplayValue(desc, textarea.value);
+      },
+      onKeydown: (e) => {
+        e.stopPropagation();
+        if ((e.ctrlKey || e.metaKey) && e.key === 'Enter') {
+          e.preventDefault();
+          applyEdit();
+        }
+      },
+    });
+    textarea.value = initialD;
+
+    const applyEdit = () => {
+      const nextRaw = textarea.value.trim();
+      const res = applySvgPathDToObject(probeObj, nextRaw, { worldCoords: false, normalizeBounds: false });
+      if (!res.ok) {
+        setStatus(res.error || 'Path SVG inválido.', true);
+        return;
+      }
+      const cleanD = formatPathDReadable(res.nextObj, { precision: 2, worldCoords: false, multiline: false });
+      textarea.value = cleanD;
+      readoutEl.textContent = formatDisplayValue(desc, cleanD);
+      setStatus(`${res.anchorCount} nós · ${res.subpathCount} subpath(s) aplicado(s).`, false);
+      onChange?.(desc, cleanD, true);
+    };
+
+    const applyBtn = el(
+      'button',
+      {
+        type: 'button',
+        className: 'anim-pathd-btn is-primary',
+        onClick: (e) => {
+          e.stopPropagation();
+          applyEdit();
+        },
+      },
+      'Aplicar'
+    );
+
+    const formatBtn = el(
+      'button',
+      {
+        type: 'button',
+        className: 'anim-pathd-btn',
+        onClick: (e) => {
+          e.stopPropagation();
+          const res = applySvgPathDToObject(probeObj, textarea.value.trim(), { worldCoords: false, normalizeBounds: false });
+          if (!res.ok) {
+            setStatus(res.error || 'Path inválido para formatar.', true);
+            return;
+          }
+          textarea.value = formatPathDReadable(res.nextObj, { precision: 2, worldCoords: false, multiline: true });
+          setStatus(`Formatado (${res.anchorCount} nós).`, false);
+        },
+      },
+      'Formatar'
+    );
+
+    const copyBtn = el(
+      'button',
+      {
+        type: 'button',
+        className: 'anim-pathd-btn',
+        onClick: async (e) => {
+          e.stopPropagation();
+          const txt = textarea.value.trim();
+          try {
+            if (navigator.clipboard?.writeText) {
+              await navigator.clipboard.writeText(txt);
+            } else {
+              textarea.select();
+              document.execCommand?.('copy');
+            }
+            setStatus('Path copiado!', false);
+          } catch {
+            setStatus('Não foi possível copiar automaticamente.', true);
+          }
+        },
+      },
+      'Copiar'
+    );
+
+    const stageToggleBtn = el(
+      'button',
+      {
+        type: 'button',
+        className: `anim-pathd-btn anim-pathd-stage-btn${vertexEditMode ? ' is-active' : ''}`,
+        onClick: (e) => {
+          e.stopPropagation();
+          onToggleVertexMode?.();
+        },
+      },
+      [icon('nodeSelect', 13), el('span', {}, vertexEditMode ? 'Concluir vértices' : 'Editar vértices no palco')]
+    );
+
+    const parsedSubs = svgPathToSubpaths(initialD).map((sp) => ({
+      closed: Boolean(sp.closed),
+      anchors: (sp.anchors || []).map((a) => ({
+        x: Math.round((Number(a.x) || 0) * 100) / 100,
+        y: Math.round((Number(a.y) || 0) * 100) / 100,
+        inHandle: a.inHandle ? { x: Number(a.inHandle.x) || 0, y: Number(a.inHandle.y) || 0 } : null,
+        outHandle: a.outHandle ? { x: Number(a.outHandle.x) || 0, y: Number(a.outHandle.y) || 0 } : null,
+      })),
+    }));
+
+    const verticesWrap = el('div', { className: 'anim-pathd-vertices' });
+    const verticesHead = el('div', { className: 'anim-pathd-vertices-head' });
+    const totalAnchors = parsedSubs.reduce((sum, sp) => sum + sp.anchors.length, 0);
+
+    const addVertexBtn = el(
+      'button',
+      {
+        type: 'button',
+        className: 'anim-vertex-mini-btn',
+        title: 'Subdividir o maior segmento e adicionar um vértice',
+        disabled: parsedSubs.length === 0,
+        onClick: (e) => {
+          e.stopPropagation();
+          if (parsedSubs.length === 0) return;
+          const targetIdx = activeVertexRef?.subpathIndex ?? 0;
+          const spIdx = Math.max(0, Math.min(parsedSubs.length - 1, targetIdx));
+          parsedSubs[spIdx] = resampleSubpathToCount(parsedSubs[spIdx], parsedSubs[spIdx].anchors.length + 1);
+          const nextD = formatSubpathsToD(parsedSubs, 2);
+          textarea.value = nextD;
+          readoutEl.textContent = formatDisplayValue(desc, nextD);
+          onChange?.(desc, nextD, true);
+        },
+      },
+      [icon('plus', 12), el('span', {}, 'Vértice')]
+    );
+
+    const removeVertexBtn = el(
+      'button',
+      {
+        type: 'button',
+        className: 'anim-vertex-mini-btn',
+        title: 'Remover o último vértice do subcaminho',
+        disabled: parsedSubs.length === 0 || parsedSubs[Math.max(0, Math.min(parsedSubs.length - 1, activeVertexRef?.subpathIndex ?? 0))]?.anchors.length <= 2,
+        onClick: (e) => {
+          e.stopPropagation();
+          if (parsedSubs.length === 0) return;
+          const spIdx = Math.max(0, Math.min(parsedSubs.length - 1, activeVertexRef?.subpathIndex ?? 0));
+          const sp = parsedSubs[spIdx];
+          if (!sp || sp.anchors.length <= 2) return;
+          const rmIdx = activeVertexRef && activeVertexRef.subpathIndex === spIdx && activeVertexRef.anchorIndex < sp.anchors.length
+            ? activeVertexRef.anchorIndex
+            : sp.anchors.length - 1;
+          sp.anchors.splice(rmIdx, 1);
+          const nextD = formatSubpathsToD(parsedSubs, 2);
+          textarea.value = nextD;
+          readoutEl.textContent = formatDisplayValue(desc, nextD);
+          onSelectVertex?.(null);
+          onChange?.(desc, nextD, true);
+        },
+      },
+      [icon('minus', 12), el('span', {}, 'Vértice')]
+    );
+
+    verticesHead.append(
+      el('span', { className: 'anim-pathd-vertices-title' }, `Vértices (${totalAnchors})`),
+      el('div', { className: 'anim-pathd-vertices-tools' }, [addVertexBtn, removeVertexBtn])
+    );
+
+    const verticesList = el('div', { className: 'anim-pathd-vertices-list' });
+    parsedSubs.forEach((sp, sIdx) => {
+      sp.anchors.forEach((anc, aIdx) => {
+        const isAct = Boolean(activeVertexRef && activeVertexRef.subpathIndex === sIdx && activeVertexRef.anchorIndex === aIdx);
+        const tagText = parsedSubs.length > 1 ? `S${sIdx + 1}·V${aIdx}` : `V${aIdx}`;
+
+        const makeCoordInput = (axis) => {
+          const inp = el('input', {
+            type: 'number',
+            className: 'anim-vertex-num',
+            step: '1',
+            value: String(Math.round((Number(anc[axis]) || 0) * 10) / 10),
+            'aria-label': `${tagText} ${axis.toUpperCase()}`,
+            onClick: (e) => e.stopPropagation(),
+            onPointerdown: (e) => e.stopPropagation(),
+            onFocus: (e) => {
+              e.stopPropagation();
+              onSelectVertex?.({ subpathIndex: sIdx, anchorIndex: aIdx });
+            },
+            onKeydown: (e) => {
+              e.stopPropagation();
+              if (e.key === 'Enter') {
+                e.preventDefault();
+                inp.blur();
+              }
+            },
+            onInput: (e) => {
+              e.stopPropagation();
+              const nextVal = Number(inp.value);
+              if (!Number.isFinite(nextVal)) return;
+              const prevVal = Number(anc[axis]) || 0;
+              const delta = nextVal - prevVal;
+              anc[axis] = nextVal;
+              if (anc.inHandle) anc.inHandle[axis] = Math.round((anc.inHandle[axis] + delta) * 100) / 100;
+              if (anc.outHandle) anc.outHandle[axis] = Math.round((anc.outHandle[axis] + delta) * 100) / 100;
+              const nextD = formatSubpathsToD(parsedSubs, 2);
+              textarea.value = nextD;
+              readoutEl.textContent = formatDisplayValue(desc, nextD);
+              onChange?.(desc, nextD, false);
+            },
+            onChange: (e) => {
+              e.stopPropagation();
+              const nextVal = Number(inp.value);
+              if (!Number.isFinite(nextVal)) return;
+              const nextD = formatSubpathsToD(parsedSubs, 2);
+              textarea.value = nextD;
+              readoutEl.textContent = formatDisplayValue(desc, nextD);
+              onChange?.(desc, nextD, true);
+            },
+          });
+          inp.value = String(Math.round((Number(anc[axis]) || 0) * 10) / 10);
+          return inp;
+        };
+
+        const vRow = el(
+          'div',
+          {
+            className: `anim-vertex-row${isAct ? ' is-active' : ''}`,
+            onClick: (e) => {
+              e.stopPropagation();
+              onSelectVertex?.({ subpathIndex: sIdx, anchorIndex: aIdx });
+            },
+          },
+          [
+            el('span', { className: 'anim-vertex-tag' }, tagText),
+            el('label', { className: 'anim-vertex-field' }, [el('span', {}, 'X'), makeCoordInput('x')]),
+            el('label', { className: 'anim-vertex-field' }, [el('span', {}, 'Y'), makeCoordInput('y')]),
+          ]
+        );
+        verticesList.appendChild(vRow);
+      });
+    });
+
+    if (totalAnchors > 0) {
+      verticesWrap.append(verticesHead, verticesList);
+    }
+
+    const actions = el('div', { className: 'anim-pathd-actions' }, [applyBtn, formatBtn, copyBtn]);
+    wrap.append(stageToggleBtn, verticesWrap, textarea, statusEl, actions);
+    controlHost.append(wrap);
+  } else if (desc.type === 'widthProfile') {
+    const safeStrokeW = Math.max(0.5, Number(strokeWidth) || 4);
+    const baseHalf = Math.max(0.5, safeStrokeW * 0.5);
+    const normalizePts = (raw) => {
+      const src = Array.isArray(raw) && raw.length >= 2
+        ? raw
+        : [
+            { t: 0, widthLeft: Number(baseHalf.toFixed(2)), widthRight: Number(baseHalf.toFixed(2)) },
+            { t: 1, widthLeft: Number(baseHalf.toFixed(2)), widthRight: Number(baseHalf.toFixed(2)) },
+          ];
+      return src
+        .map((pt) => ({
+          t: Math.max(0, Math.min(1, Number(pt.t) || 0)),
+          widthLeft: Math.max(0, Math.min(200, Number(pt.widthLeft ?? baseHalf))),
+          widthRight: Math.max(0, Math.min(200, Number(pt.widthRight ?? baseHalf))),
+        }))
+        .sort((a, b) => a.t - b.t);
+    };
+
+    const points = normalizePts(value);
+    const wrap = el('div', { className: 'anim-wprof-wrap' });
+
+    // Live SVG taper preview
+    const prevW = 240;
+    const prevH = 44;
+    const prevSvg = svgEl('svg', {
+      viewBox: `0 0 ${prevW} ${prevH}`,
+      class: 'anim-wprof-preview',
+      'aria-hidden': 'true',
+    });
+    const prevPath = svgEl('path', { fill: 'rgba(37, 99, 235, 0.22)', stroke: '#2563EB', 'stroke-width': 1.5 });
+    const prevMid = svgEl('line', { x1: 6, y1: prevH / 2, x2: prevW - 6, y2: prevH / 2, stroke: 'rgba(37, 99, 235, 0.4)', 'stroke-dasharray': '3 3', 'stroke-width': 1 });
+    prevSvg.append(prevMid, prevPath);
+
+    const drawPreview = (pts) => {
+      const sorted = normalizePts(pts);
+      const maxW = Math.max(baseHalf * 1.2, 1.2, ...sorted.map((p) => Math.max(p.widthLeft, p.widthRight)));
+      const midY = prevH / 2;
+      const scaleY = (prevH * 0.4) / maxW;
+      const xOf = (t) => 8 + t * (prevW - 16);
+      const top = sorted.map((p) => `${xOf(p.t).toFixed(1)} ${(midY - p.widthLeft * scaleY).toFixed(1)}`);
+      const bot = [...sorted].reverse().map((p) => `${xOf(p.t).toFixed(1)} ${(midY + p.widthRight * scaleY).toFixed(1)}`);
+      prevPath.setAttribute('d', `M ${top.join(' L ')} L ${bot.join(' L ')} Z`);
+    };
+    drawPreview(points);
+
+    const presetSel = el(
+      'select',
+      {
+        className: 'anim-select',
+        'aria-label': 'Preset de largura variável',
+        onClick: (e) => e.stopPropagation(),
+        onChange: (e) => {
+          e.stopPropagation();
+          const pr = WIDTH_PROFILE_PRESETS.find((item) => item.id === presetSel.value);
+          if (!pr) return;
+          const scaled = pr.id === 'uniform'
+            ? []
+            : (applyWidthProfilePreset({ stroke: { width: safeStrokeW } }, pr.id) || []).map((pt) => ({
+                t: Number(pt.t.toFixed(3)),
+                widthLeft: Number(Math.min(200, pt.widthLeft).toFixed(2)),
+                widthRight: Number(Math.min(200, pt.widthRight).toFixed(2)),
+              }));
+          drawPreview(scaled);
+          readoutEl.textContent = formatDisplayValue(desc, scaled);
+          onChange?.(desc, scaled, true);
+        },
+      },
+      [
+        el('option', { value: '' }, 'Escolher preset...'),
+        ...WIDTH_PROFILE_PRESETS.map((pr) => el('option', { value: pr.id }, pr.label)),
+      ]
+    );
+
+    const ptsHead = el('div', { className: 'anim-pathd-vertices-head' });
+    const addPtBtn = el(
+      'button',
+      {
+        type: 'button',
+        className: 'anim-vertex-mini-btn',
+        onClick: (e) => {
+          e.stopPropagation();
+          const sorted = normalizePts(points);
+          let bestIdx = 0;
+          let bestGap = -1;
+          for (let i = 0; i < sorted.length - 1; i++) {
+            const gap = sorted[i + 1].t - sorted[i].t;
+            if (gap > bestGap) {
+              bestGap = gap;
+              bestIdx = i;
+            }
+          }
+          const a = sorted[bestIdx];
+          const b = sorted[bestIdx + 1] || a;
+          sorted.push({
+            t: Number(((a.t + b.t) * 0.5).toFixed(3)),
+            widthLeft: Number(((a.widthLeft + b.widthLeft) * 0.5).toFixed(2)),
+            widthRight: Number(((a.widthRight + b.widthRight) * 0.5).toFixed(2)),
+          });
+          sorted.sort((x, y) => x.t - y.t);
+          onChange?.(desc, sorted, true);
+        },
+      },
+      [icon('plus', 12), el('span', {}, 'Ponto')]
+    );
+    const removePtBtn = el(
+      'button',
+      {
+        type: 'button',
+        className: 'anim-vertex-mini-btn',
+        disabled: points.length <= 2,
+        onClick: (e) => {
+          e.stopPropagation();
+          if (points.length <= 2) return;
+          const nextPts = points.slice(0, -1);
+          nextPts[nextPts.length - 1] = { ...nextPts[nextPts.length - 1], t: 1 };
+          onChange?.(desc, nextPts, true);
+        },
+      },
+      [icon('minus', 12), el('span', {}, 'Ponto')]
+    );
+    ptsHead.append(
+      el('span', { className: 'anim-pathd-vertices-title' }, `Pontos (${points.length})`),
+      el('div', { className: 'anim-pathd-vertices-tools' }, [addPtBtn, removePtBtn])
+    );
+
+    const ptsList = el('div', { className: 'anim-pathd-vertices-list' });
+    points.forEach((pt, idx) => {
+      const makeField = (label, key, min, max, step, displayMul = 1) => {
+        const inp = el('input', {
+          type: 'number',
+          className: 'anim-vertex-num',
+          min: String(min),
+          max: String(max),
+          step: String(step),
+          value: String(Number((pt[key] * displayMul).toFixed(displayMul === 100 ? 0 : 2))),
+          'aria-label': `Ponto ${idx + 1} ${label}`,
+          onClick: (e) => e.stopPropagation(),
+          onPointerdown: (e) => e.stopPropagation(),
+          onKeydown: (e) => {
+            e.stopPropagation();
+            if (e.key === 'Enter') {
+              e.preventDefault();
+              inp.blur();
+            }
+          },
+          onInput: (e) => {
+            e.stopPropagation();
+            const rawNum = Number(inp.value);
+            if (!Number.isFinite(rawNum)) return;
+            pt[key] = Math.max(min / displayMul, Math.min(max / displayMul, rawNum / displayMul));
+            drawPreview(points);
+            readoutEl.textContent = formatDisplayValue(desc, points);
+            onChange?.(desc, points.map((p) => ({ ...p })), false);
+          },
+          onChange: (e) => {
+            e.stopPropagation();
+            const rawNum = Number(inp.value);
+            if (!Number.isFinite(rawNum)) return;
+            pt[key] = Math.max(min / displayMul, Math.min(max / displayMul, rawNum / displayMul));
+            drawPreview(points);
+            onChange?.(desc, points.map((p) => ({ ...p })).sort((a, b) => a.t - b.t), true);
+          },
+        });
+        inp.value = String(Number((pt[key] * displayMul).toFixed(displayMul === 100 ? 0 : 2)));
+        return el('label', { className: 'anim-vertex-field' }, [el('span', {}, label), inp]);
+      };
+      ptsList.appendChild(
+        el('div', { className: 'anim-vertex-row' }, [
+          makeField('%', 't', 0, 100, 1, 100),
+          makeField('E', 'widthLeft', 0, 200, 0.5, 1),
+          makeField('D', 'widthRight', 0, 200, 0.5, 1),
+        ])
+      );
+    });
+
+    wrap.append(prevSvg, presetSel, ptsHead, ptsList);
+    controlHost.append(wrap);
   }
 
   row.append(header, controlHost);
