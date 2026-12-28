@@ -94,14 +94,132 @@ export function rectsToPathData(rects) {
 }
 
 /**
- * Converts a pixel RGBA buffer into validated Android Vector Drawable XML
- * using exact greedy maximal rectangle merging per unique RGBA color.
+ * Traces all pixels of a single color key into exact, seamless, orthogonal closed contour loops
+ * (CW outer contours + CCW inner holes in Y-down coordinates) with collinear vertex removal.
+ * Works cleanly with both Android/SVG nonzero and evenodd fill rules, including holes, islands,
+ * and diagonal corner touches (right-hand rule keeps filled region strictly on the right).
+ */
+export function traceColorMaskToContours(width, height, colorKey, pixelKeys) {
+  const isFill = (x, y) => x >= 0 && y >= 0 && x < width && y < height && pixelKeys[y * width + x] === colorKey;
+
+  // Direction index: 0 = Right (+1,0), 1 = Down (0,+1), 2 = Left (-1,0), 3 = Up (0,-1)
+  const DX = [1, 0, -1, 0];
+  const DY = [0, 1, 0, -1];
+  const stride = width + 1;
+  const outEdges = new Map();
+
+  const addEdge = (x, y, dir) => {
+    const vKey = y * stride + x;
+    let slot = outEdges.get(vKey);
+    if (!slot) {
+      slot = [];
+      outEdges.set(vKey, slot);
+    }
+    slot.push({ x, y, dir, nx: x + DX[dir], ny: y + DY[dir], used: false });
+  };
+
+  for (let y = 0; y < height; y++) {
+    const rowOff = y * width;
+    for (let x = 0; x < width; x++) {
+      if (pixelKeys[rowOff + x] !== colorKey) continue;
+      if (!isFill(x, y - 1)) addEdge(x, y, 0);         // top: right
+      if (!isFill(x + 1, y)) addEdge(x + 1, y, 1);     // right: down
+      if (!isFill(x, y + 1)) addEdge(x + 1, y + 1, 2); // bottom: left
+      if (!isFill(x - 1, y)) addEdge(x, y + 1, 3);     // left: up
+    }
+  }
+
+  const pickNextEdge = (vx, vy, inDir) => {
+    const list = outEdges.get(vy * stride + vx);
+    if (!list) return null;
+    // Right turn keeps filled region strictly on the right side (separates diagonal pinches cleanly)
+    const prefs = [(inDir + 1) & 3, inDir, (inDir + 3) & 3, (inDir + 2) & 3];
+    for (let p = 0; p < 4; p++) {
+      const wantDir = prefs[p];
+      for (let i = 0; i < list.length; i++) {
+        const e = list[i];
+        if (!e.used && e.dir === wantDir) return e;
+      }
+    }
+    return null;
+  };
+
+  const contours = [];
+  for (const list of outEdges.values()) {
+    for (let i = 0; i < list.length; i++) {
+      const start = list[i];
+      if (start.used) continue;
+
+      const rawPts = [];
+      let cur = start;
+      let guard = 0;
+      const maxSteps = width * height * 4 + 8;
+
+      while (cur && !cur.used && guard++ < maxSteps) {
+        cur.used = true;
+        rawPts.push({ x: cur.x, y: cur.y });
+        if (cur.nx === start.x && cur.ny === start.y) break;
+        cur = pickNextEdge(cur.nx, cur.ny, cur.dir);
+      }
+
+      if (rawPts.length < 4) continue;
+
+      // Remove collinear intermediate vertices along straight horizontal/vertical edges
+      const simplified = [];
+      const n = rawPts.length;
+      for (let k = 0; k < n; k++) {
+        const prev = rawPts[(k - 1 + n) % n];
+        const curr = rawPts[k];
+        const next = rawPts[(k + 1) % n];
+        const sameX = prev.x === curr.x && curr.x === next.x;
+        const sameY = prev.y === curr.y && curr.y === next.y;
+        if (!sameX && !sameY) simplified.push(curr);
+      }
+
+      if (simplified.length >= 4) {
+        contours.push(simplified);
+      }
+    }
+  }
+
+  return contours;
+}
+
+/**
+ * Serializes simplified orthogonal contour loops into compact Android Vector Drawable pathData.
+ * Example: M0,0h4v2h-2v2h-2Z
+ */
+export function contoursToPathData(contours) {
+  if (!contours || contours.length === 0) return '';
+  let out = '';
+  for (let i = 0; i < contours.length; i++) {
+    const pts = contours[i];
+    if (!pts || pts.length < 3) continue;
+    let seg = `M${pts[0].x},${pts[0].y}`;
+    for (let j = 1; j < pts.length; j++) {
+      const dx = pts[j].x - pts[j - 1].x;
+      const dy = pts[j].y - pts[j - 1].y;
+      if (dx !== 0 && dy === 0) seg += `h${dx}`;
+      else if (dy !== 0 && dx === 0) seg += `v${dy}`;
+      else if (dx !== 0 || dy !== 0) seg += `l${dx},${dy}`;
+    }
+    out += `${seg}Z`;
+  }
+  return out;
+}
+
+/**
+ * Converts a pixel RGBA buffer into validated Android Vector Drawable XML.
+ * Supports two modes:
+ * - 'rects' (default/legacy): disjoint maximal rectangles per unique color.
+ * - 'merged': all same-color pixels fused into a single seamless contour object (no internal seams).
  */
 export function convertPixelBufferToVectorDrawable(buf, options = {}) {
   const w = Math.max(1, Math.round(Number(buf?.width) || 32));
   const h = Math.max(1, Math.round(Number(buf?.height) || 32));
   const d = buf?.data || new Uint8ClampedArray(w * h * 4);
 
+  const mergeMode = options.mergeMode === 'merged' ? 'merged' : 'rects';
   const alphaThreshold = Math.max(1, Math.min(255, Math.round(Number(options.alphaThreshold ?? 1))));
   const resourceName = sanitizeAndroidResourceName(options.resourceName || 'ic_pixel_art');
   const dpWidth = Math.max(1, Math.min(1024, Math.round(Number(options.dpWidth) || w)));
@@ -123,7 +241,6 @@ export function convertPixelBufferToVectorDrawable(buf, options = {}) {
     }
     nonEmptyPixels++;
     const key = rgbaKey(d[off], d[off + 1], d[off + 2], a);
-    // Guarantee non-zero sentinel for opaque/visible pixels by using Map
     pixelKeys[i] = key >>> 0;
     colorCounts.set(key >>> 0, (colorCounts.get(key >>> 0) || 0) + 1);
   }
@@ -133,17 +250,34 @@ export function convertPixelBufferToVectorDrawable(buf, options = {}) {
 
   const layers = [];
   let totalRects = 0;
+  let totalContours = 0;
+  let totalSegments = 0;
   const pathNodes = [];
 
   for (let i = 0; i < sortedColors.length; i++) {
     const [key, pixelCount] = sortedColors[i];
     const rgba = keyToRgba(key);
     const hex = rgbaToHex(rgba);
-    const rects = mergeColorMaskToRects(w, h, key, pixelKeys);
-    if (rects.length === 0) continue;
 
-    totalRects += rects.length;
-    const pathData = rectsToPathData(rects);
+    let rects = [];
+    let contours = null;
+    let pathData = '';
+
+    if (mergeMode === 'merged') {
+      contours = traceColorMaskToContours(w, h, key, pixelKeys);
+      if (contours.length === 0) continue;
+      totalContours += contours.length;
+      for (let c = 0; c < contours.length; c++) {
+        totalSegments += contours[c].length;
+      }
+      pathData = contoursToPathData(contours);
+    } else {
+      rects = mergeColorMaskToRects(w, h, key, pixelKeys);
+      if (rects.length === 0) continue;
+      totalRects += rects.length;
+      pathData = rectsToPathData(rects);
+    }
+
     const isSemiTransparent = rgba.a < 255;
     const fillAlphaAttr = isSemiTransparent ? `\n        android:fillAlpha="${formatAlpha(rgba.a)}"` : '';
     const nameAttr = includeNames ? `\n        android:name="color_${i + 1}_${hex.slice(1).toLowerCase()}"` : '';
@@ -162,6 +296,7 @@ export function convertPixelBufferToVectorDrawable(buf, options = {}) {
       alphaRatio: rgba.a / 255,
       pixelCount,
       rects,
+      contours,
       pathData,
     });
   }
@@ -181,13 +316,15 @@ export function convertPixelBufferToVectorDrawable(buf, options = {}) {
 
   const rawRectBytes = nonEmptyPixels * 24;
   const byteSize = typeof TextEncoder !== 'undefined' ? new TextEncoder().encode(xml).length : xml.length;
+  const compactCount = mergeMode === 'merged' ? totalContours : totalRects;
   const reductionPct = nonEmptyPixels > 0
-    ? Math.max(0, Math.round((1 - totalRects / nonEmptyPixels) * 100))
+    ? Math.max(0, Math.round((1 - compactCount / nonEmptyPixels) * 100))
     : 0;
 
   return {
     xml,
     resourceName,
+    mergeMode,
     width: w,
     height: h,
     dpWidth,
@@ -199,6 +336,8 @@ export function convertPixelBufferToVectorDrawable(buf, options = {}) {
       colorCount: layers.length,
       pathCount: layers.length,
       rectCount: totalRects,
+      contourCount: totalContours,
+      segmentCount: totalSegments,
       nonEmptyPixels,
       rawRectBytes,
       byteSize,
@@ -224,22 +363,40 @@ export function buildVectorObjectsFromPixelResult(result, artboard, layerId) {
 
   for (let i = 0; i < result.layers.length; i++) {
     const layer = result.layers[i];
-    const subpaths = layer.rects.map((r) => {
-      const x1 = ox + r.x * scaleX;
-      const y1 = oy + r.y * scaleY;
-      const x2 = ox + (r.x + r.w) * scaleX;
-      const y2 = oy + (r.y + r.h) * scaleY;
-      return {
+    let subpaths;
+
+    if (result.mergeMode === 'merged' && Array.isArray(layer.contours) && layer.contours.length > 0) {
+      subpaths = layer.contours.map((pts) => ({
         id: createId('sub'),
         closed: true,
-        anchors: [
-          { x: x1, y: y1, inHandle: null, outHandle: null, kind: 'corner' },
-          { x: x2, y: y1, inHandle: null, outHandle: null, kind: 'corner' },
-          { x: x2, y: y2, inHandle: null, outHandle: null, kind: 'corner' },
-          { x: x1, y: y2, inHandle: null, outHandle: null, kind: 'corner' },
-        ],
-      };
-    });
+        anchors: pts.map((pt) => ({
+          x: ox + pt.x * scaleX,
+          y: oy + pt.y * scaleY,
+          inHandle: null,
+          outHandle: null,
+          kind: 'corner',
+        })),
+      }));
+    } else {
+      subpaths = (layer.rects || []).map((r) => {
+        const x1 = ox + r.x * scaleX;
+        const y1 = oy + r.y * scaleY;
+        const x2 = ox + (r.x + r.w) * scaleX;
+        const y2 = oy + (r.y + r.h) * scaleY;
+        return {
+          id: createId('sub'),
+          closed: true,
+          anchors: [
+            { x: x1, y: y1, inHandle: null, outHandle: null, kind: 'corner' },
+            { x: x2, y: y1, inHandle: null, outHandle: null, kind: 'corner' },
+            { x: x2, y: y2, inHandle: null, outHandle: null, kind: 'corner' },
+            { x: x1, y: y2, inHandle: null, outHandle: null, kind: 'corner' },
+          ],
+        };
+      });
+    }
+
+    if (subpaths.length === 0) continue;
 
     const obj = createCompoundPathObject(
       subpaths,
@@ -253,6 +410,9 @@ export function buildVectorObjectsFromPixelResult(result, artboard, layerId) {
         strokeWidth: 0,
       }
     );
+    if (result.mergeMode === 'merged') {
+      obj.fillRule = 'nonzero';
+    }
     if (layer.a < 255) {
       obj.opacity = Number((layer.a / 255).toFixed(3));
     }

@@ -1,12 +1,13 @@
 /**
  * Animador de Objetos — Dedicated Mobile-First Liquid Glass Light Animation Editor Page.
- * Modular orchestrator connecting artboard selection, live SVG preview stage,
- * scrubbable keyframe timeline, full object parameter inspector, presets, and exporters.
+ * Persistent live preview stage + collapsible scrubbable timeline below the stage,
+ * Undo/Redo history stack, layer stacking reorder (↑/↓), full parameter inspector,
+ * presets, and exporters with hybrid WebGL2/Canvas2D/SVG rendering parity.
  */
 
 import { el } from '../core/dom.js';
 import { cloneDeep } from '../core/objectManager.js';
-import { getArtboardObjects } from '../document/artboardEngine.js';
+import { reorderStackItem } from '../layers/layerEngine.js';
 import { icon } from '../ui/icons.js';
 import {
   applyPresetToObject,
@@ -32,13 +33,16 @@ import {
   normalizeArtboardAnimation,
 } from './animationSchema.js';
 import { buildEasingPicker, buildParamControlRow } from './animationControls.js';
-import { createAnimationStage } from './animationStage.js';
+import { createAnimationStage, getOrderedArtboardObjects } from './animationStage.js';
 import { createAnimationTimeline } from './animationTimeline.js';
 import {
   exportAnimationToCss,
   exportAnimationToJson,
   exportAnimationToSmilSnippet,
 } from './animationExporter.js';
+
+const MAX_HISTORY = 60;
+const TIMELINE_PREF_KEY = 'ill_anim_timeline_open';
 
 const OBJECT_KIND_LABELS = {
   shape: 'Forma',
@@ -65,14 +69,59 @@ function downloadTextFile(filename, content, mime = 'text/plain;charset=utf-8') 
   window.setTimeout(() => URL.revokeObjectURL(url), 1000);
 }
 
+/**
+ * Determines whether an object can move 'up' (closer to front) or 'down' (closer to back).
+ * Moves inside its sibling list (group.childIds or layer.objectIds) first, and crosses to
+ * reordering its root layer on the same artboard when already at a layer boundary.
+ */
+function resolveReorderTarget(doc, obj, dir) {
+  if (!doc || !obj) return null;
+  if (obj.parentId && doc.objects?.[obj.parentId]?.kind === 'group') {
+    const list = doc.objects[obj.parentId].childIds || [];
+    const idx = list.indexOf(obj.id);
+    if (idx < 0) return null;
+    if (dir === 'up' && idx < list.length - 1) return { kind: 'object', id: obj.id };
+    if (dir === 'down' && idx > 0) return { kind: 'object', id: obj.id };
+    return null;
+  }
+
+  const layer = (doc.layers || []).find((l) => l.id === obj.layerId);
+  if (!layer) return null;
+  const list = layer.objectIds || [];
+  const idx = list.indexOf(obj.id);
+  if (idx >= 0) {
+    if (dir === 'up' && idx < list.length - 1) return { kind: 'object', id: obj.id };
+    if (dir === 'down' && idx > 0) return { kind: 'object', id: obj.id };
+  }
+
+  if (layer.parentLayerId) {
+    const parent = (doc.layers || []).find((l) => l.id === layer.parentLayerId);
+    const sList = parent?.childLayerIds || [];
+    const sIdx = sList.indexOf(layer.id);
+    if (dir === 'up' && sIdx >= 0 && sIdx < sList.length - 1) return { kind: 'layer', id: layer.id };
+    if (dir === 'down' && sIdx > 0) return { kind: 'layer', id: layer.id };
+    return null;
+  }
+
+  const sameArtLayers = (doc.layers || []).filter(
+    (l) => !l.parentLayerId && (l.scope === 'global' || l.artboardId === layer.artboardId)
+  );
+  const posInArt = sameArtLayers.findIndex((l) => l.id === layer.id);
+  if (posInArt < 0) return null;
+  if (dir === 'up' && posInArt < sameArtLayers.length - 1) return { kind: 'layer', id: layer.id };
+  if (dir === 'down' && posInArt > 0) return { kind: 'layer', id: layer.id };
+  return null;
+}
+
 export function openAnimationEditorPage({
   doc,
   initialArtboardId = null,
   initialObjectId = null,
+  lgRenderMode = 'auto',
   onCommitDoc,
   onNotify,
 }) {
-  const workingDoc = cloneDeep(doc);
+  let workingDoc = cloneDeep(doc);
   if (!workingDoc.animations || typeof workingDoc.animations !== 'object') {
     workingDoc.animations = {};
   }
@@ -103,13 +152,92 @@ export function openAnimationEditorPage({
     return workingDoc.animations[artId];
   }
 
-  function setAnim(nextAnim) {
-    workingDoc.animations[activeArtboardId] = normalizeArtboardAnimation(nextAnim, activeArtboardId);
-    dirty = true;
+  // Undo / Redo History (snapshots cover animations, layer ordering, and objects)
+  function takeSnapshot() {
+    return {
+      animations: cloneDeep(workingDoc.animations),
+      layers: cloneDeep(workingDoc.layers),
+      objects: cloneDeep(workingDoc.objects),
+      activeArtboardId,
+      selectedObjectId,
+    };
   }
 
+  function applySnapshot(snap) {
+    if (!snap) return;
+    workingDoc.animations = cloneDeep(snap.animations);
+    workingDoc.layers = cloneDeep(snap.layers);
+    workingDoc.objects = cloneDeep(snap.objects);
+    if (snap.activeArtboardId && artboards.some((a) => a.id === snap.activeArtboardId)) {
+      activeArtboardId = snap.activeArtboardId;
+    }
+    selectedObjectId = snap.selectedObjectId && workingDoc.objects?.[snap.selectedObjectId]
+      ? snap.selectedObjectId
+      : (getObjectsForActiveArtboard()[0]?.id || null);
+    dirty = true;
+    pendingGestureSnapshot = null;
+    syncHistoryButtons();
+    refreshAll();
+  }
+
+  let history = [];
+  let historyIndex = -1;
+  let pendingGestureSnapshot = null;
+
+  function commitHistoryState() {
+    const snap = takeSnapshot();
+    if (historyIndex < history.length - 1) {
+      history = history.slice(0, historyIndex + 1);
+    }
+    history.push(snap);
+    if (history.length > MAX_HISTORY) {
+      history.shift();
+    } else {
+      historyIndex++;
+    }
+    syncHistoryButtons();
+  }
+
+  function beginGestureEdit() {
+    if (!pendingGestureSnapshot) {
+      pendingGestureSnapshot = takeSnapshot();
+    }
+  }
+
+  function endGestureEdit() {
+    if (pendingGestureSnapshot) {
+      // Ensure baseline snapshot matches start of gesture before pushing new state
+      history[historyIndex] = pendingGestureSnapshot;
+      pendingGestureSnapshot = null;
+    }
+    commitHistoryState();
+  }
+
+  function undo() {
+    if (historyIndex <= 0) return;
+    stopPlayback();
+    historyIndex--;
+    applySnapshot(history[historyIndex]);
+  }
+
+  function redo() {
+    if (historyIndex >= history.length - 1) return;
+    stopPlayback();
+    historyIndex++;
+    applySnapshot(history[historyIndex]);
+  }
+
+  function setAnim(nextAnim, { recordHistory = true } = {}) {
+    workingDoc.animations[activeArtboardId] = normalizeArtboardAnimation(nextAnim, activeArtboardId);
+    dirty = true;
+    if (recordHistory) commitHistoryState();
+  }
+
+  // Returns objects in visual Layers panel order (TOP -> BOTTOM)
   function getObjectsForActiveArtboard() {
-    return getArtboardObjects(workingDoc, activeArtboardId).filter((o) => o && o.transform);
+    return getOrderedArtboardObjects(workingDoc, activeArtboardId)
+      .filter((o) => o && o.transform)
+      .reverse();
   }
 
   let dirty = false;
@@ -119,17 +247,28 @@ export function openAnimationEditorPage({
   let playSpeed = 1;
   let rafId = null;
   let lastTickTs = 0;
-  let activeTab = 'stage'; // mobile tabs: 'stage' | 'params' | 'presets' | 'export'
+  let activeTab = 'params'; // mobile docked tabs: 'layers' | 'params' | 'presets' | 'export'
   let activeCategoryId = 'transform';
   let focusedParamPath = 'transform.x';
   let exportFormat = 'css'; // 'css' | 'json' | 'smil'
   let searchQuery = '';
+  let timelineOpen = (() => {
+    try {
+      return window.localStorage?.getItem(TIMELINE_PREF_KEY) !== '0';
+    } catch {
+      return true;
+    }
+  })();
 
   const initialObjs = getObjectsForActiveArtboard();
   let selectedObjectId =
     initialObjectId && initialObjs.some((o) => o.id === initialObjectId)
       ? initialObjectId
       : (initialObjs[0]?.id || null);
+
+  // Seed initial history baseline
+  history = [takeSnapshot()];
+  historyIndex = 0;
 
   function getSelectedObject() {
     if (!selectedObjectId) return null;
@@ -142,6 +281,33 @@ export function openAnimationEditorPage({
     return desc ? desc.label : propPath;
   }
 
+  function toggleTimelineOpen() {
+    timelineOpen = !timelineOpen;
+    try {
+      window.localStorage?.setItem(TIMELINE_PREF_KEY, timelineOpen ? '1' : '0');
+    } catch {
+      // ignore storage errors
+    }
+    syncTimelineCardState();
+    refreshTimelineOnly();
+  }
+
+  function handleReorderObject(obj, dir) {
+    const target = resolveReorderTarget(workingDoc, obj, dir);
+    if (!target) return;
+    stopPlayback();
+    const res = reorderStackItem(workingDoc, target, dir);
+    if (res?.nextDoc && res.nextDoc !== workingDoc) {
+      workingDoc = res.nextDoc;
+      if (!workingDoc.animations || typeof workingDoc.animations !== 'object') {
+        workingDoc.animations = {};
+      }
+      dirty = true;
+      commitHistoryState();
+      refreshAll();
+    }
+  }
+
   // Root overlay container (Liquid Glass Light isolated theme)
   const overlay = el('div', {
     className: 'anim-page-overlay',
@@ -150,7 +316,7 @@ export function openAnimationEditorPage({
     'aria-label': 'Animador de Objetos',
   });
 
-  // Top Header (compact <= 56px, 3 clean zones)
+  // Top Header (compact <= 54px, 3 clean zones with Undo/Redo)
   const backBtn = el(
     'button',
     {
@@ -162,6 +328,37 @@ export function openAnimationEditorPage({
     },
     icon('chevronLeft', 20)
   );
+
+  const undoBtn = el(
+    'button',
+    {
+      type: 'button',
+      className: 'anim-header-btn',
+      'aria-label': 'Desfazer',
+      title: 'Desfazer (Ctrl+Z)',
+      disabled: true,
+      onClick: undo,
+    },
+    icon('undo', 18)
+  );
+
+  const redoBtn = el(
+    'button',
+    {
+      type: 'button',
+      className: 'anim-header-btn',
+      'aria-label': 'Refazer',
+      title: 'Refazer (Ctrl+Shift+Z)',
+      disabled: true,
+      onClick: redo,
+    },
+    icon('redo', 18)
+  );
+
+  function syncHistoryButtons() {
+    undoBtn.disabled = historyIndex <= 0;
+    redoBtn.disabled = historyIndex >= history.length - 1;
+  }
 
   const artSelect = el(
     'select',
@@ -198,13 +395,22 @@ export function openAnimationEditorPage({
   );
 
   const topbar = el('header', { className: 'anim-topbar' }, [
-    el('div', { className: 'anim-topbar-left' }, [backBtn, el('span', { className: 'anim-brand-title' }, 'Animação')]),
+    el('div', { className: 'anim-topbar-left' }, [
+      backBtn,
+      el('span', { className: 'anim-brand-title' }, 'Animação'),
+    ]),
     el('div', { className: 'anim-topbar-center' }, [artSelect]),
-    el('div', { className: 'anim-topbar-right' }, [saveBtn]),
+    el('div', { className: 'anim-topbar-right' }, [
+      undoBtn,
+      redoBtn,
+      el('span', { className: 'anim-topbar-divider', 'aria-hidden': 'true' }),
+      saveBtn,
+    ]),
   ]);
 
   // Stage & Timeline components
   const stage = createAnimationStage({
+    lgRenderMode,
     onSelectObject: (oid) => {
       selectedObjectId = oid;
       refreshAll();
@@ -269,16 +475,24 @@ export function openAnimationEditorPage({
       refreshParamsOnly();
       refreshTimelineOnly();
     },
+    onBeginEdit: () => {
+      beginGestureEdit();
+    },
     onMoveKeyframe: (objId, propPath, kfId, newMs, committed) => {
-      setAnim(moveKeyframe(getAnim(), objId, propPath, kfId, newMs));
+      if (!committed) beginGestureEdit();
+      setAnim(moveKeyframe(getAnim(), objId, propPath, kfId, newMs), { recordHistory: false });
       playheadMs = newMs;
       renderStageOnly();
-      if (committed) refreshAll();
+      if (committed) {
+        endGestureEdit();
+        refreshAll();
+      }
     },
     onDeleteKeyframe: (objId, propPath, kfId) => {
       setAnim(deleteKeyframe(getAnim(), objId, propPath, kfId));
       refreshAll();
     },
+    onToggleExpanded: toggleTimelineOpen,
   });
 
   // Panels
@@ -288,21 +502,30 @@ export function openAnimationEditorPage({
   const paramsPanelEl = el('div', { className: 'anim-params-panel' });
   const exportPanelEl = el('div', { className: 'anim-export-panel' });
 
-  const leftCol = el('aside', { className: 'anim-col anim-col-left' }, [
+  const leftLayersSection = el('section', { className: 'anim-left-section anim-left-layers' }, [
     el('div', { className: 'anim-section-head' }, [
-      el('h2', { className: 'anim-section-title' }, 'Objetos da Prancheta'),
+      el('h2', { className: 'anim-section-title' }, 'Camadas e Objetos'),
       metaLine,
     ]),
     objectsListEl,
+  ]);
+
+  const leftPresetsSection = el('section', { className: 'anim-left-section anim-left-presets' }, [
     el('div', { className: 'anim-section-head anim-presets-desktop-head' }, [
       el('h2', { className: 'anim-section-title' }, 'Presets Rápidos'),
     ]),
     presetsListEl,
   ]);
 
+  const leftCol = el('aside', { className: 'anim-col anim-col-left' }, [
+    leftLayersSection,
+    leftPresetsSection,
+  ]);
+
+  const timelineCard = el('div', { className: 'anim-timeline-card' }, [timeline.el]);
   const centerCol = el('main', { className: 'anim-col anim-col-center' }, [
     el('div', { className: 'anim-stage-card' }, [stage.el]),
-    el('div', { className: 'anim-timeline-card' }, [timeline.el]),
+    timelineCard,
   ]);
 
   const rightCol = el('aside', { className: 'anim-col anim-col-right' }, [
@@ -310,12 +533,16 @@ export function openAnimationEditorPage({
   ]);
 
   const mobileSubHost = el('div', { className: 'anim-mobile-subhost' });
-  const workspace = el('div', { className: 'anim-workspace' }, [leftCol, centerCol, rightCol, mobileSubHost]);
+  const workspace = el('div', { className: 'anim-workspace' }, [centerCol, leftCol, rightCol, mobileSubHost]);
 
-  // Mobile bottom navigation dock (44px+ touch targets)
+  function syncTimelineCardState() {
+    timelineCard.classList.toggle('is-collapsed', !timelineOpen);
+  }
+
+  // Mobile bottom navigation dock (Stage + Timeline ALWAYS stay visible above!)
   const navTabs = [
-    { id: 'stage', label: 'Palco', ic: 'film' },
-    { id: 'params', label: 'Parâmetros', ic: 'sliders' },
+    { id: 'layers', label: 'Camadas', ic: 'layers' },
+    { id: 'params', label: 'Ajustes', ic: 'sliders' },
     { id: 'presets', label: 'Presets', ic: 'sparkles' },
     { id: 'export', label: 'Exportar', ic: 'download' },
   ];
@@ -337,7 +564,7 @@ export function openAnimationEditorPage({
               renderBottomNav();
             },
           },
-          [icon(tb.ic, 20), el('span', {}, tb.label)]
+          [icon(tb.ic, 19), el('span', {}, tb.label)]
         )
       );
     });
@@ -361,6 +588,7 @@ export function openAnimationEditorPage({
       artboard: art,
       selectedObjectId,
       showSelectionOutline: !isPlaying,
+      isPlaying,
     });
   }
 
@@ -385,29 +613,74 @@ export function openAnimationEditorPage({
         0
       );
       const isSel = obj.id === selectedObjectId;
-      objectsListEl.appendChild(
-        el(
-          'button',
-          {
-            type: 'button',
-            className: `anim-obj-item${isSel ? ' is-selected' : ''}`,
-            onClick: () => {
-              selectedObjectId = obj.id;
-              refreshAll();
-            },
+      const canUp = Boolean(resolveReorderTarget(workingDoc, obj, 'up'));
+      const canDown = Boolean(resolveReorderTarget(workingDoc, obj, 'down'));
+      const isNested = Boolean(obj.parentId);
+
+      const moveUpBtn = el(
+        'button',
+        {
+          type: 'button',
+          className: 'anim-obj-move-btn',
+          title: 'Mover para cima (trazer para frente)',
+          'aria-label': `Mover ${obj.name || 'objeto'} para cima`,
+          disabled: !canUp,
+          onClick: (e) => {
+            e.stopPropagation();
+            handleReorderObject(obj, 'up');
           },
-          [
-            el('div', { className: 'anim-obj-item-main' }, [
-              el('span', { className: 'anim-obj-name' }, obj.name || 'Objeto'),
-              el('span', { className: 'anim-obj-meta' }, [
-                OBJECT_KIND_LABELS[obj.kind] || obj.kind,
-                kCount > 0 ? ` · ${kCount} kf` : '',
-              ].join('')),
-            ]),
-            kCount > 0 ? icon('diamondFilled', 13) : icon('chevronRight', 15),
-          ]
-        )
+        },
+        icon('arrowUp', 14)
       );
+
+      const moveDownBtn = el(
+        'button',
+        {
+          type: 'button',
+          className: 'anim-obj-move-btn',
+          title: 'Mover para baixo (enviar para trás)',
+          'aria-label': `Mover ${obj.name || 'objeto'} para baixo`,
+          disabled: !canDown,
+          onClick: (e) => {
+            e.stopPropagation();
+            handleReorderObject(obj, 'down');
+          },
+        },
+        icon('arrowDown', 14)
+      );
+
+      const row = el(
+        'div',
+        {
+          className: `anim-obj-item${isSel ? ' is-selected' : ''}${isNested ? ' is-nested' : ''}`,
+        },
+        [
+          el(
+            'button',
+            {
+              type: 'button',
+              className: 'anim-obj-select-btn',
+              onClick: () => {
+                selectedObjectId = obj.id;
+                refreshAll();
+              },
+            },
+            [
+              el('div', { className: 'anim-obj-item-main' }, [
+                el('span', { className: 'anim-obj-name' }, obj.name || 'Objeto'),
+                el('span', { className: 'anim-obj-meta' }, [
+                  OBJECT_KIND_LABELS[obj.kind] || obj.kind,
+                  kCount > 0 ? ` · ${kCount} kf` : '',
+                ].join('')),
+              ]),
+              kCount > 0 ? icon('diamondFilled', 12) : null,
+            ]
+          ),
+          el('div', { className: 'anim-obj-actions' }, [moveUpBtn, moveDownBtn]),
+        ]
+      );
+
+      objectsListEl.appendChild(row);
     });
   }
 
@@ -483,7 +756,7 @@ export function openAnimationEditorPage({
       activeCategoryId = groups[0]?.id || 'transform';
     }
 
-    // Object quick header + export shortcut on desktop
+    // Object quick header + export shortcut
     const head = el('div', { className: 'anim-params-head' }, [
       el('div', { className: 'anim-params-title-wrap' }, [
         el('h2', { className: 'anim-section-title' }, selObj.name || 'Objeto'),
@@ -594,11 +867,16 @@ export function openAnimationEditorPage({
               refreshParamsOnly();
             },
             onChange: (d, rawVal, committed) => {
+              if (!committed) beginGestureEdit();
               const coerced = coerceParamValue(d, rawVal);
               focusedParamPath = d.path;
-              setAnim(upsertKeyframe(getAnim(), selObj.id, d.path, playheadMs, coerced, kfAtNow?.easing || 'easeInOut', kfAtNow?.bezier || null));
+              setAnim(
+                upsertKeyframe(getAnim(), selObj.id, d.path, playheadMs, coerced, kfAtNow?.easing || 'easeInOut', kfAtNow?.bezier || null),
+                { recordHistory: false }
+              );
               renderStageOnly();
               if (committed) {
+                endGestureEdit();
                 refreshTimelineOnly();
                 renderMetaAndObjects();
                 refreshParamsOnly();
@@ -736,6 +1014,7 @@ export function openAnimationEditorPage({
       focusedParamPath,
       artboardObjects: getObjectsForActiveArtboard(),
       findParamLabel,
+      expanded: timelineOpen,
     });
   }
 
@@ -745,6 +1024,7 @@ export function openAnimationEditorPage({
     refreshTimelineOnly();
     renderPresets();
     refreshParamsOnly();
+    syncHistoryButtons();
     if (activeTab === 'export') renderExportPanel();
   }
 
@@ -767,6 +1047,7 @@ export function openAnimationEditorPage({
     if (res.ended) {
       stopPlayback();
       refreshTimelineOnly();
+      renderStageOnly();
       refreshParamsOnly();
       return;
     }
@@ -799,11 +1080,18 @@ export function openAnimationEditorPage({
   }
 
   function onKeyDown(e) {
+    const isMod = e.ctrlKey || e.metaKey;
     if (e.target && (e.target.tagName === 'INPUT' || e.target.tagName === 'TEXTAREA' || e.target.tagName === 'SELECT')) {
       if (e.key === 'Escape') closePage();
       return;
     }
-    if (e.key === 'Escape') {
+    if (isMod && e.key.toLowerCase() === 'z' && !e.shiftKey) {
+      e.preventDefault();
+      undo();
+    } else if (isMod && (e.key.toLowerCase() === 'y' || (e.key.toLowerCase() === 'z' && e.shiftKey))) {
+      e.preventDefault();
+      redo();
+    } else if (e.key === 'Escape') {
       e.preventDefault();
       closePage();
     } else if (e.key === ' ') {
@@ -825,6 +1113,7 @@ export function openAnimationEditorPage({
   function closePage() {
     stopPlayback();
     window.removeEventListener('keydown', onKeyDown);
+    stage.destroy?.();
     if (dirty) {
       onNotify?.('Alterações não salvas descartadas.', 'info');
     }
@@ -835,6 +1124,7 @@ export function openAnimationEditorPage({
   document.body.appendChild(overlay);
   window.addEventListener('keydown', onKeyDown);
 
+  syncTimelineCardState();
   syncMobileTab();
   renderBottomNav();
   refreshAll();

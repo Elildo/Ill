@@ -69,6 +69,7 @@ export const DEFAULT_WATER_DROP_CONFIG = {
   shadowBlur: 18,         // 0 .. 60
   shadowDirection: 52,    // -180 .. 180 (graus; acompanha a luz quando shadowFollowLight = true)
   shadowFollowLight: true,
+  followSceneLight: true, // sincroniza reflexos/cáusticas/sombra com as luzes 2D da prancheta
   shadowOpacity: 0.40,    // 0.0 .. 1.0
   shadowSpread: 1.06,     // 0.5 .. 1.8
   shadowGradient: 0.82,   // 0.0 .. 1.0
@@ -582,6 +583,7 @@ export function normalizeWaterDropConfig(raw) {
     shadowBlur: num(src.shadowBlur, base.shadowBlur, 0, 60),
     shadowDirection,
     shadowFollowLight,
+    followSceneLight: src.followSceneLight !== undefined ? Boolean(src.followSceneLight) : true,
     shadowOpacity: num(src.shadowOpacity, base.shadowOpacity, 0, 1.0),
     shadowSpread: num(src.shadowSpread, base.shadowSpread, 0.5, 1.8),
     shadowGradient: num(src.shadowGradient, base.shadowGradient, 0, 1.0),

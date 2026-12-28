@@ -36,7 +36,6 @@ import {
   extractArtboardObstacles,
   getBoundEmitterLightsForObject,
   getObjectLightingFlags,
-  isLightingExemptObject,
   removeLightEmittersForObjects,
   rgbToHex,
 } from '../geometry/lighting2dEngine.js';
@@ -93,11 +92,13 @@ import {
   deleteCustomLiquidGlassPreset,
   evaluateOpticalEquation,
   exportCustomLiquidGlassPresetsJson,
+  hasActiveLiquidGlass,
   importCustomLiquidGlassPresets,
   loadCustomLiquidGlassPresets,
   normalizeLiquidGlassConfig,
   saveCustomLiquidGlassPreset,
 } from '../geometry/liquidGlassEngine.js';
+import { hasActiveWaterDrop } from '../geometry/waterDropEngine.js';
 import { connectObjectsWithVertexSegments } from '../geometry/objectConnectNN.js';
 import { performStrokeAwareBooleanOperation, shouldCutWithStroke } from '../geometry/objectCutterEngine.js';
 import { localToWorld, reverseSubpaths } from '../geometry/nodeEngine.js';
@@ -4157,10 +4158,34 @@ export function createPropertiesPanel(callbacks) {
           ])
         );
 
-        if (primary.kind !== 'light' && !isLightingExemptObject(primary)) {
+        if (primary.kind !== 'light') {
           const lFlags = getObjectLightingFlags(primary);
           const defaultBlock = canObjectBlockLightByDefault(primary);
-          sec.appendChild(el('div', { style: { fontSize: '11px', color: 'var(--text-secondary)', marginTop: '4px' } }, 'Iluminação 2D · Obstáculo'));
+          const isWd = hasActiveWaterDrop(primary) && !primary.waterDrop?.compareOriginal;
+          const isLg = hasActiveLiquidGlass(primary);
+          const hasFx = Array.isArray(primary.effects) && primary.effects.some((ef) => ef && ef.visible !== false);
+          const is3d = Boolean(primary.meta3d);
+          const tags = [];
+          if (isLg) tags.push('Liquid Glass');
+          if (isWd) tags.push('Gota d’Água');
+          if (is3d) tags.push('3D');
+          if (hasFx) tags.push('Efeitos');
+          if (primary.kind === 'text') tags.push('Texto');
+
+          sec.appendChild(
+            el('div', { style: { display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '6px', marginTop: '4px' } }, [
+              el('div', { style: { fontSize: '11px', color: 'var(--text-secondary)' } }, 'Iluminação 2D · Integração'),
+              tags.length > 0
+                ? el('span', {
+                    style: {
+                      fontSize: '9.5px',
+                      color: 'var(--accent-primary)',
+                      fontWeight: '600',
+                    },
+                  }, tags.join(' · '))
+                : null,
+            ].filter(Boolean))
+          );
           sec.appendChild(
             el('div', { className: 'grid-2', style: { gap: '4px' } }, [
               el('label', {
@@ -4168,7 +4193,7 @@ export function createPropertiesPanel(callbacks) {
                 style: { fontSize: '11px' },
                 title: defaultBlock
                   ? 'Define se este objeto bloqueia a passagem da luz 2D'
-                  : 'Ativar para usar este elemento como obstáculo luminoso',
+                  : 'Ativar para usar este elemento (texto/imagem) como obstáculo luminoso',
               }, [
                 el('input', {
                   type: 'checkbox',
@@ -4200,12 +4225,46 @@ export function createPropertiesPanel(callbacks) {
                 }),
                 'Projetar sombra',
               ]),
+              el('label', {
+                className: 'checkbox-row',
+                style: { fontSize: '11px' },
+                title: 'Define se este objeto recebe reflexos, rim highlight e luz rebatida',
+              }, [
+                el('input', {
+                  type: 'checkbox',
+                  'data-lighting-obstacle': 'receiveLight',
+                  checked: lFlags.receiveLight !== false,
+                  onChange: (e) =>
+                    updateSelected((o) => {
+                      const prev = getObjectLightingFlags(o);
+                      o.lighting = { ...prev, receiveLight: e.target.checked };
+                    }, 'Receber luz 2D'),
+                }),
+                'Receber luz',
+              ]),
+              el('label', {
+                className: 'checkbox-row',
+                style: { fontSize: '11px' },
+                title: 'Sincroniza blur, brilho externo, relevo e saturação dos efeitos com a iluminação 2D',
+              }, [
+                el('input', {
+                  type: 'checkbox',
+                  'data-lighting-obstacle': 'effectResponse',
+                  checked: lFlags.effectResponse !== false,
+                  onChange: (e) =>
+                    updateSelected((o) => {
+                      const prev = getObjectLightingFlags(o);
+                      o.lighting = { ...prev, effectResponse: e.target.checked };
+                    }, 'Integrar efeitos com luz 2D'),
+                }),
+                'Reagir a efeitos',
+              ]),
             ])
           );
 
           // Object -> Light Emitter card
           const nonLightSelIds = selectedObjs
-            .filter((o) => o && o.kind !== 'light' && !isLightingExemptObject(o))
+            .filter((o) => o && o.kind !== 'light')
             .map((o) => o.id);
           const boundLights = getBoundEmitterLightsForObject(doc, primary.id);
           const primaryBoundLight = boundLights[0] || null;

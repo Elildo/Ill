@@ -3964,6 +3964,7 @@ function bootstrapStudio() {
       doc,
       initialArtboardId: doc.activeArtboardId || doc.artboards[0].id,
       initialObjectId: selectedIds[0] || null,
+      lgRenderMode: prefs?.liquidGlassRenderer || 'auto',
       onCommitDoc: (nextDoc, label) => {
         commitDoc(nextDoc, label || 'Editar animação');
       },

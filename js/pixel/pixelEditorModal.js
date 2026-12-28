@@ -152,6 +152,7 @@ export function openPixelStudioModal({ doc, artboard, onInsertObjects, onNotify 
   );
   let dpWidth = 32;
   let dpHeight = 32;
+  let mergeMode = 'rects'; // 'rects' (anterior) | 'merged' (pixels iguais em um objeto só)
   let vdResult = null;
   let vdConvertTimer = null;
   let xmlExpanded = false;
@@ -388,6 +389,7 @@ export function openPixelStudioModal({ doc, artboard, onInsertObjects, onNotify 
         resourceName,
         dpWidth,
         dpHeight,
+        mergeMode,
         alphaThreshold,
         includeNames: true,
         minSdk: 24,
@@ -909,7 +911,9 @@ export function openPixelStudioModal({ doc, artboard, onInsertObjects, onNotify 
 
     if (vdStatsLineEl) {
       const s = vdResult.stats;
-      vdStatsLineEl.textContent = `${s.colorCount} cores · ${s.pathCount} paths · ${s.rectCount} ret. · -${s.reductionPct}% · ${formatByteSize(s.byteSize)}`;
+      vdStatsLineEl.textContent = vdResult.mergeMode === 'merged'
+        ? `${s.colorCount} cores · ${s.pathCount} obj. · ${s.contourCount} cont. · -${s.reductionPct}% · ${formatByteSize(s.byteSize)}`
+        : `${s.colorCount} cores · ${s.pathCount} paths · ${s.rectCount} ret. · -${s.reductionPct}% · ${formatByteSize(s.byteSize)}`;
     }
 
     if (vdValidationEl) {
@@ -1195,11 +1199,49 @@ export function openPixelStudioModal({ doc, artboard, onInsertObjects, onNotify 
       },
     });
 
+    const mergeModeRow = el('div', { className: 'px-seg-row px-seg-row-2', role: 'radiogroup', 'aria-label': 'Agrupamento de pixels' }, [
+      el(
+        'button',
+        {
+          type: 'button',
+          className: `px-seg-btn${mergeMode === 'rects' ? ' active' : ''}`,
+          role: 'radio',
+          'aria-checked': String(mergeMode === 'rects'),
+          title: 'Modo anterior: agrupa pixels da mesma cor em retângulos separados',
+          onClick: () => {
+            if (mergeMode === 'rects') return;
+            mergeMode = 'rects';
+            renderInspector();
+            scheduleVectorConversion(true);
+          },
+        },
+        'Retângulos'
+      ),
+      el(
+        'button',
+        {
+          type: 'button',
+          className: `px-seg-btn${mergeMode === 'merged' ? ' active' : ''}`,
+          role: 'radio',
+          'aria-checked': String(mergeMode === 'merged'),
+          title: 'Novo modo: funde pixels de mesma cor em um único objeto contínuo, sem emendas',
+          onClick: () => {
+            if (mergeMode === 'merged') return;
+            mergeMode = 'merged';
+            renderInspector();
+            scheduleVectorConversion(true);
+          },
+        },
+        'Unificar cor'
+      ),
+    ]);
+
     exportSection.append(
       el('div', { className: 'px-res-row' }, [
         resNameInput,
         el('div', { className: 'px-dp-pair' }, [dpWInput, el('span', { className: 'px-dp-unit' }, '×'), dpHInput, el('span', { className: 'px-dp-unit' }, 'dp')]),
-      ])
+      ]),
+      mergeModeRow
     );
 
     vdPreviewViewportEl = el('div', { className: 'px-vd-preview' });
@@ -1299,7 +1341,8 @@ export function openPixelStudioModal({ doc, artboard, onInsertObjects, onNotify 
         className: 'px-btn px-btn-ghost',
         disabled: !onInsertObjects,
         onClick: () => {
-          if (!vdResult || vdResult.stats.rectCount === 0) {
+          const totalShapes = (vdResult?.stats?.rectCount || 0) + (vdResult?.stats?.contourCount || 0);
+          if (!vdResult || totalShapes === 0) {
             notify('Desenhe ao menos um pixel antes de inserir na prancha.', 'warning');
             return;
           }

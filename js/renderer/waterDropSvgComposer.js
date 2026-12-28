@@ -12,6 +12,7 @@ import {
   formatSvgMatrix,
   invertAffineMatrix,
 } from '../geometry/liquidGlassEngine.js';
+import { computeSceneLightHintForObject } from '../geometry/lighting2dEngine.js';
 import { anchorsToSvgPath, pathObjectToSvgPath, shapeToAnchors } from '../geometry/pathParser.js';
 import { layoutTextBox, resolveStyledSegments } from '../typography/textRenderer.js';
 
@@ -187,7 +188,21 @@ export function appendWaterDropDomNodes(hostG, obj, doc, options = {}) {
     renderOriginalContent = null,
   } = options;
 
-  const cfg = normalizeWaterDropConfig(obj.waterDrop);
+  const baseCfg = normalizeWaterDropConfig(obj.waterDrop);
+  const sceneLightHint = baseCfg.followSceneLight !== false
+    ? computeSceneLightHintForObject(obj, doc, lgBackdrop?.artboards?.[0] || null)
+    : null;
+  const cfg = sceneLightHint
+    ? {
+        ...baseCfg,
+        lightAngle: sceneLightHint.lightAngle,
+        lightX: sceneLightHint.lightX,
+        lightY: sceneLightHint.lightY,
+        shadowDirection: baseCfg.shadowFollowLight !== false ? sceneLightHint.shadowDirection : baseCfg.shadowDirection,
+        reflectionIntensity: clamp(baseCfg.reflectionIntensity * (0.85 + sceneLightHint.intensityWeight * 0.28), 0, 2.2),
+        highlightIntensity: clamp(baseCfg.highlightIntensity * (0.85 + sceneLightHint.intensityWeight * 0.28), 0, 2.2),
+      }
+    : baseCfg;
   const localBox = computeObjectLocalTightBox(obj, doc) || {
     minX: 0,
     minY: 0,
@@ -794,7 +809,21 @@ export function buildWaterDropExportSvg(obj, objOutId, doc, allocId, defsArr, op
     lgBackdrop = null,
   } = options;
 
-  const cfg = normalizeWaterDropConfig(obj.waterDrop);
+  const baseCfg = normalizeWaterDropConfig(obj.waterDrop);
+  const sceneLightHint = baseCfg.followSceneLight !== false
+    ? computeSceneLightHintForObject(obj, doc, lgBackdrop?.artboards?.[0] || null)
+    : null;
+  const cfg = sceneLightHint
+    ? {
+        ...baseCfg,
+        lightAngle: sceneLightHint.lightAngle,
+        lightX: sceneLightHint.lightX,
+        lightY: sceneLightHint.lightY,
+        shadowDirection: baseCfg.shadowFollowLight !== false ? sceneLightHint.shadowDirection : baseCfg.shadowDirection,
+        reflectionIntensity: clamp(baseCfg.reflectionIntensity * (0.85 + sceneLightHint.intensityWeight * 0.28), 0, 2.2),
+        highlightIntensity: clamp(baseCfg.highlightIntensity * (0.85 + sceneLightHint.intensityWeight * 0.28), 0, 2.2),
+      }
+    : baseCfg;
   const localBox = computeObjectLocalTightBox(obj, doc) || {
     minX: 0,
     minY: 0,

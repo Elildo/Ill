@@ -161,7 +161,12 @@ export function computeArtboardLightingModel(doc, artboard, opts = {}) {
 
   const obstacles = opts.cachedObstacles || extractArtboardObstacles(doc, artboard, { overridesMap });
   const sceneItems = obstacles._sceneItems || [];
-  const glassItems = sceneItems.filter((it) => it.isLiquidGlass && it.isTransparentLiquidGlass && it.polys?.length);
+  const glassItems = sceneItems.filter(
+    (it) => ((it.isLiquidGlass && it.isTransparentLiquidGlass) || it.isWaterDrop) && it.polys?.length
+  );
+  const emissiveEffectItems = sceneItems.filter(
+    (it) => it.effectsProfile && it.effectsProfile.emissiveOpacity > 0.05 && it.effectsProfile.emissiveColor && it.polys?.length
+  );
   const artSig = `${artboard.x}|${artboard.y}|${artboard.width}|${artboard.height}`;
   const fields = lights.map((lightObj) => getCachedLightField(obstacles, lightObj, artboard, artSig));
 
@@ -194,6 +199,7 @@ export function computeArtboardLightingModel(doc, artboard, opts = {}) {
     artboard,
     fields,
     glassItems,
+    emissiveEffectItems,
     ambientOpacity,
     ambientColor,
   };
@@ -243,8 +249,12 @@ export function renderArtboardLightingDom(lightingRootG, doc, artboards, opts = 
     const artSig = `${art.x}|${art.y}|${art.width}|${art.height}`;
     const ambSig = `${fmt(model.ambientOpacity, 3)}|${model.ambientColor || '#05070E'}`;
     const glassSig = (model.glassItems || [])
-      .map((g) => `${g.id}@${Math.round(g.bbox?.minX || 0)},${Math.round(g.bbox?.minY || 0)},${Math.round(g.bbox?.maxX || 0)},${Math.round(g.bbox?.maxY || 0)}:${g.zIndex}`)
-      .join('|');
+      .map((g) => `${g.id}@${Math.round(g.bbox?.minX || 0)},${Math.round(g.bbox?.minY || 0)},${Math.round(g.bbox?.maxX || 0)},${Math.round(g.bbox?.maxY || 0)}:${g.zIndex}:${g.isWaterDrop ? 'wd' : 'lg'}`)
+      .join('|')
+      + '||'
+      + (model.emissiveEffectItems || [])
+          .map((em) => `${em.id}:${em.effectsProfile?.emissiveColor || ''}:${em.effectsProfile?.emissiveOpacity || 0}:${em.effectsProfile?.emissiveBlur || 0}`)
+          .join('|');
     if (
       existingGroup &&
       existingGroup._illArtSig === artSig &&
@@ -1420,6 +1430,50 @@ export function renderArtboardLightingDom(lightingRootG, doc, artboards, opts = 
       clippedStage.appendChild(artGlassExclAttr ? svgEl('g', { mask: artGlassExclAttr }, [veilRect]) : veilRect);
     }
 
+    if (model.emissiveEffectItems?.length > 0 && model.ambientOpacity > 0.02) {
+      model.emissiveEffectItems.forEach((em, idx) => {
+        const ep = em.effectsProfile;
+        const glowD = polysToPathD(em.polys, 0, 0, 2);
+        if (!glowD) return;
+        const glowR = clamp(Math.max(12, ep.emissiveBlur * 2.4), 12, 92);
+        const glowOp = clamp(ep.emissiveOpacity * (0.22 + model.ambientOpacity * 0.42), 0.04, 0.55);
+        const fltId = `ill_leffglow_${art.id}_${idx}`;
+        defs.appendChild(
+          svgEl('filter', {
+            id: fltId,
+            filterUnits: 'userSpaceOnUse',
+            x: fmt(em.bbox.minX - glowR * 2, 1),
+            y: fmt(em.bbox.minY - glowR * 2, 1),
+            width: fmt(em.bbox.maxX - em.bbox.minX + glowR * 4, 1),
+            height: fmt(em.bbox.maxY - em.bbox.minY + glowR * 4, 1),
+          }, [svgEl('feGaussianBlur', { stdDeviation: fmt(glowR * 0.45, 2) })])
+        );
+        additiveLayerG.appendChild(
+          svgEl('path', {
+            d: glowD,
+            fill: 'none',
+            stroke: ep.emissiveColor,
+            'stroke-width': fmt(glowR * 0.58, 2),
+            'stroke-opacity': fmt(glowOp, 3),
+            'stroke-linecap': 'round',
+            'stroke-linejoin': 'round',
+            filter: `url(#${fltId})`,
+            'data-lighting-effect-glow': em.id,
+          })
+        );
+        maskEl.appendChild(
+          svgEl('path', {
+            d: glowD,
+            fill: em.hasFill ? '#000000' : 'none',
+            stroke: '#000000',
+            'stroke-width': fmt(glowR * 0.72, 2),
+            'stroke-opacity': fmt(clamp(glowOp * 1.15, 0.08, 0.78), 3),
+            filter: `url(#${fltId})`,
+          })
+        );
+      });
+    }
+
     if (shadowLayerG.childNodes.length > 0) clippedStage.appendChild(shadowLayerG);
     if (additiveLayerG.childNodes.length > 0) clippedStage.appendChild(additiveLayerG);
 
@@ -2066,6 +2120,26 @@ export function buildArtboardLightingExportSvg(doc, artboard, allocId, precision
         maxX: f.boundsRect.x + f.boundsRect.width - ax,
         maxY: f.boundsRect.y + f.boundsRect.height - ay,
       },
+    });
+  }
+
+  if (model.emissiveEffectItems?.length > 0 && model.ambientOpacity > 0.02) {
+    model.emissiveEffectItems.forEach((em, idx) => {
+      const ep = em.effectsProfile;
+      const glowD = polysToPathD(em.polys, ax, ay, precision);
+      if (!glowD) return;
+      const glowR = clamp(Math.max(12, ep.emissiveBlur * 2.4), 12, 92);
+      const glowOp = clamp(ep.emissiveOpacity * (0.22 + model.ambientOpacity * 0.42), 0.04, 0.55);
+      const fltId = allocId(`leffglow_${artboard.id}_${idx}`, 'leffglow');
+      defs.push(
+        `<filter id="${fltId}" filterUnits="userSpaceOnUse" x="${fmt(em.bbox.minX - ax - glowR * 2, precision)}" y="${fmt(em.bbox.minY - ay - glowR * 2, precision)}" width="${fmt(em.bbox.maxX - em.bbox.minX + glowR * 4, precision)}" height="${fmt(em.bbox.maxY - em.bbox.minY + glowR * 4, precision)}"><feGaussianBlur stdDeviation="${fmt(glowR * 0.45, 2)}"/></filter>`
+      );
+      additiveEls.push(
+        `<path d="${glowD}" fill="none" stroke="${ep.emissiveColor}" stroke-width="${fmt(glowR * 0.58, 2)}" stroke-opacity="${fmt(glowOp, 3)}" stroke-linecap="round" stroke-linejoin="round" filter="url(#${fltId})" data-lighting-effect-glow="${em.id}"/>`
+      );
+      maskInner.push(
+        `<path d="${glowD}" fill="${em.hasFill ? '#000000' : 'none'}" stroke="#000000" stroke-width="${fmt(glowR * 0.72, 2)}" stroke-opacity="${fmt(clamp(glowOp * 1.15, 0.08, 0.78), 3)}" filter="url(#${fltId})"/>`
+      );
     });
   }
 

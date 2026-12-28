@@ -1,6 +1,6 @@
 import { pathObjectToSvgPath } from '../geometry/pathParser.js';
 
-const MAX_CACHE_ENTRIES = 400;
+const MAX_CACHE_ENTRIES = 2500;
 const thumbCache = new Map();
 
 function escapeAttr(val) {
@@ -28,11 +28,11 @@ function computeObjectHash(obj) {
   const w = Math.round(obj.transform?.width || 0);
   const h = Math.round(obj.transform?.height || 0);
   const r = Math.round(obj.transform?.rotation || 0);
-  const f = `${obj.fill?.type || 'none'}:${obj.fill?.color || ''}`;
-  const s = `${obj.stroke?.color || ''}:${obj.stroke?.width || 0}`;
+  const f = `${obj.fill?.type || 'none'}:${obj.fill?.color || ''}:${obj.fill?.opacity ?? 1}`;
+  const s = `${obj.stroke?.color || ''}:${obj.stroke?.width || 0}:${obj.stroke?.opacity ?? 1}`;
   const extra =
     obj.kind === 'path'
-      ? `a${obj.anchors?.length || 0}:${obj.subpaths?.length || 0}:${obj.closed ? 1 : 0}`
+      ? `a${obj.anchors?.length || 0}:${obj.subpaths?.length || 0}:${obj.closed ? 1 : 0}:${obj.fillRule || ''}`
       : obj.kind === 'group'
       ? `g${(obj.childIds || []).slice(0, 6).join(',')}:${obj.hasClipMask ? 'c' : ''}${obj.hasOpacityMask ? 'o' : ''}`
       : obj.kind === 'text'
@@ -128,7 +128,11 @@ export function getObjectThumbnailHtml(obj, doc) {
   if (!obj) return '';
   const key = `obj:${obj.id}:${computeObjectHash(obj)}`;
   const cached = thumbCache.get(key);
-  if (cached) return cached;
+  if (cached) {
+    thumbCache.delete(key);
+    thumbCache.set(key, cached);
+    return cached;
+  }
   return setCached(key, renderMiniShapeSvg(obj, doc));
 }
 
@@ -143,7 +147,11 @@ export function getLayerThumbnailHtml(layer, doc) {
     .join('|');
   const key = `lyr:${layer.id}:${layer.color}:${layer.objectIds?.length || 0}:${childSig}`;
   const cached = thumbCache.get(key);
-  if (cached) return cached;
+  if (cached) {
+    thumbCache.delete(key);
+    thumbCache.set(key, cached);
+    return cached;
+  }
 
   let html = '';
   if (childIds.length > 0) {

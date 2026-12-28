@@ -242,28 +242,282 @@ export function getLayerAncestors(doc, layerId) {
 
 export function getLayerDescendantIds(doc, layerId, includeSelf = false) {
   const map = getLayerMap(doc);
+  const childrenByParent = new Map();
+  for (const candidate of doc?.layers || []) {
+    if (!candidate?.parentLayerId) continue;
+    let bucket = childrenByParent.get(candidate.parentLayerId);
+    if (!bucket) {
+      bucket = [];
+      childrenByParent.set(candidate.parentLayerId, bucket);
+    }
+    bucket.push(candidate.id);
+  }
   const res = includeSelf ? [layerId] : [];
   const seen = new Set([layerId]);
   const walk = (lid) => {
     const l = map.get(lid);
     if (!l) return;
-    for (const cid of l.childLayerIds || []) {
-      if (seen.has(cid)) continue;
-      seen.add(cid);
-      res.push(cid);
-      walk(cid);
+    const explicit = l.childLayerIds;
+    if (explicit) {
+      for (let i = 0; i < explicit.length; i++) {
+        const cid = explicit[i];
+        if (seen.has(cid)) continue;
+        seen.add(cid);
+        res.push(cid);
+        walk(cid);
+      }
     }
-    // Also fallback scan if childLayerIds not populated
-    for (const candidate of doc.layers || []) {
-      if (candidate.parentLayerId === lid && !seen.has(candidate.id)) {
-        seen.add(candidate.id);
-        res.push(candidate.id);
-        walk(candidate.id);
+    const implicit = childrenByParent.get(lid);
+    if (implicit) {
+      for (let i = 0; i < implicit.length; i++) {
+        const cid = implicit[i];
+        if (seen.has(cid)) continue;
+        seen.add(cid);
+        res.push(cid);
+        walk(cid);
       }
     }
   };
   walk(layerId);
   return res;
+}
+
+/**
+ * Precomputes O(1) lookup tables for layer visibility, lock state, object counts,
+ * and selected-descendant membership to keep large documents responsive.
+ */
+export function buildLayerTreeContext(doc, selectedIdSet = null) {
+  const layerMap = getLayerMap(doc);
+  const layerEffVisible = new Map();
+  const layerEffLock = new Map();
+  const layerDirectCount = new Map();
+  const layerTotalCount = new Map();
+  const objects = doc?.objects || {};
+
+  const resolveLayerVis = (lid) => {
+    if (layerEffVisible.has(lid)) return layerEffVisible.get(lid);
+    let curr = layerMap.get(lid);
+    const seen = new Set();
+    let vis = true;
+    while (curr && !seen.has(curr.id)) {
+      seen.add(curr.id);
+      if (curr.visible === false) {
+        vis = false;
+        break;
+      }
+      if (layerEffVisible.has(curr.id)) {
+        vis = layerEffVisible.get(curr.id);
+        break;
+      }
+      curr = curr.parentLayerId ? layerMap.get(curr.parentLayerId) : null;
+    }
+    layerEffVisible.set(lid, vis);
+    return vis;
+  };
+
+  const resolveLayerLock = (lid) => {
+    if (layerEffLock.has(lid)) return layerEffLock.get(lid);
+    const state = {
+      locked: false,
+      lockPosition: false,
+      lockTransform: false,
+      lockAppearance: false,
+      lockContent: false,
+      lockCanvasSelect: false,
+      inherited: false,
+      isTemplate: false,
+    };
+    let curr = layerMap.get(lid);
+    const seen = new Set();
+    let depth = 0;
+    while (curr && !seen.has(curr.id)) {
+      seen.add(curr.id);
+      const isParent = depth > 0;
+      if (curr.layerRole === 'template') {
+        state.isTemplate = true;
+        state.lockCanvasSelect = true;
+      }
+      if (curr.locked) { state.locked = true; if (isParent) state.inherited = true; }
+      if (curr.lockPosition) { state.lockPosition = true; if (isParent) state.inherited = true; }
+      if (curr.lockTransform) { state.lockTransform = true; if (isParent) state.inherited = true; }
+      if (curr.lockAppearance) { state.lockAppearance = true; if (isParent) state.inherited = true; }
+      if (curr.lockContent) { state.lockContent = true; if (isParent) state.inherited = true; }
+      if (curr.lockCanvasSelect) { state.lockCanvasSelect = true; if (isParent) state.inherited = true; }
+      curr = curr.parentLayerId ? layerMap.get(curr.parentLayerId) : null;
+      depth++;
+    }
+    layerEffLock.set(lid, state);
+    return state;
+  };
+
+  for (const l of doc?.layers || []) {
+    resolveLayerVis(l.id);
+    resolveLayerLock(l.id);
+    layerDirectCount.set(l.id, (l.objectIds?.length || 0));
+  }
+
+  const computeLayerTotal = (lid, visiting = new Set()) => {
+    if (layerTotalCount.has(lid)) return layerTotalCount.get(lid);
+    if (visiting.has(lid)) return 0;
+    visiting.add(lid);
+    const l = layerMap.get(lid);
+    let total = l?.objectIds?.length || 0;
+    if (l?.childLayerIds) {
+      for (let i = 0; i < l.childLayerIds.length; i++) {
+        total += computeLayerTotal(l.childLayerIds[i], visiting);
+      }
+    }
+    layerTotalCount.set(lid, total);
+    return total;
+  };
+  for (const l of doc?.layers || []) {
+    computeLayerTotal(l.id);
+  }
+
+  const objEffVisCache = new Map();
+  const isObjectVisibleFast = (objId) => {
+    if (objEffVisCache.has(objId)) return objEffVisCache.get(objId);
+    const chain = [];
+    let curr = objects[objId];
+    const seen = new Set();
+    let vis = true;
+    while (curr && !seen.has(curr.id)) {
+      seen.add(curr.id);
+      if (objEffVisCache.has(curr.id)) {
+        vis = objEffVisCache.get(curr.id);
+        break;
+      }
+      chain.push(curr.id);
+      if (curr.visible === false) {
+        vis = false;
+        break;
+      }
+      if (curr.parentId) {
+        curr = objects[curr.parentId];
+      } else {
+        vis = layerEffVisible.has(curr.layerId) ? layerEffVisible.get(curr.layerId) : true;
+        break;
+      }
+    }
+    for (let i = 0; i < chain.length; i++) objEffVisCache.set(chain[i], vis);
+    return vis;
+  };
+
+  const getObjectLockFast = (objId) => {
+    const state = {
+      locked: false,
+      lockPosition: false,
+      lockTransform: false,
+      lockAppearance: false,
+      lockContent: false,
+      lockCanvasSelect: false,
+      inherited: false,
+    };
+    let curr = objects[objId];
+    if (!curr) return state;
+    const seen = new Set();
+    let depth = 0;
+    let rootLayerId = curr.layerId;
+    while (curr && !seen.has(curr.id)) {
+      seen.add(curr.id);
+      rootLayerId = curr.layerId;
+      const isParent = depth > 0;
+      if (curr.locked) { state.locked = true; if (isParent) state.inherited = true; }
+      if (curr.lockPosition) { state.lockPosition = true; if (isParent) state.inherited = true; }
+      if (curr.lockTransform) { state.lockTransform = true; if (isParent) state.inherited = true; }
+      if (curr.lockAppearance) { state.lockAppearance = true; if (isParent) state.inherited = true; }
+      if (curr.lockContent) { state.lockContent = true; if (isParent) state.inherited = true; }
+      if (curr.lockCanvasSelect) { state.lockCanvasSelect = true; if (isParent) state.inherited = true; }
+      curr = curr.parentId ? objects[curr.parentId] : null;
+      depth++;
+    }
+    const lLock = layerEffLock.get(rootLayerId);
+    if (lLock) {
+      if (lLock.locked) { state.locked = true; state.inherited = true; }
+      if (lLock.lockPosition) { state.lockPosition = true; state.inherited = true; }
+      if (lLock.lockTransform) { state.lockTransform = true; state.inherited = true; }
+      if (lLock.lockAppearance) { state.lockAppearance = true; state.inherited = true; }
+      if (lLock.lockContent) { state.lockContent = true; state.inherited = true; }
+      if (lLock.lockCanvasSelect) { state.lockCanvasSelect = true; state.inherited = true; }
+    }
+    return state;
+  };
+
+  // Precompute which layers/groups contain at least one selected descendant: O(S * depth)
+  const layersWithSelected = new Set();
+  const groupsWithSelected = new Set();
+  if (selectedIdSet && selectedIdSet.size > 0) {
+    for (const sid of selectedIdSet) {
+      const obj = objects[sid];
+      if (!obj) continue;
+      // Walk up object ancestors
+      const seenObj = new Set([sid]);
+      let pid = obj.parentId;
+      let rootLayerId = obj.layerId;
+      while (pid && !seenObj.has(pid)) {
+        seenObj.add(pid);
+        groupsWithSelected.add(pid);
+        const pObj = objects[pid];
+        if (!pObj) break;
+        rootLayerId = pObj.layerId;
+        pid = pObj.parentId;
+      }
+      // Walk up layer ancestors
+      const seenLyr = new Set();
+      let lid = rootLayerId;
+      while (lid && !seenLyr.has(lid)) {
+        seenLyr.add(lid);
+        layersWithSelected.add(lid);
+        lid = layerMap.get(lid)?.parentLayerId || null;
+      }
+    }
+  }
+
+  return {
+    layerMap,
+    layerEffVisible,
+    layerEffLock,
+    layerDirectCount,
+    layerTotalCount,
+    isLayerVisible: (lid) => layerEffVisible.get(lid) ?? true,
+    getLayerLock: (lid) => layerEffLock.get(lid) || resolveLayerLock(lid),
+    isObjectVisible: isObjectVisibleFast,
+    getObjectLock: getObjectLockFast,
+    hasSelectedDescendant: (kind, id) => (kind === 'layer' ? layersWithSelected.has(id) : groupsWithSelected.has(id)),
+  };
+}
+
+/**
+ * Expands or collapses all layers and groups in the active artboard (or global layers).
+ */
+export function setAllExpandedInArtboard(doc, expanded, artboardId = null) {
+  if (!doc) return { nextDoc: doc, changed: false };
+  const aid = artboardId || doc.activeArtboardId;
+  const next = cloneDeep(doc);
+  let changed = false;
+  const activeLayerIds = new Set();
+  for (const l of next.layers || []) {
+    if (l.scope === 'global' || l.artboardId === aid) {
+      activeLayerIds.add(l.id);
+      if (Boolean(l.expanded) !== Boolean(expanded)) {
+        l.expanded = Boolean(expanded);
+        changed = true;
+      }
+    }
+  }
+  for (const obj of Object.values(next.objects || {})) {
+    if (obj?.kind === 'group' && activeLayerIds.has(obj.layerId)) {
+      if (Boolean(obj.expanded) !== Boolean(expanded)) {
+        obj.expanded = Boolean(expanded);
+        changed = true;
+      }
+    }
+  }
+  return {
+    nextDoc: changed ? next : doc,
+    changed,
+    label: expanded ? 'Expandir todas camadas e grupos' : 'Recolher todas camadas e grupos',
+  };
 }
 
 export function getLayerTreeObjectIds(doc, layerId, includeSublayers = true) {

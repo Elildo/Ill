@@ -7071,8 +7071,8 @@ export function createSvgCanvas(callbacks) {
         const relevantPriors = needsBackdrop
           ? priorRootEntries.filter((e) => !obj.artboardId || !e.artboardId || e.artboardId === obj.artboardId)
           : null;
-        const lgStageCtx = usesLg ? buildLightingStageContextForObj(obj, doc, lightingMetaMap) : null;
-        const lgLightSig = usesLg
+        const lgStageCtx = needsBackdrop ? buildLightingStageContextForObj(obj, doc, lightingMetaMap) : null;
+        const lgLightSig = needsBackdrop
           ? (
               obj.artboardId
                 ? (lightsSigByArt.get(obj.artboardId) || '')

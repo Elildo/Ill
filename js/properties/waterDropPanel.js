@@ -468,6 +468,18 @@ export function buildWaterDropPanel(ctx) {
           el('span', {}, 'Sombra acompanhar direção da luz'),
         ])
       );
+      bodyEl.appendChild(
+        el('label', { className: 'wd-check-label wd-follow-light' }, [
+          el('input', {
+            type: 'checkbox',
+            checked: wdCfg.followSceneLight !== false,
+            onChange: (e) => {
+              onUpdateWaterDrop?.({ followSceneLight: e.target.checked }, true, 'Water Drop: Sincronizar com luz 2D');
+            },
+          }),
+          el('span', {}, 'Sincronizar com luzes 2D da prancheta'),
+        ])
+      );
     }
 
     if (cat.id === 'optics') {

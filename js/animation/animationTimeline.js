@@ -25,12 +25,15 @@ export function createAnimationTimeline({
   onFocusTrack,
   onMoveKeyframe,
   onDeleteKeyframe,
+  onBeginEdit,
+  onToggleExpanded,
 }) {
   const root = el('div', { className: 'anim-timeline' });
   const transportRow = el('div', { className: 'anim-transport' });
+  const miniScrubRow = el('div', { className: 'anim-mini-scrub-row' });
   const settingsRow = el('div', { className: 'anim-tl-settings' });
   const lanesWrap = el('div', { className: 'anim-lanes-wrap' });
-  root.append(transportRow, settingsRow, lanesWrap);
+  root.append(transportRow, miniScrubRow, settingsRow, lanesWrap);
 
   let activeScrubEl = null;
 
@@ -44,9 +47,11 @@ export function createAnimationTimeline({
     focusedParamPath,
     artboardObjects,
     findParamLabel,
+    expanded = true,
   }) {
     const dur = Math.max(500, anim?.durationMs || 4000);
     const pct = Math.max(0, Math.min(100, (playheadMs / dur) * 100));
+    root.classList.toggle('is-collapsed', !expanded);
 
     // Transport buttons
     transportRow.innerHTML = '';
@@ -115,9 +120,66 @@ export function createAnimationTimeline({
         },
         icon('swap', 15)
       ),
+      el(
+        'button',
+        {
+          type: 'button',
+          className: `anim-tbtn anim-tl-toggle-btn${expanded ? ' is-active' : ''}`,
+          title: expanded ? 'Ocultar timeline' : 'Mostrar timeline',
+          'aria-label': expanded ? 'Ocultar timeline' : 'Mostrar timeline',
+          'aria-expanded': String(Boolean(expanded)),
+          onClick: () => onToggleExpanded?.(),
+        },
+        icon(expanded ? 'chevronDown' : 'chevronUp', 16)
+      ),
     ]);
 
     transportRow.append(transportLeft, timecodeEl, transportRight);
+
+    // Reusable scrub binding (used by mini bar, ruler, and lanes)
+    const bindScrub = (targetEl) => {
+      const calcMs = (clientX) => {
+        const rect = targetEl.getBoundingClientRect();
+        if (rect.width <= 0) return 0;
+        const ratio = Math.max(0, Math.min(1, (clientX - rect.left) / rect.width));
+        return Math.round(ratio * dur);
+      };
+      targetEl.addEventListener('pointerdown', (e) => {
+        if (e.target.closest('.anim-kf-diamond')) return;
+        e.preventDefault();
+        activeScrubEl = targetEl;
+        targetEl.setPointerCapture?.(e.pointerId);
+        onSeek?.(calcMs(e.clientX));
+      });
+      targetEl.addEventListener('pointermove', (e) => {
+        if (activeScrubEl !== targetEl) return;
+        onSeek?.(calcMs(e.clientX));
+      });
+      const stopScrub = (e) => {
+        if (activeScrubEl === targetEl) {
+          targetEl.releasePointerCapture?.(e.pointerId);
+          activeScrubEl = null;
+        }
+      };
+      targetEl.addEventListener('pointerup', stopScrub);
+      targetEl.addEventListener('pointercancel', stopScrub);
+    };
+
+    // Always-visible mini scrub bar (shown when full tracks are collapsed)
+    miniScrubRow.innerHTML = '';
+    const miniTrack = el('div', {
+      className: 'anim-mini-scrub-track',
+      role: 'slider',
+      'aria-label': 'Cursor da linha do tempo',
+      'aria-valuemin': '0',
+      'aria-valuemax': String(dur),
+      'aria-valuenow': String(Math.round(playheadMs)),
+    }, [
+      el('div', { className: 'anim-mini-scrub-fill', style: { width: `${pct}%` } }),
+      el('div', { className: 'anim-mini-scrub-thumb', style: { left: `${pct}%` } }),
+    ]);
+    bindScrub(miniTrack);
+    miniScrubRow.append(miniTrack);
 
     // Compact timing settings row
     settingsRow.innerHTML = '';
@@ -168,34 +230,6 @@ export function createAnimationTimeline({
     lanesWrap.innerHTML = '';
     const ticks = [0, 0.25, 0.5, 0.75, 1];
     const rulerTrack = el('div', { className: 'anim-ruler-track' });
-
-    const bindScrub = (targetEl) => {
-      const calcMs = (clientX) => {
-        const rect = targetEl.getBoundingClientRect();
-        if (rect.width <= 0) return 0;
-        const ratio = Math.max(0, Math.min(1, (clientX - rect.left) / rect.width));
-        return Math.round(ratio * dur);
-      };
-      targetEl.addEventListener('pointerdown', (e) => {
-        if (e.target.closest('.anim-kf-diamond')) return;
-        e.preventDefault();
-        activeScrubEl = targetEl;
-        targetEl.setPointerCapture?.(e.pointerId);
-        onSeek?.(calcMs(e.clientX));
-      });
-      targetEl.addEventListener('pointermove', (e) => {
-        if (activeScrubEl !== targetEl) return;
-        onSeek?.(calcMs(e.clientX));
-      });
-      const stopScrub = (e) => {
-        if (activeScrubEl === targetEl) {
-          targetEl.releasePointerCapture?.(e.pointerId);
-          activeScrubEl = null;
-        }
-      };
-      targetEl.addEventListener('pointerup', stopScrub);
-      targetEl.addEventListener('pointercancel', stopScrub);
-    };
 
     ticks.forEach((tk) => {
       rulerTrack.appendChild(
@@ -313,6 +347,7 @@ export function createAnimationTimeline({
                 e.preventDefault();
                 dragging = true;
                 moved = false;
+                onBeginEdit?.();
                 diamond.setPointerCapture?.(e.pointerId);
                 onFocusTrack?.(propPath);
               });
@@ -377,6 +412,12 @@ export function createAnimationTimeline({
     lanesWrap.querySelectorAll('.anim-playhead-line').forEach((line) => {
       line.style.left = pct;
     });
+    const miniFill = miniScrubRow.querySelector('.anim-mini-scrub-fill');
+    if (miniFill) miniFill.style.width = pct;
+    const miniThumb = miniScrubRow.querySelector('.anim-mini-scrub-thumb');
+    if (miniThumb) miniThumb.style.left = pct;
+    const miniTrack = miniScrubRow.querySelector('.anim-mini-scrub-track');
+    if (miniTrack) miniTrack.setAttribute('aria-valuenow', String(Math.round(playheadMs)));
   }
 
   return {

@@ -2822,3 +2822,105 @@ export function computeLightField2D(lightObj, obstacles, artboard, opts = {}) {
     boundsRect: { x: rx1, y: ry1, width: Math.max(1, rx2 - rx1), height: Math.max(1, ry2 - ry1) },
   };
 }
+
+/**
+ * Computes a combined directional light hint for an object (used by Water Drops and
+ * other optical effects that sync highlights/shadows with visible 2D scene lights).
+ */
+export function computeSceneLightHintForObject(obj, doc, artboard = null) {
+  if (!obj || !doc || !doc.objects) return null;
+  const targetArtId = artboard?.id || obj.artboardId || doc.activeArtboardId;
+  const tx = obj.transform || {};
+  const cx = (Number(tx.x) || 0) + (Number(tx.width) || 0) * 0.5;
+  const cy = (Number(tx.y) || 0) + (Number(tx.height) || 0) * 0.5;
+
+  const layerMap = new Map();
+  for (const l of doc.layers || []) layerMap.set(l.id, l);
+
+  let sumDx = 0;
+  let sumDy = 0;
+  let totalWeight = 0;
+  let dominantWeight = 0;
+  let dominantHex = '#FFE6B8';
+
+  for (const lObj of Object.values(doc.objects)) {
+    if (!lObj || lObj.kind !== 'light') continue;
+    if (lObj.id === obj.id) continue;
+    const layer = layerMap.get(lObj.layerId);
+    const isGlobal = layer?.scope === 'global';
+    if (targetArtId && !isGlobal && lObj.artboardId && lObj.artboardId !== targetArtId) continue;
+    if (!isLightVisibleInTree(doc, lObj, layerMap)) continue;
+
+    const cfg = normalizeLightConfig(lObj.light);
+    if (cfg.hostObjectId && cfg.hostObjectId === obj.id) continue;
+
+    let origin = getLightOrigin(lObj);
+    if (cfg.hostObjectId && doc.objects[cfg.hostObjectId]?.transform) {
+      const htx = doc.objects[cfg.hostObjectId].transform;
+      origin = {
+        x: (Number(htx.x) || 0) + (Number(htx.width) || 0) * 0.5,
+        y: (Number(htx.y) || 0) + (Number(htx.height) || 0) * 0.5,
+      };
+    }
+
+    const dx = origin.x - cx;
+    const dy = origin.y - cy;
+    const d = Math.hypot(dx, dy);
+    const radius = Math.max(24, Number(cfg.radius) || 320);
+    if (d > radius * 1.45) continue;
+
+    let coneFactor = 1;
+    if (cfg.emitterType === 'spot' && d > 1) {
+      const lightDirRad = ((Number(cfg.angle) || 0) * Math.PI) / 180;
+      const toObjRad = Math.atan2(-dy, -dx);
+      const halfCone = (clamp(cfg.coneAngle ?? 60, 8, 172) * 0.5 * Math.PI) / 180;
+      const feather = Math.max(0.18, halfCone * 0.35);
+      const diff = Math.abs(shortestAngleDiffRad(toObjRad, lightDirRad));
+      if (diff > halfCone + feather) continue;
+      coneFactor = diff <= halfCone ? 1 : 1 - (diff - halfCone) / feather;
+    }
+
+    const t = clamp(d / radius, 0, 1);
+    const falloff = sampleFalloffCurve(cfg.falloffType, cfg.dispersion, t);
+    const gain = luminanceToGain(cfg.luminanceCdM2);
+    const intensity = clamp((Number(cfg.intensity) || 0) / 100, 0, 4);
+    const opacity = clamp(cfg.opacity ?? 1, 0, 1);
+    const w = falloff * gain * intensity * opacity * coneFactor;
+    if (w <= 0.005) continue;
+
+    const invD = d > 1e-4 ? 1 / d : 0;
+    const nx = d > 1e-4 ? dx * invD : 0;
+    const ny = d > 1e-4 ? dy * invD : -1;
+    sumDx += nx * w;
+    sumDy += ny * w;
+    totalWeight += w;
+
+    if (w > dominantWeight) {
+      dominantWeight = w;
+      dominantHex = rgbToHex(computeEffectiveLightRgb(cfg.color, cfg.temperatureK));
+    }
+  }
+
+  if (totalWeight <= 0.015) return null;
+
+  const wrapDeg = (deg) => {
+    let a = ((Number(deg) || 0) + 180) % 360;
+    if (a < 0) a += 360;
+    return Math.round(a - 180);
+  };
+
+  const lightAngle = wrapDeg((Math.atan2(sumDy, sumDx) * 180) / Math.PI);
+  const shadowDirection = wrapDeg(lightAngle + 180);
+  const rad = (lightAngle * Math.PI) / 180;
+  const lightRadius = 0.74;
+
+  return {
+    lightAngle,
+    lightX: Number((Math.cos(rad) * lightRadius).toFixed(3)),
+    lightY: Number((Math.sin(rad) * lightRadius).toFixed(3)),
+    shadowDirection,
+    intensityWeight: clamp(totalWeight, 0, 1.5),
+    colorHex: dominantHex,
+  };
+}
+
