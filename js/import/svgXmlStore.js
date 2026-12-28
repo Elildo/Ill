@@ -1,4 +1,5 @@
-// Pure Vanilla JS Structural SVG XML Preservation, Dependency Integrity, SVGZ & Selective Patching Engine
+// Structural SVG XML Preservation, Dependency Integrity, SVGZ (with fflate fallback) & Selective Patching Engine
+import { gunzipSync, gzipSync } from 'fflate';
 
 function escapeXmlAttr(str) {
   return String(str ?? '')
@@ -37,14 +38,20 @@ export async function decompressSvgzBuffer(bufferOrBytes) {
     throw new Error('Arquivo .svgz inválido: assinatura gzip ou XML <svg> não encontrada.');
   }
 
-  if (typeof DecompressionStream === 'undefined') {
-    throw new Error('Descompressão SVGZ (gzip) não suportada neste ambiente.');
+  let decompressedBytes = null;
+  if (typeof DecompressionStream !== 'undefined') {
+    try {
+      const ds = new DecompressionStream('gzip');
+      const stream = new Blob([bytes]).stream().pipeThrough(ds);
+      decompressedBytes = new Uint8Array(await new Response(stream).arrayBuffer());
+    } catch {
+      decompressedBytes = null;
+    }
   }
-
-  const ds = new DecompressionStream('gzip');
-  const stream = new Blob([bytes]).stream().pipeThrough(ds);
-  const decompressedBuf = await new Response(stream).arrayBuffer();
-  const svgText = new TextDecoder('utf-8', { fatal: false }).decode(decompressedBuf);
+  if (!decompressedBytes) {
+    decompressedBytes = gunzipSync(bytes);
+  }
+  const svgText = new TextDecoder('utf-8', { fatal: false }).decode(decompressedBytes);
   if (!svgText.includes('<svg')) {
     throw new Error('Conteúdo descomprimido do .svgz não é um documento SVG válido.');
   }
@@ -53,13 +60,17 @@ export async function decompressSvgzBuffer(bufferOrBytes) {
 
 export async function compressSvgToSvgzBytes(svgString) {
   const rawBytes = new TextEncoder().encode(String(svgString || ''));
-  if (typeof CompressionStream === 'undefined') {
-    throw new Error('Compressão SVGZ (gzip) não suportada neste ambiente.');
+  if (typeof CompressionStream !== 'undefined') {
+    try {
+      const cs = new CompressionStream('gzip');
+      const stream = new Blob([rawBytes]).stream().pipeThrough(cs);
+      const buf = await new Response(stream).arrayBuffer();
+      return new Uint8Array(buf);
+    } catch {
+      /* Fall back to fflate below */
+    }
   }
-  const cs = new CompressionStream('gzip');
-  const stream = new Blob([rawBytes]).stream().pipeThrough(cs);
-  const buf = await new Response(stream).arrayBuffer();
-  return new Uint8Array(buf);
+  return gzipSync(rawBytes);
 }
 
 export async function compressSvgToSvgzBlob(svgString) {

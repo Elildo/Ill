@@ -3,8 +3,12 @@ import assert from 'node:assert/strict';
 
 import {
   buildEasingPreviewPath,
+  CUBIC_BEZIER_PRESETS,
   evaluateEasing,
   formatCssTimingFunction,
+  getEasingBezierTuple,
+  matchBezierPresetId,
+  normalizeCubicBezier,
   solveCubicBezier,
 } from './animationEasings.js';
 import {
@@ -31,6 +35,7 @@ import {
   moveKeyframesBatch,
   stepPlayheadTime,
   updateKeyframeEasing,
+  updateKeyframesEasingBatch,
   upsertKeyframe,
 } from './animationEngine.js';
 import {
@@ -47,6 +52,13 @@ import {
   computeMp4Bitrate,
   computeMp4OutputDimensions,
 } from './animationMp4Exporter.js';
+import {
+  createSafeAbortController,
+  detectVideoExportSupport,
+  safeReleasePointerCapture,
+  safeSetPointerCapture,
+  setElementChildren,
+} from './animationCompat.js';
 import { buildObjectLocalMatrix } from '../geometry/liquidGlassEngine.js';
 
 function createSampleDoc() {
@@ -413,3 +425,97 @@ test('moveKeyframesBatch and deleteKeyframesBatch retime, clamp, sort, and prune
   anim = deleteKeyframesBatch(anim, [{ objId: 'shape_1', propPath: 'opacity', kfId: lastOp.id }]);
   assert.equal(anim.tracks.shape_1, undefined);
 });
+
+test('cubic bezier normalization, presets, zero-handling, and batch easing updates', () => {
+  assert.ok(CUBIC_BEZIER_PRESETS.length >= 10);
+  // Zero coordinates on x2 / y2 must remain 0 (not fall back to 1)
+  assert.deepEqual(normalizeCubicBezier([0.4, 0, 0, 0]), [0.4, 0, 0, 0]);
+  assert.deepEqual(normalizeCubicBezier([-1, -5, 2, 5]), [0, -1, 1, 2]);
+  assert.equal(formatCssTimingFunction('custom', [0.2, 0, 0, 0]), 'cubic-bezier(0.20, 0.00, 0.00, 0.00)');
+
+  assert.equal(matchBezierPresetId([0.34, 1.56, 0.64, 1]), 'easeOutBack');
+  assert.equal(matchBezierPresetId([0.16, 1, 0.3, 1]), 'easeOutExpo');
+  assert.equal(matchBezierPresetId([0.12, 0.87, 0.41, 1.21]), null);
+  assert.equal(getEasingBezierTuple('step'), null);
+  assert.deepEqual(getEasingBezierTuple('custom', [0.1, 0.2, 0, 0.9]), [0.1, 0.2, 0, 0.9]);
+
+  // Verify custom bezier with x2=0, y2=0 evaluates with true 0s (not falling back to 1s)
+  const lowMid = evaluateEasing('custom', 0.5, [0.5, 0, 0, 0]);
+  assert.equal(lowMid, solveCubicBezier(0.5, 0.5, 0, 0, 0));
+  assert.notEqual(lowMid, solveCubicBezier(0.5, 0.5, 0, 0, 1));
+  assert.ok(lowMid > 0.3 && lowMid < 0.45);
+
+  let anim = createEmptyArtboardAnimation('ab_1');
+  anim = upsertKeyframe(anim, 'shape_1', 'opacity', 0, 0, 'linear');
+  anim = upsertKeyframe(anim, 'shape_1', 'transform.x', 0, 10, 'linear');
+  const kOp = getKeyframeAtTime(anim, 'shape_1', 'opacity', 0, 5);
+  const kX = getKeyframeAtTime(anim, 'shape_1', 'transform.x', 0, 5);
+
+  anim = updateKeyframesEasingBatch(
+    anim,
+    [
+      { objId: 'shape_1', propPath: 'opacity', kfId: kOp.id },
+      { objId: 'shape_1', propPath: 'transform.x', kfId: kX.id },
+    ],
+    'custom',
+    [0.18, 1.25, 0.32, 0]
+  );
+
+  assert.equal(anim.tracks.shape_1.opacity.keyframes[0].easing, 'custom');
+  assert.deepEqual(anim.tracks.shape_1.opacity.keyframes[0].bezier, [0.18, 1.25, 0.32, 0]);
+  assert.deepEqual(anim.tracks.shape_1['transform.x'].keyframes[0].bezier, [0.18, 1.25, 0.32, 0]);
+});
+
+test('animationCompat helpers handle missing or throwing WebView APIs gracefully', () => {
+  // Pointer capture errors must never escape
+  const flakyEl = {
+    setPointerCapture() {
+      throw new Error('NotFoundError');
+    },
+    hasPointerCapture() {
+      return false;
+    },
+    releasePointerCapture() {
+      throw new Error('InvalidStateError');
+    },
+  };
+  assert.doesNotThrow(() => safeSetPointerCapture(flakyEl, 7));
+  assert.doesNotThrow(() => safeReleasePointerCapture(flakyEl, 7));
+  assert.doesNotThrow(() => safeSetPointerCapture(null, 1));
+
+  // setElementChildren fallback without replaceChildren
+  const children = ['old'];
+  const parent = {
+    get firstChild() {
+      return children[0] ?? null;
+    },
+    removeChild() {
+      children.shift();
+    },
+    appendChild(node) {
+      children.push(node);
+    },
+  };
+  const nodeA = { tag: 'div' };
+  const nodeB = { tag: 'span' };
+  setElementChildren(parent, nodeA, null, undefined, nodeB);
+  assert.deepEqual(children, [nodeA, nodeB]);
+
+  // Abort controller works cleanly in any runtime
+  const ac = createSafeAbortController();
+  assert.equal(ac.signal.aborted, false);
+  let fired = false;
+  ac.signal.addEventListener('abort', () => {
+    fired = true;
+  });
+  ac.abort();
+  assert.equal(ac.signal.aborted, true);
+  assert.equal(fired, true);
+
+  // Feature detection returns structured booleans without throwing
+  const cap = detectVideoExportSupport();
+  assert.equal(typeof cap.hasWebCodecs, 'boolean');
+  assert.equal(typeof cap.hasMediaRecorder, 'boolean');
+  assert.equal(cap.canExportVideo, cap.hasWebCodecs || cap.hasMediaRecorder);
+});
+

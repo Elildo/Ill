@@ -16,6 +16,7 @@ import { LiquidGlassRendererManager } from '../renderer/liquidGlassRendererManag
 import { computeGlassBorderOccluderMap } from '../renderer/liquidGlassSharedBackdrop.js';
 import { computeCumulativeWorldMatrix, formatSvgMatrix, hasActiveLiquidGlass } from '../geometry/liquidGlassEngine.js';
 import { getArtboardPainterOrderRootIds } from './animationHistory.js';
+import { setElementChildren, supportsCssAspectRatio } from './animationCompat.js';
 
 export function createAnimationStage({ onSelectObject }) {
   const root = el('div', { className: 'anim-stage-shell' });
@@ -79,15 +80,36 @@ export function createAnimationStage({ onSelectObject }) {
   // Prefer WebGL2 GPU explicitly (falls back cleanly to Canvas 2D -> SVG if unavailable)
   lgRendererManager.setMode('webgl2');
 
-  // Re-fit WebGL2 backing canvas whenever the stage frame resizes (e.g., orientation change)
+  const hasAspectRatioCss = supportsCssAspectRatio();
+
+  function fitStageFrameFallback(artboard) {
+    if (hasAspectRatioCss || !artboard) return;
+    const shellRect = root.getBoundingClientRect();
+    const cw = Math.max(1, shellRect.width || 300);
+    const ch = Math.max(1, shellRect.height || 200);
+    const aw = Math.max(1, Number(artboard.width) || 1080);
+    const ah = Math.max(1, Number(artboard.height) || 1080);
+    const scale = Math.min(cw / aw, ch / ah);
+    stageFrame.style.width = `${Math.max(1, Math.floor(aw * scale))}px`;
+    stageFrame.style.height = `${Math.max(1, Math.floor(ah * scale))}px`;
+  }
+
+  // Re-fit WebGL2 backing canvas & fallback frame dimensions whenever stage resizes
   let resizeObserver = null;
-  if (typeof ResizeObserver !== 'undefined') {
-    resizeObserver = new ResizeObserver(() => {
-      if (lastRenderState && lastHasGlass) {
+  const onStageResize = () => {
+    if (lastRenderState) {
+      fitStageFrameFallback(lastRenderState.artboard);
+      if (lastHasGlass) {
         drawGpuLayer(lastRenderState.doc, lastRenderState.artboard, false);
       }
-    });
+    }
+  };
+  if (typeof ResizeObserver !== 'undefined') {
+    resizeObserver = new ResizeObserver(onStageResize);
     resizeObserver.observe(stageFrame);
+    resizeObserver.observe(root);
+  } else if (typeof window !== 'undefined') {
+    window.addEventListener('resize', onStageResize);
   }
 
   function getStageViewport(artboard) {
@@ -166,15 +188,15 @@ export function createAnimationStage({ onSelectObject }) {
     layersG.querySelectorAll('[data-lg-crisp-overlay]').forEach((n) => {
       n.style.visibility = '';
     });
-    upperDefs.replaceChildren();
+    setElementChildren(upperDefs);
     if (!plan || !plan.hasGlass || !lgRendererManager.isGpuOrCanvasActive()) {
-      upperLayersG.replaceChildren();
+      setElementChildren(upperLayersG);
       return;
     }
     const topIds = plan.topIds || new Set();
     const glassIds = plan.glassIds || new Set();
     if (topIds.size === 0 && glassIds.size === 0) {
-      upperLayersG.replaceChildren();
+      setElementChildren(upperLayersG);
       return;
     }
 
@@ -336,7 +358,7 @@ export function createAnimationStage({ onSelectObject }) {
       if (node) frag.appendChild(node);
     });
     if (defsFrag.childNodes.length > 0) upperDefs.appendChild(defsFrag);
-    upperLayersG.replaceChildren(frag);
+    setElementChildren(upperLayersG, frag);
   }
 
   function renderFrame({ doc, artboard, selectedObjectId, showSelectionOutline = true, lowComplexity = false }) {
@@ -359,15 +381,19 @@ export function createAnimationStage({ onSelectObject }) {
     baseSvg.setAttribute('viewBox', vb);
     upperSvg.setAttribute('viewBox', vb);
     overlaySvg.setAttribute('viewBox', vb);
-    stageFrame.style.aspectRatio = `${w} / ${h}`;
+    if (hasAspectRatioCss) {
+      stageFrame.style.aspectRatio = `${w} / ${h}`;
+    } else {
+      fitStageFrameFallback(artboard);
+    }
 
     const rootIds = getArtboardPainterOrderRootIds(doc, artboard.id, { includeHidden: false });
     if (rootIds.length === 0) {
-      artboardsG.replaceChildren();
-      layersG.replaceChildren();
-      lightingG.replaceChildren();
-      upperLayersG.replaceChildren();
-      overlayG.replaceChildren();
+      setElementChildren(artboardsG);
+      setElementChildren(layersG);
+      setElementChildren(lightingG);
+      setElementChildren(upperLayersG);
+      setElementChildren(overlayG);
       emptyState.style.display = 'flex';
       baseSvg.style.display = 'none';
       upperSvg.style.display = 'none';
@@ -385,7 +411,8 @@ export function createAnimationStage({ onSelectObject }) {
     overlaySvg.style.display = 'block';
 
     // 1. Artboard rect in world space (matching main editor serialization)
-    artboardsG.replaceChildren(
+    setElementChildren(
+      artboardsG,
       svgEl('rect', {
         'data-artboard-id': artboard.id,
         x: artX,
@@ -507,7 +534,7 @@ export function createAnimationStage({ onSelectObject }) {
       layersFrag.appendChild(node);
     });
 
-    layersG.replaceChildren(layersFrag);
+    setElementChildren(layersG, layersFrag);
 
     // 3. Render 2D lighting identically to main editor
     renderArtboardLightingDom(lightingG, doc, [artboard]);
@@ -533,12 +560,12 @@ export function createAnimationStage({ onSelectObject }) {
     } else {
       const activeCanvas = lgRendererManager.getCanvasElement();
       if (activeCanvas) activeCanvas.style.display = 'none';
-      upperDefs.replaceChildren();
-      upperLayersG.replaceChildren();
+      setElementChildren(upperDefs);
+      setElementChildren(upperLayersG);
     }
 
     // 5. Crisp selection outline
-    overlayG.replaceChildren();
+    setElementChildren(overlayG);
     if (showSelectionOutline && selectedObjectId) {
       const selObj = doc.objects?.[selectedObjectId];
       if (selObj && selObj.artboardId === artboard.id && selObj.transform) {
@@ -569,8 +596,12 @@ export function createAnimationStage({ onSelectObject }) {
   }
 
   function dispose() {
-    resizeObserver?.disconnect();
-    resizeObserver = null;
+    if (resizeObserver) {
+      resizeObserver.disconnect();
+      resizeObserver = null;
+    } else if (typeof window !== 'undefined') {
+      window.removeEventListener('resize', onStageResize);
+    }
     lgRendererManager.destroy();
     renderedNodes.clear();
     lastRenderState = null;

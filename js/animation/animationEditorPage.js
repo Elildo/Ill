@@ -22,6 +22,7 @@ import {
   moveKeyframesBatch,
   stepPlayheadTime,
   updateKeyframeEasing,
+  updateKeyframesEasingBatch,
   upsertKeyframe,
 } from './animationEngine.js';
 import {
@@ -34,6 +35,13 @@ import {
   getValueAtPath,
   normalizeArtboardAnimation,
 } from './animationSchema.js';
+import { openBezierCurveModal } from './animationBezierEditor.js';
+import {
+  copyTextToClipboard,
+  createSafeAbortController,
+  detectVideoExportSupport,
+  downloadBlobCompat,
+} from './animationCompat.js';
 import { buildEasingPicker, buildParamControlRow } from './animationControls.js';
 import { createAnimationStage } from './animationStage.js';
 import { createAnimationTimeline } from './animationTimeline.js';
@@ -68,14 +76,7 @@ const OBJECT_KIND_LABELS = {
 };
 
 function downloadBlobFile(filename, blob) {
-  const url = URL.createObjectURL(blob);
-  const a = document.createElement('a');
-  a.href = url;
-  a.download = filename;
-  document.body.appendChild(a);
-  a.click();
-  a.remove();
-  window.setTimeout(() => URL.revokeObjectURL(url), 1500);
+  downloadBlobCompat(filename, blob);
 }
 
 function downloadTextFile(filename, content, mime = 'text/plain;charset=utf-8') {
@@ -172,6 +173,53 @@ export function openAnimationEditorPage({
       ? initialObjectId
       : (initialObjs[0]?.id || null);
   let selectedKeyframe = null; // null | { kind: 'single'|'group', objId, propPath?, kfId?, items?, timeMs }
+  let activeBezierModal = null;
+
+  function openKeyframeCurveEditor(targetSel, initialEasing, initialBezier) {
+    if (activeBezierModal) {
+      activeBezierModal.close();
+      activeBezierModal = null;
+    }
+    if (!targetSel) return;
+    const isSingle = targetSel.kind === 'single';
+    const selObj = workingDoc.objects?.[targetSel.objId];
+    const title = isSingle
+      ? `Curva · ${findParamLabel(selObj, targetSel.propPath)}`
+      : `Curva · ${targetSel.items?.length || 1} keyframes`;
+
+    activeBezierModal = openBezierCurveModal({
+      title,
+      easing: initialEasing || 'easeInOut',
+      customBezier: initialBezier || null,
+      onNotify,
+      onChange: (nextEasing, nextBezier, committed) => {
+        if (isSingle) {
+          setAnim(
+            updateKeyframeEasing(getAnim(), targetSel.objId, targetSel.propPath, targetSel.kfId, nextEasing, nextBezier),
+            { undoLabel: 'Alterar curva', coalesceKey: `bezier:${targetSel.kfId}` }
+          );
+        } else {
+          const items = targetSel.items || [];
+          const coalesceKey = `beziergrp:${targetSel.objId}:${items.map((it) => it.kfId).sort().join(',')}`;
+          setAnim(updateKeyframesEasingBatch(getAnim(), items, nextEasing, nextBezier), {
+            undoLabel: 'Alterar curva',
+            coalesceKey,
+          });
+        }
+        renderStageOnly();
+        if (committed) {
+          history.resetCoalesce();
+          refreshTimelineOnly();
+          refreshParamsOnly();
+        }
+      },
+      onClose: () => {
+        activeBezierModal = null;
+        refreshTimelineOnly();
+        refreshParamsOnly();
+      },
+    });
+  }
 
   function validateSelectedKeyframe() {
     if (!selectedKeyframe) return;
@@ -481,6 +529,9 @@ export function openAnimationEditorPage({
       onNotify?.(items.length > 1 ? `${items.length} keyframes apagados.` : 'Keyframe apagado.', 'info');
       refreshAll();
     },
+    onEditKeyframeEasing: (kfSel, kfEasing, kfBezier) => {
+      openKeyframeCurveEditor(kfSel, kfEasing, kfBezier);
+    },
     onToggleOpen: () => {
       timelineOpen = !timelineOpen;
       overlay.dataset.timelineOpen = String(timelineOpen);
@@ -591,6 +642,7 @@ export function openAnimationEditorPage({
     overlay.dataset.tab = activeTab;
     overlay.dataset.stageExpanded = String(stageExpanded);
     overlay.dataset.timelineOpen = String(timelineOpen);
+    overlay.dataset.kfSelected = String(Boolean(selectedKeyframe));
     mobileSubHost.innerHTML = '';
     if (activeTab === 'export') {
       renderExportPanel();
@@ -873,7 +925,15 @@ export function openAnimationEditorPage({
             setAnim(updateKeyframeEasing(getAnim(), selObj.id, focusedParamPath, activeKf.id, nextEasing, nextBezier), {
               undoLabel: 'Alterar curva',
             });
+            refreshTimelineOnly();
             refreshParamsOnly();
+          },
+          onOpenEditor: (curEasing, curBezier) => {
+            openKeyframeCurveEditor(
+              { kind: 'single', objId: selObj.id, propPath: focusedParamPath, kfId: activeKf.id, timeMs: activeKf.timeMs },
+              curEasing,
+              curBezier
+            );
           },
         })
       );
@@ -963,7 +1023,7 @@ export function openAnimationEditorPage({
     mp4Exporting = true;
     mp4Progress = 0;
     mp4StatusLabel = 'Iniciando renderização...';
-    mp4AbortController = new AbortController();
+    mp4AbortController = createSafeAbortController();
     renderExportPanel();
 
     try {
@@ -1103,13 +1163,30 @@ export function openAnimationEditorPage({
         el('label', { className: 'anim-mp4-field' }, [el('span', {}, 'Qualidade'), qualSel]),
       ]);
 
+      const videoSupport = detectVideoExportSupport();
+      const encoderLabel = videoSupport.hasWebCodecs
+        ? 'WebGL2 + H.264'
+        : videoSupport.hasMediaRecorder
+        ? 'WebGL2 + MediaRecorder'
+        : 'Indisponível neste WebView';
+
       const summary = el(
         'p',
         { className: 'anim-mp4-summary' },
-        `Saída: ${dims.width} × ${dims.height} px · ${(anim.durationMs / 1000).toFixed(1)}s · ${totalFrames} quadros (WebGL2 + H.264)`
+        `Saída: ${dims.width} × ${dims.height} px · ${(anim.durationMs / 1000).toFixed(1)}s · ${totalFrames} quadros (${encoderLabel})`
       );
 
       exportPanelEl.append(settingsGrid, summary);
+
+      if (!videoSupport.canExportVideo) {
+        exportPanelEl.append(
+          el(
+            'p',
+            { className: 'anim-mp4-warn' },
+            'Este aparelho ou WebView não suporta codificação de vídeo (WebCodecs / MediaRecorder). Use as abas CSS @keyframes, JSON ou SVG SMIL.'
+          )
+        );
+      }
 
       if (mp4Exporting) {
         const bar = el('div', { className: 'anim-progress-wrap' }, [
@@ -1135,6 +1212,7 @@ export function openAnimationEditorPage({
             {
               type: 'button',
               className: 'anim-action-btn is-primary anim-mp4-go-btn',
+              disabled: !videoSupport.canExportVideo,
               onClick: runMp4Export,
             },
             [icon('film', 17), el('span', {}, 'Exportar vídeo MP4')]
@@ -1165,10 +1243,10 @@ export function openAnimationEditorPage({
           type: 'button',
           className: 'anim-action-btn',
           onClick: async () => {
-            try {
-              await navigator.clipboard.writeText(code);
+            const copied = await copyTextToClipboard(code);
+            if (copied) {
               onNotify?.('Código copiado para a área de transferência!', 'success');
-            } catch {
+            } else {
               codeArea.select();
               onNotify?.('Selecione e copie o código manualmente.', 'info');
             }
@@ -1197,6 +1275,7 @@ export function openAnimationEditorPage({
 
   function refreshTimelineOnly() {
     validateSelectedKeyframe();
+    overlay.dataset.kfSelected = String(Boolean(selectedKeyframe));
     timeline.render({
       doc: workingDoc,
       anim: getAnim(),
@@ -1316,7 +1395,10 @@ export function openAnimationEditorPage({
 
     if (e.key === 'Escape') {
       e.preventDefault();
-      if (selectedKeyframe) {
+      if (activeBezierModal) {
+        activeBezierModal.close();
+        activeBezierModal = null;
+      } else if (selectedKeyframe) {
         selectedKeyframe = null;
         refreshTimelineOnly();
       } else {
@@ -1338,13 +1420,26 @@ export function openAnimationEditorPage({
     }
   }
 
+  function onVisibilityChange() {
+    if (document.hidden && isPlaying) {
+      stopPlayback();
+      refreshTimelineOnly();
+      refreshParamsOnly();
+    }
+  }
+
   function closePage() {
+    if (activeBezierModal) {
+      activeBezierModal.close();
+      activeBezierModal = null;
+    }
     if (mp4AbortController) {
       mp4AbortController.abort();
       mp4AbortController = null;
     }
     stopPlayback();
     window.removeEventListener('keydown', onKeyDown);
+    document.removeEventListener('visibilitychange', onVisibilityChange);
     stage.dispose();
     if (dirty) {
       onNotify?.('Alterações não salvas descartadas.', 'info');
@@ -1355,6 +1450,7 @@ export function openAnimationEditorPage({
   overlay.append(topbar, workspace, bottomNav);
   document.body.appendChild(overlay);
   window.addEventListener('keydown', onKeyDown);
+  document.addEventListener('visibilitychange', onVisibilityChange);
 
   syncMobileTab();
   renderBottomNav();

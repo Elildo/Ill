@@ -1,5 +1,6 @@
 import { el } from '../core/dom.js';
 import { createId } from '../core/id.js';
+import { copyTextToClipboard } from '../platform/WebViewCompatibility.js';
 import { icon } from '../ui/icons.js';
 import { createSwatchEntry, loadColorStore, saveColorStore } from './colorEngine.js';
 import { computeIdentifySettings, identifyColorsFromTarget } from './colorIdentifyEngine.js';
@@ -44,28 +45,8 @@ export function openColorIdentifyModal({
 
   const copyHex = async (hex) => {
     const text = formatDisplayHex(hex);
-    try {
-      if (navigator.clipboard?.writeText) {
-        await navigator.clipboard.writeText(text);
-        onNotify?.(`Cor copiada: ${text}`, 'success');
-        return;
-      }
-    } catch {
-      // Fallback below
-    }
-    try {
-      const ta = document.createElement('textarea');
-      ta.value = text;
-      ta.style.position = 'fixed';
-      ta.style.opacity = '0';
-      document.body.appendChild(ta);
-      ta.select();
-      document.execCommand('copy');
-      ta.remove();
-      onNotify?.(`Cor copiada: ${text}`, 'success');
-    } catch {
-      onNotify?.(`Cor: ${text}`, 'info');
-    }
+    const ok = await copyTextToClipboard(text);
+    onNotify?.(ok ? `Cor copiada: ${text}` : `Cor: ${text}`, ok ? 'success' : 'info');
   };
 
   function close() {

@@ -1,11 +1,28 @@
 /**
- * Easing curve registry and cubic-bezier evaluator for the Illustra Object Animator.
+ * Easing curve registry, presets, and cubic-bezier evaluator for the Illustra Object Animator.
  */
 
 import { clamp } from '../geometry/math.js';
 
+export const CUBIC_BEZIER_PRESETS = [
+  { id: 'linear', label: 'Linear', bezier: [0, 0, 1, 1] },
+  { id: 'ease', label: 'Ease', bezier: [0.25, 0.1, 0.25, 1] },
+  { id: 'easeInOut', label: 'Suave', bezier: [0.42, 0, 0.58, 1] },
+  { id: 'easeOut', label: 'Desacel.', bezier: [0, 0, 0.58, 1] },
+  { id: 'easeIn', label: 'Acelerar', bezier: [0.42, 0, 1, 1] },
+  { id: 'easeOutCubic', label: 'Cúb. Out', bezier: [0.33, 1, 0.68, 1] },
+  { id: 'easeInCubic', label: 'Cúb. In', bezier: [0.32, 0, 0.67, 0] },
+  { id: 'easeInOutCubic', label: 'Cúb. I/O', bezier: [0.65, 0, 0.35, 1] },
+  { id: 'easeOutQuart', label: 'Quárt. Out', bezier: [0.25, 1, 0.5, 1] },
+  { id: 'easeOutExpo', label: 'Expo Out', bezier: [0.16, 1, 0.3, 1] },
+  { id: 'snappy', label: 'Rápida', bezier: [0.2, 0.9, 0.3, 1] },
+  { id: 'easeOutBack', label: 'Recuo Out', bezier: [0.34, 1.56, 0.64, 1] },
+  { id: 'easeInBack', label: 'Recuo In', bezier: [0.36, 0, 0.66, -0.56] },
+];
+
 export const EASING_LIST = [
   { id: 'linear', label: 'Linear', bezier: [0, 0, 1, 1] },
+  { id: 'ease', label: 'Ease', bezier: [0.25, 0.1, 0.25, 1] },
   { id: 'easeInOut', label: 'Suave', bezier: [0.42, 0, 0.58, 1] },
   { id: 'easeOut', label: 'Desacelerar', bezier: [0, 0, 0.58, 1] },
   { id: 'easeIn', label: 'Acelerar', bezier: [0.42, 0, 1, 1] },
@@ -13,6 +30,8 @@ export const EASING_LIST = [
   { id: 'easeInCubic', label: 'Cúbica In', bezier: [0.32, 0, 0.67, 0] },
   { id: 'easeInOutCubic', label: 'Cúbica In/Out', bezier: [0.65, 0, 0.35, 1] },
   { id: 'easeOutQuart', label: 'Quártica Out', bezier: [0.25, 1, 0.5, 1] },
+  { id: 'easeOutExpo', label: 'Expo Out', bezier: [0.16, 1, 0.3, 1] },
+  { id: 'snappy', label: 'Rápida', bezier: [0.2, 0.9, 0.3, 1] },
   { id: 'easeOutBack', label: 'Recuo Out', bezier: [0.34, 1.56, 0.64, 1] },
   { id: 'easeInBack', label: 'Recuo In', bezier: [0.36, 0, 0.66, -0.56] },
   { id: 'easeOutElastic', label: 'Elástico', bezier: null },
@@ -23,8 +42,64 @@ export const EASING_LIST = [
 
 const EASING_MAP = new Map(EASING_LIST.map((e) => [e.id, e]));
 
+export const DEFAULT_CUSTOM_BEZIER = [0.25, 0.85, 0.35, 1];
+
 export function getEasingMeta(id) {
   return EASING_MAP.get(id) || EASING_MAP.get('easeInOut');
+}
+
+function roundBezierCoord(v) {
+  return Math.round(v * 100) / 100;
+}
+
+/**
+ * Safely normalizes a 4-tuple cubic-bezier(x1, y1, x2, y2).
+ * Handles 0 values accurately (no falsy fallback bugs).
+ */
+export function normalizeCubicBezier(bezier, fallback = DEFAULT_CUSTOM_BEZIER) {
+  const fb = Array.isArray(fallback) && fallback.length === 4 ? fallback : DEFAULT_CUSTOM_BEZIER;
+  if (!Array.isArray(bezier) || bezier.length !== 4) {
+    return [...fb];
+  }
+  const n0 = Number(bezier[0]);
+  const n1 = Number(bezier[1]);
+  const n2 = Number(bezier[2]);
+  const n3 = Number(bezier[3]);
+  return [
+    roundBezierCoord(clamp(Number.isFinite(n0) ? n0 : fb[0], 0, 1)),
+    roundBezierCoord(clamp(Number.isFinite(n1) ? n1 : fb[1], -1, 2)),
+    roundBezierCoord(clamp(Number.isFinite(n2) ? n2 : fb[2], 0, 1)),
+    roundBezierCoord(clamp(Number.isFinite(n3) ? n3 : fb[3], -1, 2)),
+  ];
+}
+
+/**
+ * Returns the cubic-bezier tuple for an easing id, or null for non-bezier curves.
+ */
+export function getEasingBezierTuple(id, customBezier = null) {
+  if (id === 'step' || id === 'easeOutElastic' || id === 'easeOutBounce') return null;
+  if (id === 'custom') return normalizeCubicBezier(customBezier, DEFAULT_CUSTOM_BEZIER);
+  const meta = getEasingMeta(id);
+  return meta.bezier ? [...meta.bezier] : [...DEFAULT_CUSTOM_BEZIER];
+}
+
+/**
+ * Finds the matching preset id for a given bezier tuple within tolerance.
+ */
+export function matchBezierPresetId(bezier, tolerance = 0.015) {
+  if (!Array.isArray(bezier) || bezier.length !== 4) return null;
+  const clean = normalizeCubicBezier(bezier);
+  for (const p of CUBIC_BEZIER_PRESETS) {
+    if (
+      Math.abs(clean[0] - p.bezier[0]) <= tolerance &&
+      Math.abs(clean[1] - p.bezier[1]) <= tolerance &&
+      Math.abs(clean[2] - p.bezier[2]) <= tolerance &&
+      Math.abs(clean[3] - p.bezier[3]) <= tolerance
+    ) {
+      return p.id;
+    }
+  }
+  return null;
 }
 
 function sampleCubicX(t, x1, x2) {
@@ -104,13 +179,8 @@ export function evaluateEasing(id, t, customBezier = null) {
   if (id === 'easeOutBounce') return easeOutBounce(u);
 
   if (id === 'custom' && Array.isArray(customBezier) && customBezier.length === 4) {
-    return solveCubicBezier(
-      u,
-      clamp(Number(customBezier[0]) || 0, 0, 1),
-      clamp(Number(customBezier[1]) || 0, -1, 2),
-      clamp(Number(customBezier[2]) || 1, 0, 1),
-      clamp(Number(customBezier[3]) || 1, -1, 2)
-    );
+    const [x1, y1, x2, y2] = normalizeCubicBezier(customBezier);
+    return solveCubicBezier(u, x1, y1, x2, y2);
   }
 
   const meta = getEasingMeta(id);
@@ -125,7 +195,8 @@ export function formatCssTimingFunction(id, customBezier = null) {
   if (id === 'step') return 'steps(1, end)';
   if (id === 'linear') return 'linear';
   if (id === 'custom' && Array.isArray(customBezier) && customBezier.length === 4) {
-    return `cubic-bezier(${customBezier.map((v) => Number(v).toFixed(2)).join(', ')})`;
+    const clean = normalizeCubicBezier(customBezier);
+    return `cubic-bezier(${clean.map((v) => v.toFixed(2)).join(', ')})`;
   }
   const meta = getEasingMeta(id);
   if (meta.bezier) {
@@ -135,7 +206,7 @@ export function formatCssTimingFunction(id, customBezier = null) {
 }
 
 /**
- * Generates an SVG path preview for a compact easing icon inside pickers.
+ * Generates an SVG path preview for a compact easing icon inside pickers & preset chips.
  */
 export function buildEasingPreviewPath(id, customBezier = null, width = 34, height = 22, pad = 3) {
   const iw = width - pad * 2;

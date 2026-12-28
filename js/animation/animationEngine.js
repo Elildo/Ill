@@ -8,7 +8,7 @@ import { createId } from '../core/id.js';
 import { cloneDeep } from '../core/objectManager.js';
 import { formatHex, parseColorString } from '../color/colorEngine.js';
 import { clamp, lerp } from '../geometry/math.js';
-import { evaluateEasing } from './animationEasings.js';
+import { evaluateEasing, normalizeCubicBezier } from './animationEasings.js';
 import {
   ANIMATION_PRESETS,
   coerceParamValue,
@@ -193,7 +193,23 @@ export function updateKeyframeEasing(anim, objId, propPath, kfId, easing, bezier
   const target = track.keyframes.find((k) => k.id === kfId);
   if (!target) return next;
   target.easing = easing || 'easeInOut';
-  target.bezier = Array.isArray(bezier) ? [...bezier] : null;
+  target.bezier = Array.isArray(bezier) && bezier.length === 4 ? normalizeCubicBezier(bezier) : null;
+  return next;
+}
+
+export function updateKeyframesEasingBatch(anim, items, easing, bezier = null) {
+  const next = normalizeArtboardAnimation(anim, anim?.artboardId);
+  if (!Array.isArray(items) || items.length === 0) return next;
+  const cleanEasing = easing || 'easeInOut';
+  const cleanBezier = Array.isArray(bezier) && bezier.length === 4 ? normalizeCubicBezier(bezier) : null;
+  for (const it of items) {
+    const track = next.tracks[it.objId]?.[it.propPath];
+    if (!track) continue;
+    const target = track.keyframes.find((k) => k.id === it.kfId);
+    if (!target) continue;
+    target.easing = cleanEasing;
+    target.bezier = cleanBezier ? [...cleanBezier] : null;
+  }
   return next;
 }
 

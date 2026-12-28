@@ -91,21 +91,27 @@ async function pickSupportedH264Config(width, height, fps, bitrate) {
     return null;
   }
   const codecs = ['avc1.64002a', 'avc1.4d002a', 'avc1.42002a', 'avc1.42001f'];
-  for (const codec of codecs) {
-    try {
-      const cfg = {
-        codec,
-        width,
-        height,
-        framerate: fps,
-        bitrate,
-        avc: { format: 'avc' },
-        latencyMode: 'quality',
-      };
-      const support = await VideoEncoder.isConfigSupported(cfg);
-      if (support?.supported) return support.config || cfg;
-    } catch {
-      /* try next profile */
+  const variants = [
+    { avc: { format: 'avc' }, latencyMode: 'quality' },
+    { avc: { format: 'avc' }, hardwareAcceleration: 'no-preference' },
+    { avc: { format: 'avc' } },
+  ];
+  for (const variant of variants) {
+    for (const codec of codecs) {
+      try {
+        const cfg = {
+          codec,
+          width,
+          height,
+          framerate: fps,
+          bitrate,
+          ...variant,
+        };
+        const support = await VideoEncoder.isConfigSupported(cfg);
+        if (support?.supported) return support.config || cfg;
+      } catch {
+        /* try next profile/variant */
+      }
     }
   }
   return null;
@@ -128,6 +134,9 @@ function createFrameCompositor(artboard, targetW, targetH, scale) {
   outCanvas.width = targetW;
   outCanvas.height = targetH;
   const outCtx = outCanvas.getContext('2d', { willReadFrequently: false });
+  if (!outCtx) {
+    throw new Error('Contexto Canvas 2D indisponível neste dispositivo para exportar vídeo.');
+  }
 
   const glassDims = computeSafeExportDimensions(targetW, targetH, MAX_GLASS_FRAME_DIM);
   const glassScale = scale * glassDims.factor;
@@ -141,6 +150,9 @@ function createFrameCompositor(artboard, targetW, targetH, scale) {
   backdropCanvas.width = glassDims.width;
   backdropCanvas.height = glassDims.height;
   const backdropCtx = backdropCanvas.getContext('2d');
+  if (!backdropCtx) {
+    throw new Error('Contexto auxiliar Canvas 2D indisponível neste dispositivo.');
+  }
 
   const maskCache = new GlassObjectMaskCache(128);
   const tempCanvases = [outCanvas, glassCanvas, backdropCanvas];
@@ -348,92 +360,132 @@ export async function exportAnimationToMp4(doc, artboard, anim, options = {}) {
 
   try {
     if (encoderConfig && typeof VideoFrame !== 'undefined') {
-      const target = new ArrayBufferTarget();
-      const muxer = new Muxer({
-        target,
-        video: {
-          codec: 'avc',
-          width,
-          height,
-        },
-        fastStart: 'in-memory',
-      });
+      let encoder = null;
+      try {
+        const target = new ArrayBufferTarget();
+        const muxer = new Muxer({
+          target,
+          video: {
+            codec: 'avc',
+            width,
+            height,
+          },
+          fastStart: 'in-memory',
+        });
 
-      let encoderError = null;
-      const encoder = new VideoEncoder({
-        output: (chunk, meta) => muxer.addVideoChunk(chunk, meta),
-        error: (err) => {
-          encoderError = err;
-        },
-      });
-      encoder.configure(encoderConfig);
+        let encoderError = null;
+        encoder = new VideoEncoder({
+          output: (chunk, meta) => muxer.addVideoChunk(chunk, meta),
+          error: (err) => {
+            encoderError = err;
+          },
+        });
+        encoder.configure(encoderConfig);
 
-      const frameDurationUs = Math.round(1_000_000 / fps);
-      const keyFrameInterval = Math.max(1, fps);
+        const frameDurationUs = Math.round(1_000_000 / fps);
+        const keyFrameInterval = Math.max(1, fps);
 
-      for (let i = 0; i < totalFrames; i++) {
-        checkAborted(signal);
-        if (encoderError) throw encoderError;
+        for (let i = 0; i < totalFrames; i++) {
+          checkAborted(signal);
+          if (encoderError) throw encoderError;
 
-        const tMs = Math.min(cleanAnim.durationMs, (i / Math.max(1, totalFrames - 1)) * cleanAnim.durationMs);
-        const frameDoc = evaluateArtboardAtTime(doc, artboard.id, cleanAnim, tMs);
-        const frameCanvas = await compositor.renderFrame(frameDoc, signal);
+          const tMs = Math.min(cleanAnim.durationMs, (i / Math.max(1, totalFrames - 1)) * cleanAnim.durationMs);
+          const frameDoc = evaluateArtboardAtTime(doc, artboard.id, cleanAnim, tMs);
+          const frameCanvas = await compositor.renderFrame(frameDoc, signal);
 
-        const timestampUs = i * frameDurationUs;
-        const vf = new VideoFrame(frameCanvas, { timestamp: timestampUs, duration: frameDurationUs });
-        encoder.encode(vf, { keyFrame: i % keyFrameInterval === 0 });
-        vf.close();
+          const timestampUs = i * frameDurationUs;
+          const vf = new VideoFrame(frameCanvas, { timestamp: timestampUs, duration: frameDurationUs });
+          encoder.encode(vf, { keyFrame: i % keyFrameInterval === 0 });
+          vf.close();
 
-        // Prevent encoder queue overflow on low-RAM mobile devices
-        if (encoder.encodeQueueSize > 8) {
-          await yieldToMainThread();
-        } else if (i % 2 === 0) {
-          await yieldToMainThread();
+          // Prevent encoder queue overflow on low-RAM mobile devices
+          if (encoder.encodeQueueSize > 8) {
+            await yieldToMainThread();
+          } else if (i % 2 === 0) {
+            await yieldToMainThread();
+          }
+
+          const pct = 0.05 + ((i + 1) / totalFrames) * 0.88;
+          onProgress?.({
+            progress: pct,
+            frame: i + 1,
+            totalFrames,
+            label: `Renderizando quadro ${i + 1}/${totalFrames}...`,
+          });
         }
 
-        const pct = 0.05 + ((i + 1) / totalFrames) * 0.88;
-        onProgress?.({
-          progress: pct,
-          frame: i + 1,
+        onProgress?.({ progress: 0.96, frame: totalFrames, totalFrames, label: 'Finalizando arquivo MP4...' });
+        await encoder.flush();
+        if (encoderError) throw encoderError;
+        encoder.close();
+        encoder = null;
+        muxer.finalize();
+
+        const blob = new Blob([target.buffer], { type: 'video/mp4' });
+        onProgress?.({ progress: 1, frame: totalFrames, totalFrames, label: 'MP4 pronto!' });
+        return {
+          blob,
+          filename: `${baseName}-animacao.mp4`,
+          mimeType: 'video/mp4',
+          format: 'mp4',
+          encoder: 'webcodecs-h264',
+          width,
+          height,
+          fps,
           totalFrames,
-          label: `Renderizando quadro ${i + 1}/${totalFrames}...`,
-        });
+        };
+      } catch (err) {
+        if (encoder) {
+          try {
+            if (encoder.state !== 'closed') encoder.close();
+          } catch {
+            /* ignore */
+          }
+        }
+        if (err?.name === 'AbortError' || signal?.aborted) throw err;
+        // Android hardware H.264 encoders may pass isConfigSupported yet fail at runtime — fall back to MediaRecorder.
+        onProgress?.({ progress: 0.04, frame: 0, totalFrames, label: 'Alternando para gravador compatível...' });
       }
-
-      onProgress?.({ progress: 0.96, frame: totalFrames, totalFrames, label: 'Finalizando arquivo MP4...' });
-      await encoder.flush();
-      if (encoderError) throw encoderError;
-      encoder.close();
-      muxer.finalize();
-
-      const blob = new Blob([target.buffer], { type: 'video/mp4' });
-      onProgress?.({ progress: 1, frame: totalFrames, totalFrames, label: 'MP4 pronto!' });
-      return {
-        blob,
-        filename: `${baseName}-animacao.mp4`,
-        mimeType: 'video/mp4',
-        format: 'mp4',
-        encoder: 'webcodecs-h264',
-        width,
-        height,
-        fps,
-        totalFrames,
-      };
     }
 
     // Fallback: MediaRecorder (supports video/mp4 on Safari or video/webm elsewhere)
     if (typeof MediaRecorder === 'undefined' || typeof compositor.canvas.captureStream !== 'function') {
-      throw new Error('Seu navegador não suporta codificação de vídeo (WebCodecs / MediaRecorder).');
+      throw new Error('Este navegador/WebView não suporta gravação de vídeo (WebCodecs / MediaRecorder). Use CSS, JSON ou SVG SMIL.');
     }
     const candidates = [
       { mime: 'video/mp4;codecs=avc1.42E01E', ext: 'mp4', format: 'mp4' },
       { mime: 'video/mp4', ext: 'mp4', format: 'mp4' },
       { mime: 'video/webm;codecs=vp9', ext: 'webm', format: 'webm' },
+      { mime: 'video/webm;codecs=vp8', ext: 'webm', format: 'webm' },
       { mime: 'video/webm', ext: 'webm', format: 'webm' },
     ];
-    const picked = candidates.find((c) => MediaRecorder.isTypeSupported?.(c.mime)) || { mime: '', ext: 'webm', format: 'webm' };
-    const stream = compositor.canvas.captureStream(fps);
-    const recorder = new MediaRecorder(stream, picked.mime ? { mimeType: picked.mime, videoBitsPerSecond: bitrate } : { videoBitsPerSecond: bitrate });
+    let picked = { mime: '', ext: 'webm', format: 'webm' };
+    for (const c of candidates) {
+      try {
+        if (typeof MediaRecorder.isTypeSupported === 'function' && MediaRecorder.isTypeSupported(c.mime)) {
+          picked = c;
+          break;
+        }
+      } catch {
+        /* ignore unsupported mime query */
+      }
+    }
+    let stream;
+    try {
+      stream = compositor.canvas.captureStream(fps);
+    } catch {
+      throw new Error('Não foi possível capturar o canvas neste WebView para gravar o vídeo.');
+    }
+    let recorder;
+    try {
+      recorder = new MediaRecorder(
+        stream,
+        picked.mime ? { mimeType: picked.mime, videoBitsPerSecond: bitrate } : { videoBitsPerSecond: bitrate }
+      );
+    } catch {
+      recorder = new MediaRecorder(stream);
+      picked = { mime: recorder.mimeType || 'video/webm', ext: (recorder.mimeType || '').includes('mp4') ? 'mp4' : 'webm', format: (recorder.mimeType || '').includes('mp4') ? 'mp4' : 'webm' };
+    }
     const chunks = [];
     recorder.ondataavailable = (ev) => {
       if (ev.data && ev.data.size > 0) chunks.push(ev.data);
@@ -446,29 +498,36 @@ export async function exportAnimationToMp4(doc, artboard, anim, options = {}) {
 
     recorder.start();
     const frameIntervalMs = 1000 / fps;
-    for (let i = 0; i < totalFrames; i++) {
-      checkAborted(signal);
-      const tMs = Math.min(cleanAnim.durationMs, (i / Math.max(1, totalFrames - 1)) * cleanAnim.durationMs);
-      const frameDoc = evaluateArtboardAtTime(doc, artboard.id, cleanAnim, tMs);
-      await compositor.renderFrame(frameDoc, signal);
-      onProgress?.({
-        progress: 0.05 + ((i + 1) / totalFrames) * 0.9,
-        frame: i + 1,
-        totalFrames,
-        label: `Gravando quadro ${i + 1}/${totalFrames}...`,
-      });
-      await new Promise((r) => setTimeout(r, Math.max(8, frameIntervalMs)));
+    try {
+      for (let i = 0; i < totalFrames; i++) {
+        checkAborted(signal);
+        const tMs = Math.min(cleanAnim.durationMs, (i / Math.max(1, totalFrames - 1)) * cleanAnim.durationMs);
+        const frameDoc = evaluateArtboardAtTime(doc, artboard.id, cleanAnim, tMs);
+        await compositor.renderFrame(frameDoc, signal);
+        onProgress?.({
+          progress: 0.05 + ((i + 1) / totalFrames) * 0.9,
+          frame: i + 1,
+          totalFrames,
+          label: `Gravando quadro ${i + 1}/${totalFrames}...`,
+        });
+        await new Promise((r) => setTimeout(r, Math.max(8, frameIntervalMs)));
+      }
+    } catch (err) {
+      try { if (recorder.state !== 'inactive') recorder.stop(); } catch { /* ignore */ }
+      stream.getTracks().forEach((t) => t.stop());
+      throw err;
     }
-    recorder.stop();
+    if (recorder.state !== 'inactive') recorder.stop();
     await donePromise;
     stream.getTracks().forEach((t) => t.stop());
 
-    const blob = new Blob(chunks, { type: picked.mime || 'video/webm' });
+    const finalMime = picked.mime || recorder.mimeType || 'video/webm';
+    const blob = new Blob(chunks, { type: finalMime });
     onProgress?.({ progress: 1, frame: totalFrames, totalFrames, label: `${picked.ext.toUpperCase()} pronto!` });
     return {
       blob,
       filename: `${baseName}-animacao.${picked.ext}`,
-      mimeType: picked.mime || 'video/webm',
+      mimeType: finalMime,
       format: picked.format,
       encoder: 'mediarecorder',
       width,

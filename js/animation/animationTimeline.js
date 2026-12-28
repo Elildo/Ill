@@ -2,9 +2,11 @@
  * Touch-friendly Liquid Glass Light Keyframe Timeline & Transport bar.
  */
 
-import { el } from '../core/dom.js';
+import { el, svgEl } from '../core/dom.js';
 import { icon } from '../ui/icons.js';
+import { buildEasingPreviewPath } from './animationEasings.js';
 import { ANIM_FPS_OPTIONS } from './animationSchema.js';
+import { safeReleasePointerCapture, safeSetPointerCapture } from './animationCompat.js';
 
 function formatSec(ms) {
   return `${(Math.max(0, Number(ms) || 0) / 1000).toFixed(2)}s`;
@@ -28,6 +30,7 @@ export function createAnimationTimeline({
   onDeleteKeyframe,
   onDeleteKeyframesBatch,
   onSelectKeyframe,
+  onEditKeyframeEasing,
   onToggleOpen,
 }) {
   const root = el('div', { className: 'anim-timeline' });
@@ -108,7 +111,7 @@ export function createAnimationTimeline({
       moved = false;
       startX = e.clientX;
       lastMs = initialTimeMs;
-      handleEl.setPointerCapture?.(e.pointerId);
+      safeSetPointerCapture(handleEl, e.pointerId);
       handleEl.classList.add('is-dragging');
       onStart?.();
     });
@@ -129,12 +132,12 @@ export function createAnimationTimeline({
       if (!dragging) return;
       dragging = false;
       handleEl.classList.remove('is-dragging');
-      handleEl.releasePointerCapture?.(e.pointerId);
+      safeReleasePointerCapture(handleEl, e?.pointerId);
       removeTip();
       if (!moved) {
         onTap?.();
       } else {
-        const ratio = calcRatio(e.clientX);
+        const ratio = typeof e?.clientX === 'number' ? calcRatio(e.clientX) : lastMs / dur;
         const finalMs = Math.round(ratio * dur);
         onCommit?.(Number.isFinite(finalMs) ? finalMs : lastMs);
       }
@@ -142,6 +145,7 @@ export function createAnimationTimeline({
 
     handleEl.addEventListener('pointerup', finishDrag);
     handleEl.addEventListener('pointercancel', finishDrag);
+    handleEl.addEventListener('lostpointercapture', finishDrag);
   }
 
   function render({
@@ -173,7 +177,7 @@ export function createAnimationTimeline({
         if (e.target.closest('.anim-kf-diamond, .anim-scrub-kf')) return;
         e.preventDefault();
         activeScrubEl = targetEl;
-        targetEl.setPointerCapture?.(e.pointerId);
+        safeSetPointerCapture(targetEl, e.pointerId);
         onSeek?.(calcMs(e.clientX));
       });
       targetEl.addEventListener('pointermove', (e) => {
@@ -182,12 +186,13 @@ export function createAnimationTimeline({
       });
       const stopScrub = (e) => {
         if (activeScrubEl === targetEl) {
-          targetEl.releasePointerCapture?.(e.pointerId);
+          safeReleasePointerCapture(targetEl, e?.pointerId);
           activeScrubEl = null;
         }
       };
       targetEl.addEventListener('pointerup', stopScrub);
       targetEl.addEventListener('pointercancel', stopScrub);
+      targetEl.addEventListener('lostpointercapture', stopScrub);
     };
 
     // Compact always-visible scrub bar (shown when full timeline is hidden)
@@ -427,6 +432,27 @@ export function createAnimationTimeline({
         }
       };
 
+      const refKf = isSingle
+        ? anim?.tracks?.[selectedKeyframe.objId]?.[selectedKeyframe.propPath]?.keyframes?.find((k) => k.id === selectedKeyframe.kfId)
+        : (() => {
+            const firstItem = selectedKeyframe.items?.[0];
+            if (!firstItem) return null;
+            return anim?.tracks?.[selectedKeyframe.objId]?.[firstItem.propPath]?.keyframes?.find((k) => k.id === firstItem.kfId);
+          })();
+      const kfEasing = refKf?.easing || 'easeInOut';
+      const kfBezier = refKf?.bezier || null;
+      const miniCurveSvg = svgEl('svg', { width: 20, height: 14, viewBox: '0 0 20 14', class: 'anim-kf-curve-svg', 'aria-hidden': 'true' });
+      miniCurveSvg.appendChild(
+        svgEl('path', {
+          d: buildEasingPreviewPath(kfEasing, kfBezier, 20, 14, 2),
+          fill: 'none',
+          stroke: 'currentColor',
+          'stroke-width': 1.8,
+          'stroke-linecap': 'round',
+          'stroke-linejoin': 'round',
+        })
+      );
+
       kfActionBar.append(
         el('div', { className: 'anim-kf-bar-info' }, [
           el('span', { className: 'anim-kf-bar-dot' }),
@@ -455,6 +481,17 @@ export function createAnimationTimeline({
               onClick: () => applyNewTime(currentMs + 100),
             },
             '+'
+          ),
+          el(
+            'button',
+            {
+              type: 'button',
+              className: `anim-kf-curve-btn${kfEasing === 'custom' ? ' is-custom' : ''}`,
+              title: 'Editar curva Bézier cúbica',
+              'aria-label': 'Editar curva de suavização',
+              onClick: () => onEditKeyframeEasing?.(selectedKeyframe, kfEasing, kfBezier),
+            },
+            [miniCurveSvg, el('span', { className: 'anim-kf-curve-label' }, 'Curva')]
           ),
           el(
             'button',

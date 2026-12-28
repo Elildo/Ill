@@ -1,5 +1,6 @@
 import { el, svgEl } from '../core/dom.js';
 import { createId } from '../core/id.js';
+import { setElementChildren } from '../platform/WebViewCompatibility.js';
 import {
   cloneDeep,
   createCompoundPathObject,
@@ -480,17 +481,17 @@ export function createSvgCanvas(callbacks) {
     layersG.querySelectorAll('[data-lg-crisp-overlay]').forEach((elNode) => {
       elNode.style.visibility = '';
     });
-    if (upperDefs.childNodes.length > 0) upperDefs.replaceChildren();
+    if (upperDefs.childNodes.length > 0) setElementChildren(upperDefs);
     if (!plan || !plan.hasGlass || !lgRendererManager.isGpuOrCanvasActive()) {
       lastUpperOccSig = '';
-      if (upperLayersG.childNodes.length > 0) upperLayersG.replaceChildren();
+      if (upperLayersG.childNodes.length > 0) setElementChildren(upperLayersG);
       return;
     }
     const topIds = plan.topIds || new Set();
     const glassIds = plan.glassIds || new Set();
     if (topIds.size === 0 && glassIds.size === 0) {
       lastUpperOccSig = '';
-      if (upperLayersG.childNodes.length > 0) upperLayersG.replaceChildren();
+      if (upperLayersG.childNodes.length > 0) setElementChildren(upperLayersG);
       return;
     }
 
@@ -719,7 +720,7 @@ export function createSvgCanvas(callbacks) {
       if (node) frag.appendChild(node);
     });
     if (defsFrag.childNodes.length > 0) upperDefs.appendChild(defsFrag);
-    upperLayersG.replaceChildren(frag);
+    setElementChildren(upperLayersG, frag);
   }
 
   function drawGlassLayerNow(lowComplexity = false) {
@@ -6623,7 +6624,7 @@ export function createSvgCanvas(callbacks) {
         style: { position: 'absolute', bottom: '0', left: `${sx}px`, borderLeft: '1px solid var(--ruler-tick)', height: '7px' },
       }, el('span', { className: 'font-mono-num', style: { fontSize: '9px', paddingLeft: '3px', position: 'relative', top: '-11px', opacity: '0.75' } }, x)));
     }
-    rulerH.replaceChildren(fragH);
+    setElementChildren(rulerH, fragH);
 
     const minWorldY = Math.floor(((-40 - state.pan.y) / zoom) / step) * step;
     const maxWorldY = Math.ceil(((maxScreenY - state.pan.y) / zoom) / step) * step;
@@ -6636,7 +6637,7 @@ export function createSvgCanvas(callbacks) {
         style: { position: 'absolute', right: '0', top: `${sy}px`, borderTop: '1px solid var(--ruler-tick)', width: '7px' },
       }, el('span', { className: 'font-mono-num', style: { fontSize: '9px', display: 'inline-block', transform: 'rotate(-90deg)', transformOrigin: 'left top', marginLeft: '2px', marginTop: '18px', opacity: '0.75' } }, y)));
     }
-    rulerV.replaceChildren(fragV);
+    setElementChildren(rulerV, fragV);
   }
 
   function renderFloatingBanners() {
@@ -7328,7 +7329,7 @@ export function createSvgCanvas(callbacks) {
         if (node) layersFrag.appendChild(node);
       });
 
-    layersG.replaceChildren(layersFrag);
+    setElementChildren(layersG, layersFrag);
 
     for (const key of objectCache.keys()) {
       if (!seenIds.has(key)) objectCache.delete(key);
@@ -7349,7 +7350,7 @@ export function createSvgCanvas(callbacks) {
       syncUpperObjectsMirror(plan, doc);
       drawGlassLayerNow(lowComplexity);
     } else {
-      if (upperLayersG.childNodes.length > 0) upperLayersG.replaceChildren();
+      if (upperLayersG.childNodes.length > 0) setElementChildren(upperLayersG);
       const gpuCanvas = lgRendererManager.getCanvasElement();
       if (gpuCanvas) gpuCanvas.style.display = 'none';
     }

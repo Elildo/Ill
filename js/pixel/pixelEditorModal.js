@@ -6,6 +6,7 @@
 
 import { el } from '../core/dom.js';
 import { sanitizeAndroidResourceName } from '../export/vectorDrawableStyles.js';
+import { copyTextToClipboard } from '../platform/WebViewCompatibility.js';
 import { icon } from '../ui/icons.js';
 import {
   applyAlphaAndQuantization,
@@ -1242,8 +1243,8 @@ export function openPixelStudioModal({ doc, artboard, onInsertObjects, onNotify 
         className: 'px-btn px-btn-primary',
         onClick: async () => {
           if (!vdResult?.xml) return;
-          try {
-            await navigator.clipboard.writeText(vdResult.xml);
+          const ok = await copyTextToClipboard(vdResult.xml);
+          if (ok) {
             copiedFeedback = true;
             copyXmlBtn.textContent = 'XML copiado!';
             notify('XML Android Vector Drawable copiado!', 'success');
@@ -1253,7 +1254,7 @@ export function openPixelStudioModal({ doc, artboard, onInsertObjects, onNotify 
                 copyXmlBtn.textContent = 'Copiar XML';
               }
             }, 1600);
-          } catch {
+          } else {
             notify('Não foi possível copiar para a área de transferência.', 'warning');
           }
         },

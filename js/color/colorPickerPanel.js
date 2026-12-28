@@ -1,6 +1,7 @@
 import { el } from '../core/dom.js';
 import { createId } from '../core/id.js';
 import { collectUsedColors } from '../core/objectManager.js';
+import { copyTextToClipboard, readTextFromClipboard } from '../platform/WebViewCompatibility.js';
 import { icon } from '../ui/icons.js';
 import { bindPanelScrollMemory, captureElementScroll } from '../ui/scrollMemory.js';
 import {
@@ -103,32 +104,10 @@ export function createColorPickerPanel(callbacks) {
   }
 
   async function copyColorText(text, label = 'Cor') {
-    try {
-      if (navigator.clipboard?.writeText) {
-        await navigator.clipboard.writeText(text);
-        callbacks.onNotify?.(`${label} copiado: ${text}`, 'success');
-        return true;
-      }
-    } catch {
-      // Fallback below for offline/sandboxed environments
-    }
-    try {
-      const ta = document.createElement('textarea');
-      ta.value = text;
-      ta.setAttribute('readonly', '');
-      ta.style.position = 'fixed';
-      ta.style.opacity = '0';
-      ta.style.pointerEvents = 'none';
-      document.body.appendChild(ta);
-      ta.select();
-      const ok = document.execCommand('copy');
-      ta.remove();
-      if (ok) {
-        callbacks.onNotify?.(`${label} copiado: ${text}`, 'success');
-        return true;
-      }
-    } catch {
-      // Ignore fallback errors
+    const ok = await copyTextToClipboard(text);
+    if (ok) {
+      callbacks.onNotify?.(`${label} copiado: ${text}`, 'success');
+      return true;
     }
     callbacks.onNotify?.(`${label}: ${text}`, 'info');
     return false;
@@ -671,10 +650,10 @@ export function createColorPickerPanel(callbacks) {
             includeHash: ctxState.hexIncludeHash !== false,
             includeAlpha: (currentRgba.a ?? 1) < 0.999,
           });
-          try {
-            await navigator.clipboard?.writeText(text);
+          const ok = await copyTextToClipboard(text);
+          if (ok) {
             callbacks.onNotify?.(`Cor ${text} copiada!`, 'success');
-          } catch {
+          } else {
             hexInput.select();
             callbacks.onNotify?.(`HEX pronto para copiar: ${text}`, 'info');
           }
@@ -690,9 +669,9 @@ export function createColorPickerPanel(callbacks) {
         title: 'Colar cor da área de transferência',
         onClick: async () => {
           try {
-            const txt = await navigator.clipboard?.readText();
+            const txt = await readTextFromClipboard();
             if (!txt) {
-              callbacks.onNotify?.('Área de transferência vazia.', 'warning');
+              callbacks.onNotify?.('Área de transferência vazia ou indisponível.', 'warning');
               return;
             }
             const parsed = parseColorString(txt, currentRgba.a);
@@ -1955,11 +1934,9 @@ export function createColorPickerPanel(callbacks) {
                 style: { width: '24px', height: '24px' },
                 title: 'Copiar HEX',
                 onClick: async () => {
-                  try {
-                    await navigator.clipboard?.writeText(sw.hex);
+                  const ok = await copyTextToClipboard(sw.hex);
+                  if (ok) {
                     callbacks.onNotify?.(`${sw.hex} copiado!`, 'success');
-                  } catch {
-                    // ignore
                   }
                 },
               },

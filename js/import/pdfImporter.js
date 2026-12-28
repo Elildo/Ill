@@ -1,3 +1,4 @@
+import { inflateSync as fflateInflateSync, unzlibSync as fflateUnzlibSync } from 'fflate';
 import { createId } from '../core/id.js';
 import { createDefaultFill, createDefaultStroke, createPathObject, createTextObject } from '../core/objectManager.js';
 import { normalizePathObjectWorld } from '../geometry/nodeEngine.js';
@@ -243,15 +244,28 @@ export function parseEpsToObjects(epsText) {
 }
 
 async function tryInflateStream(bytes) {
+  const u8 = bytes instanceof Uint8Array ? bytes : new Uint8Array(bytes);
   if (typeof DecompressionStream !== 'undefined') {
-    const ds = new DecompressionStream('deflate');
-    const writer = ds.writable.getWriter();
-    writer.write(bytes);
-    writer.close();
-    const out = await new Response(ds.readable).arrayBuffer();
-    return new TextDecoder('latin1').decode(out);
+    try {
+      const ds = new DecompressionStream('deflate');
+      const writer = ds.writable.getWriter();
+      writer.write(u8);
+      writer.close();
+      const out = await new Response(ds.readable).arrayBuffer();
+      return new TextDecoder('latin1').decode(out);
+    } catch {
+      /* Fall back to fflate below */
+    }
   }
-  return null;
+  try {
+    return new TextDecoder('latin1').decode(fflateUnzlibSync(u8));
+  } catch {
+    try {
+      return new TextDecoder('latin1').decode(fflateInflateSync(u8));
+    } catch {
+      return null;
+    }
+  }
 }
 
 /**

@@ -1,5 +1,6 @@
 import { el } from '../core/dom.js';
 import { createId } from '../core/id.js';
+import { copyTextToClipboard } from '../platform/WebViewCompatibility.js';
 import { cloneDeep, createEmptyDocument } from '../core/objectManager.js';
 import { parseAndValidateIllustraFile, serializeIllustraFile } from '../document/illustraFormat.js';
 import { DIMENSION_PRESETS } from '../document/presets.js';
@@ -973,10 +974,10 @@ export function openExportModal({ doc, selectedIds = [], onNotify, onOpenPixelSt
                 style: { padding: '4px 8px', fontSize: '11px' },
                 disabled: res.blocked || !res.xml,
                 onClick: async () => {
-                  try {
-                    await navigator.clipboard.writeText(res.xml);
+                  const ok = await copyTextToClipboard(res.xml);
+                  if (ok) {
                     onNotify('Código XML copiado para a área de transferência!', 'success');
-                  } catch {
+                  } else {
                     onNotify('Não foi possível acessar a área de transferência.', 'error');
                   }
                 },
@@ -1671,10 +1672,10 @@ export function openExportModal({ doc, selectedIds = [], onNotify, onOpenPixelSt
                 disabled: vdBlocked || !lastVdResult?.xml,
                 onClick: async () => {
                   if (!lastVdResult?.xml) return;
-                  try {
-                    await navigator.clipboard.writeText(lastVdResult.xml);
+                  const ok = await copyTextToClipboard(lastVdResult.xml);
+                  if (ok) {
                     onNotify('XML copiado!', 'success');
-                  } catch {
+                  } else {
                     onNotify('Erro ao copiar XML.', 'error');
                   }
                 },
