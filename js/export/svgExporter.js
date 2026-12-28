@@ -284,7 +284,7 @@ export function exportArtboardToSvg(doc, artboard, options = {}) {
 
     const relX = obj.transform.x - offsetX;
     const relY = obj.transform.y - offsetY;
-    const { width, height, rotation, skewX, skewY, flipX, flipY, pivotX, pivotY } = obj.transform;
+    const { width, height, rotation, skewX, skewY, scaleX, scaleY, flipX, flipY, pivotX, pivotY } = obj.transform;
     const px = width * (pivotX ?? 0.5);
     const py = height * (pivotY ?? 0.5);
 
@@ -300,6 +300,11 @@ export function exportArtboardToSvg(doc, artboard, options = {}) {
       if (skewX) transforms.push(`skewX(${fmtNum(skewX, precision)})`);
       if (skewY) transforms.push(`skewY(${fmtNum(skewY, precision)})`);
       transforms.push(`translate(${fmtNum(-px, precision)}, ${fmtNum(-py, precision)})`);
+    }
+    const scX = Number.isFinite(Number(scaleX)) ? Number(scaleX) : 1;
+    const scY = Number.isFinite(Number(scaleY)) ? Number(scaleY) : 1;
+    if (Math.abs(scX - 1) > 1e-4 || Math.abs(scY - 1) > 1e-4) {
+      transforms.push(`translate(${fmtNum(px, precision)}, ${fmtNum(py, precision)}) scale(${fmtNum(scX, precision)}, ${fmtNum(scY, precision)}) translate(${fmtNum(-px, precision)}, ${fmtNum(-py, precision)})`);
     }
     if (flipX || flipY) {
       const sx = flipX ? -1 : 1;

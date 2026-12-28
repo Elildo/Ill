@@ -1129,6 +1129,14 @@ export function buildObjectLocalMatrix(obj, offsetX = 0, offsetY = 0) {
     m = multiplyAffine(m, [1, 0, 0, 1, -px, -py]);
   }
 
+  const scX = Number.isFinite(Number(tr.scaleX)) ? Number(tr.scaleX) : 1;
+  const scY = Number.isFinite(Number(tr.scaleY)) ? Number(tr.scaleY) : 1;
+  if (Math.abs(scX - 1) > 1e-4 || Math.abs(scY - 1) > 1e-4) {
+    m = multiplyAffine(m, [1, 0, 0, 1, px, py]);
+    m = multiplyAffine(m, [scX, 0, 0, scY, 0, 0]);
+    m = multiplyAffine(m, [1, 0, 0, 1, -px, -py]);
+  }
+
   if (tr.flipX || tr.flipY) {
     const sx = tr.flipX ? -1 : 1;
     const sy = tr.flipY ? -1 : 1;

@@ -44,6 +44,7 @@ import { decompressSvgzBuffer } from './import/svgXmlStore.js';
 import { openSvgXmlEditorModal } from './ui/svgXmlEditorModal.js';
 import { openPixelStudioModal } from './pixel/pixelEditorModal.js';
 import { buildVectorObjectsFromPixelResult } from './pixel/pixelToVectorDrawable.js';
+import { openAnimationEditorPage } from './animation/animationEditorPage.js';
 import {
   createMaskGroup,
   deleteObjectsByIds,
@@ -3953,6 +3954,23 @@ function bootstrapStudio() {
     });
   }
 
+  function launchAnimationEditor() {
+    const doc = getActiveDoc();
+    if (!doc?.artboards?.length) {
+      notify('Nenhuma prancha ativa disponível.', 'warning');
+      return;
+    }
+    openAnimationEditorPage({
+      doc,
+      initialArtboardId: doc.activeArtboardId || doc.artboards[0].id,
+      initialObjectId: selectedIds[0] || null,
+      onCommitDoc: (nextDoc, label) => {
+        commitDoc(nextDoc, label || 'Editar animação');
+      },
+      onNotify: notify,
+    });
+  }
+
   // Renderers
   function buildMenuItem(label, action, extraClass = '') {
     return el(
@@ -4064,6 +4082,7 @@ function bootstrapStudio() {
               onNotify: notify,
             })),
             buildMenuItem('Pixel Studio (Vector Drawable)...', () => launchPixelStudio(), 'accent'),
+            buildMenuItem('Animador de Objetos...', () => launchAnimationEditor(), 'accent'),
             buildMenuItem('Importar Imagem', () => imgInput.click()),
             buildMenuItem('Importar Vídeo', () => vidInput.click()),
             el('div', { className: 'menu-sep' }),
@@ -4537,6 +4556,7 @@ function bootstrapStudio() {
             buildMenuItem('Importar Vídeo...', () => vidInput.click()),
             el('div', { className: 'menu-sep' }),
             buildMenuItem('Pixel Studio (Pixel → Vector Drawable)...', () => launchPixelStudio(), 'accent'),
+            buildMenuItem('Animador de Objetos (Timeline)...', () => launchAnimationEditor(), 'accent'),
             buildMenuItem('Exportar (SVG / SVGZ / PNG / JPG / WebP / PDF)...', () => openExportModal({ doc: activeDoc, selectedIds, onNotify: notify, onOpenPixelStudio: launchPixelStudio }), 'accent')
           );
         } else if (id === 'editar') {
@@ -5056,6 +5076,19 @@ function bootstrapStudio() {
           onClick: () => launchPixelStudio(),
         },
         icon('grid', 16)
+      )
+    );
+    list.appendChild(
+      el(
+        'button',
+        {
+          className: 'tool-btn',
+          'data-tool': 'animationEditor',
+          title: 'Animador de Objetos (Timeline)',
+          'aria-label': 'Abrir Animador de Objetos',
+          onClick: () => launchAnimationEditor(),
+        },
+        icon('film', 16)
       )
     );
     railHost.appendChild(list);

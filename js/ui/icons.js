@@ -169,6 +169,13 @@ const ICON_PATHS = {
   livePattern: '<rect x="3" y="3" width="7" height="7" rx="1"/><rect x="14" y="3" width="7" height="7" rx="1"/><rect x="3" y="14" width="7" height="7" rx="1"/><circle cx="17.5" cy="17.5" r="3.5"/>',
   dimension: '<line x1="3" y1="6" x2="3" y2="18"/><line x1="21" y1="6" x2="21" y2="18"/><line x1="3" y1="12" x2="21" y2="12"/><polyline points="7 9 3 12 7 15"/><polyline points="17 9 21 12 17 15"/><rect x="8.5" y="7" width="7" height="4" rx="1" fill="currentColor" fill-opacity="0.25" stroke="none"/>',
   objectsOnPath: '<path d="M3 17C7 8 17 8 21 17" stroke-dasharray="2.5 2"/><circle cx="5" cy="13.5" r="2" fill="currentColor" fill-opacity="0.25"/><rect x="10.2" y="6.2" width="3.6" height="3.6" rx="0.8" transform="rotate(0 12 8)" fill="currentColor" fill-opacity="0.25"/><polygon points="19 10.5 21.5 14.5 16.5 14.5" fill="currentColor" fill-opacity="0.25"/>',
+  play: '<polygon points="6 4 20 12 6 20 6 4" fill="currentColor" fill-opacity="0.9"/>',
+  pause: '<rect x="6" y="4" width="4" height="16" rx="1" fill="currentColor"/><rect x="14" y="4" width="4" height="16" rx="1" fill="currentColor"/>',
+  skipBack: '<polygon points="19 20 9 12 19 4 19 20" fill="currentColor" fill-opacity="0.85"/><line x1="5" y1="19" x2="5" y2="5"/>',
+  skipForward: '<polygon points="5 4 15 12 5 20 5 4" fill="currentColor" fill-opacity="0.85"/><line x1="19" y1="5" x2="19" y2="19"/>',
+  repeat: '<polyline points="17 1 21 5 17 9"/><path d="M3 11V9a4 4 0 0 1 4-4h14"/><polyline points="7 23 3 19 7 15"/><path d="M21 13v2a4 4 0 0 1-4 4H3"/>',
+  diamond: '<polygon points="12 3 21 12 12 21 3 12 12 3"/>',
+  diamondFilled: '<polygon points="12 3 21 12 12 21 3 12 12 3" fill="currentColor"/>',
 };
 
 export function icon(name, size = 16, className = '') {
