@@ -1,6 +1,5 @@
 import { getResolvedSubpaths, shapeToAnchors } from '../geometry/pathParser.js';
 import { layoutTextBox } from '../typography/textRenderer.js';
-import { decodeBlobToCanvasSource } from '../platform/WebViewCompatibility.js';
 import { exportArtboardToPngBlob } from './pngExporter.js';
 
 function hexToRgbNorm(hex) {
@@ -115,23 +114,19 @@ export async function exportArtboardsToPdfBlob(doc, artboards, options = {}) {
         transparent: options.transparent,
         customBackground: options.customBackground,
       });
-      const decoded = await decodeBlobToCanvasSource(pngBlob);
-      try {
-        const c = document.createElement('canvas');
-        c.width = decoded.width;
-        c.height = decoded.height;
-        const ctx = c.getContext('2d');
-        ctx.drawImage(decoded.source, 0, 0);
-        const jpegDataUrl = c.toDataURL('image/jpeg', 0.92);
-        const binStr = atob(jpegDataUrl.split(',')[1]);
-        const imgObjId = addObj(
-          `<< /Type /XObject /Subtype /Image /Width ${decoded.width} /Height ${decoded.height} /ColorSpace /DeviceRGB /BitsPerComponent 8 /Filter /DCTDecode /Length ${binStr.length} >>\nstream\n${binStr}\nendstream`
-        );
-        xObjectRefs.push(`/Im${art.id.slice(-4)} ${imgObjId} 0 R`);
-        streamCmds.push(`q ${w} 0 0 ${h} 0 0 cm /Im${art.id.slice(-4)} Do Q`);
-      } finally {
-        decoded.close();
-      }
+      const bmp = await createImageBitmap(pngBlob);
+      const c = document.createElement('canvas');
+      c.width = bmp.width;
+      c.height = bmp.height;
+      const ctx = c.getContext('2d');
+      ctx.drawImage(bmp, 0, 0);
+      const jpegDataUrl = c.toDataURL('image/jpeg', 0.92);
+      const binStr = atob(jpegDataUrl.split(',')[1]);
+      const imgObjId = addObj(
+        `<< /Type /XObject /Subtype /Image /Width ${bmp.width} /Height ${bmp.height} /ColorSpace /DeviceRGB /BitsPerComponent 8 /Filter /DCTDecode /Length ${binStr.length} >>\nstream\n${binStr}\nendstream`
+      );
+      xObjectRefs.push(`/Im${art.id.slice(-4)} ${imgObjId} 0 R`);
+      streamCmds.push(`q ${w} 0 0 ${h} 0 0 cm /Im${art.id.slice(-4)} Do Q`);
     } else {
       const emitVector = (obj) => {
         if (!obj.visible) return;

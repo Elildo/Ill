@@ -1,5 +1,4 @@
 import { el } from '../core/dom.js';
-import { copyTextToClipboard } from '../platform/WebViewCompatibility.js';
 import {
   COLOR_HARMONY_RULES,
   computeHarmonyWheelPoints,
@@ -220,9 +219,8 @@ export function openColorHarmonyModal({ initialHex = '#7C6EF7', onApplyColor, on
         className: 'node-ctx-btn',
         onClick: () => {
           const harmony = generateColorHarmony(baseHex, ruleId);
-          copyTextToClipboard(harmony.colors.map((c) => c.hex).join(', ')).then((ok) => {
-            onNotify?.(ok ? 'Paleta copiada para a área de transferência!' : 'Não foi possível copiar a paleta.', ok ? 'info' : 'warning');
-          });
+          navigator.clipboard?.writeText(harmony.colors.map((c) => c.hex).join(', ')).catch(() => {});
+          onNotify?.('Paleta copiada para a área de transferência!', 'info');
         },
       }, 'Copiar'),
     ]),

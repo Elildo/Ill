@@ -22,7 +22,7 @@ function formatDisplayValue(desc, rawVal) {
   return `${scaled.toFixed(dec)}${desc.unit || ''}`;
 }
 
-export function buildEasingPicker({ value = 'easeInOut', customBezier = null, onChange, onOpenEditor }) {
+export function buildEasingPicker({ value = 'easeInOut', customBezier = null, onChange }) {
   const wrap = el('div', { className: 'anim-easing-picker' });
   const select = el(
     'select',
@@ -31,12 +31,8 @@ export function buildEasingPicker({ value = 'easeInOut', customBezier = null, on
       'aria-label': 'Curva de suavização',
       onChange: () => {
         const nextId = select.value;
-        const nextBezier = nextId === 'custom' ? (customBezier || [0.25, 0.85, 0.35, 1]) : null;
-        updatePreview(nextId, nextBezier);
-        onChange?.(nextId, nextBezier);
-        if (nextId === 'custom' && onOpenEditor) {
-          onOpenEditor(nextId, nextBezier);
-        }
+        updatePreview(nextId, customBezier);
+        onChange?.(nextId, nextId === 'custom' ? (customBezier || [0.25, 0.85, 0.35, 1]) : null);
       },
     },
     EASING_LIST.map((item) => el('option', { value: item.id, selected: item.id === value }, item.label))
@@ -44,9 +40,9 @@ export function buildEasingPicker({ value = 'easeInOut', customBezier = null, on
   select.value = value;
 
   const previewSvg = svgEl('svg', {
-    width: 30,
-    height: 20,
-    viewBox: '0 0 30 20',
+    width: 34,
+    height: 22,
+    viewBox: '0 0 34 22',
     class: 'anim-easing-svg',
     'aria-hidden': 'true',
   });
@@ -60,26 +56,11 @@ export function buildEasingPicker({ value = 'easeInOut', customBezier = null, on
   previewSvg.appendChild(previewPath);
 
   function updatePreview(id, bz) {
-    previewPath.setAttribute('d', buildEasingPreviewPath(id, bz, 30, 20, 3));
+    previewPath.setAttribute('d', buildEasingPreviewPath(id, bz, 34, 22, 3));
   }
   updatePreview(value, customBezier);
 
-  const editBtn = el(
-    'button',
-    {
-      type: 'button',
-      className: `anim-easing-edit-btn${value === 'custom' ? ' is-custom' : ''}`,
-      title: 'Editar curva Bézier cúbica',
-      'aria-label': 'Editar curva Bézier cúbica',
-      onClick: (e) => {
-        e.stopPropagation();
-        onOpenEditor?.(value, customBezier);
-      },
-    },
-    [previewSvg]
-  );
-
-  wrap.append(editBtn, select);
+  wrap.append(previewSvg, select);
   return wrap;
 }
 

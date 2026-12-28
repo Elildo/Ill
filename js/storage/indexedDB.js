@@ -4,26 +4,17 @@ const STORES = ['projects', 'templates', 'recovery', 'textStyles', 'exportProfil
 
 function openDB() {
   return new Promise((resolve, reject) => {
-    try {
-      if (typeof indexedDB === 'undefined' || !indexedDB || typeof indexedDB.open !== 'function') {
-        reject(new Error('IndexedDB indisponível neste WebView.'));
-        return;
-      }
-      const req = indexedDB.open(DB_NAME, DB_VERSION);
-      req.onupgradeneeded = () => {
-        const db = req.result;
-        STORES.forEach((store) => {
-          if (!db.objectStoreNames.contains(store)) {
-            db.createObjectStore(store, { keyPath: 'id' });
-          }
-        });
-      };
-      req.onsuccess = () => resolve(req.result);
-      req.onerror = () => reject(req.error || new Error('Erro ao abrir IndexedDB'));
-      req.onblocked = () => reject(new Error('Abertura do IndexedDB bloqueada por outra aba/instância.'));
-    } catch (err) {
-      reject(err || new Error('Acesso ao IndexedDB bloqueado neste WebView.'));
-    }
+    const req = indexedDB.open(DB_NAME, DB_VERSION);
+    req.onupgradeneeded = () => {
+      const db = req.result;
+      STORES.forEach((store) => {
+        if (!db.objectStoreNames.contains(store)) {
+          db.createObjectStore(store, { keyPath: 'id' });
+        }
+      });
+    };
+    req.onsuccess = () => resolve(req.result);
+    req.onerror = () => reject(req.error || new Error('Erro ao abrir IndexedDB'));
   });
 }
 

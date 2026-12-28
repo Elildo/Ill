@@ -1129,14 +1129,6 @@ export function buildObjectLocalMatrix(obj, offsetX = 0, offsetY = 0) {
     m = multiplyAffine(m, [1, 0, 0, 1, -px, -py]);
   }
 
-  const scX = Number.isFinite(Number(tr.scaleX)) ? Number(tr.scaleX) : 1;
-  const scY = Number.isFinite(Number(tr.scaleY)) ? Number(tr.scaleY) : 1;
-  if (Math.abs(scX - 1) > 1e-4 || Math.abs(scY - 1) > 1e-4) {
-    m = multiplyAffine(m, [1, 0, 0, 1, px, py]);
-    m = multiplyAffine(m, [scX, 0, 0, scY, 0, 0]);
-    m = multiplyAffine(m, [1, 0, 0, 1, -px, -py]);
-  }
-
   if (tr.flipX || tr.flipY) {
     const sx = tr.flipX ? -1 : 1;
     const sy = tr.flipY ? -1 : 1;
@@ -1373,10 +1365,13 @@ function adler32Bytes(buf) {
 }
 
 function bytesToBase64(bytes) {
+  if (typeof Buffer !== 'undefined') {
+    return Buffer.from(bytes).toString('base64');
+  }
   let bin = '';
   const chunk = 0x8000;
   for (let i = 0; i < bytes.length; i += chunk) {
-    bin += String.fromCharCode.apply(null, bytes.subarray(i, i + chunk));
+    bin += String.fromCharCode(...bytes.subarray(i, i + chunk));
   }
   return btoa(bin);
 }

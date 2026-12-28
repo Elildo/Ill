@@ -1,5 +1,4 @@
 // Lightweight native ZIP archive builder (Store method + CRC32) for bundling multi-artboard exports & project backups
-import { downloadBlobCompat } from '../platform/WebViewCompatibility.js';
 
 const crcTable = (() => {
   const table = new Uint32Array(256);
@@ -94,5 +93,12 @@ export function createZipBlob(entries) {
 
 export function triggerDownload(blob, filename, mimeType = 'text/plain;charset=utf-8') {
   const realBlob = typeof blob === 'string' ? new Blob([blob], { type: mimeType }) : blob;
-  downloadBlobCompat(realBlob, filename, mimeType);
+  const url = URL.createObjectURL(realBlob);
+  const a = document.createElement('a');
+  a.href = url;
+  a.download = filename;
+  document.body.appendChild(a);
+  a.click();
+  document.body.removeChild(a);
+  setTimeout(() => URL.revokeObjectURL(url), 1500);
 }

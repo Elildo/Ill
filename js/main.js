@@ -2,11 +2,6 @@ import { el } from './core/dom.js';
 import { eventBus } from './core/eventBus.js';
 import { createId } from './core/id.js';
 import {
-  copyTextToClipboard,
-  installWebViewDiagnostics,
-  renderFatalBootFallback,
-} from './platform/WebViewCompatibility.js';
-import {
   cloneDeep,
   createEmptyDocument,
   createShapeObject,
@@ -5231,10 +5226,10 @@ function bootstrapStudio() {
               mobileColorPicker.pushHistoryColor(prop.rgba);
             },
             onCopyHex: async (hexText) => {
-              const ok = await copyTextToClipboard(hexText);
-              if (ok) {
+              try {
+                await navigator.clipboard?.writeText(hexText);
                 notify(`Código ${hexText} copiado!`, 'success');
-              } else {
+              } catch {
                 notify(`HEX capturado: ${hexText}`, 'info');
               }
             },
@@ -8150,17 +8145,8 @@ function bootstrapStudio() {
     .catch(() => {});
 }
 
-function startStudioSafe() {
-  installWebViewDiagnostics();
-  try {
-    bootstrapStudio();
-  } catch (err) {
-    renderFatalBootFallback(err);
-  }
-}
-
 if (document.readyState === 'loading') {
-  document.addEventListener('DOMContentLoaded', startStudioSafe);
+  document.addEventListener('DOMContentLoaded', bootstrapStudio);
 } else {
-  startStudioSafe();
+  bootstrapStudio();
 }

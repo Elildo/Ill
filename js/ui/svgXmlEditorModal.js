@@ -1,6 +1,5 @@
 import { el } from '../core/dom.js';
 import { cloneDeep } from '../core/objectManager.js';
-import { copyTextToClipboard } from '../platform/WebViewCompatibility.js';
 import { exportArtboardToSvg, validateSvgMarkup } from '../export/svgExporter.js';
 import { importSvgString } from '../import/svgImporter.js';
 import { formatSvgXml } from '../import/svgXmlStore.js';
@@ -268,11 +267,10 @@ export function openSvgXmlEditorModal({ doc, onApplySvgDoc, onNotify }) {
         className: 'studio-btn',
         title: 'Copiar XML SVG',
         onClick: async () => {
-          const ok = await copyTextToClipboard(textareaEl.value);
-          if (ok) {
+          try {
+            await navigator.clipboard.writeText(textareaEl.value);
             onNotify?.('Código XML SVG copiado!', 'success');
-          } else {
-            textareaEl.select();
+          } catch {
             onNotify?.('Não foi possível copiar para a área de transferência.', 'warning');
           }
         },

@@ -33,7 +33,7 @@ import { buildDimensionDomNode } from './dimensionRenderer.js';
 export function computeObjectTransformString(obj, offsetX = 0, offsetY = 0) {
   const relX = obj.transform.x - offsetX;
   const relY = obj.transform.y - offsetY;
-  const { width, height, rotation, skewX, skewY, scaleX, scaleY, flipX, flipY, pivotX, pivotY } = obj.transform;
+  const { width, height, rotation, skewX, skewY, flipX, flipY, pivotX, pivotY } = obj.transform;
   const px = width * (pivotX ?? 0.5);
   const py = height * (pivotY ?? 0.5);
 
@@ -44,11 +44,6 @@ export function computeObjectTransformString(obj, offsetX = 0, offsetY = 0) {
     if (skewX) transforms.push(`skewX(${skewX})`);
     if (skewY) transforms.push(`skewY(${skewY})`);
     transforms.push(`translate(${-px}, ${-py})`);
-  }
-  const scX = Number.isFinite(Number(scaleX)) ? Number(scaleX) : 1;
-  const scY = Number.isFinite(Number(scaleY)) ? Number(scaleY) : 1;
-  if (Math.abs(scX - 1) > 1e-4 || Math.abs(scY - 1) > 1e-4) {
-    transforms.push(`translate(${px}, ${py}) scale(${scX}, ${scY}) translate(${-px}, ${-py})`);
   }
   if (flipX || flipY) {
     transforms.push(`translate(${flipX ? width : 0}, ${flipY ? height : 0}) scale(${flipX ? -1 : 1}, ${flipY ? -1 : 1})`);

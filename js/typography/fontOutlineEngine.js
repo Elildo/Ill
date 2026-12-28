@@ -2,10 +2,8 @@ import { createId } from '../core/id.js';
 
 /**
  * Pure Vanilla JS SFNT (TTF / OTF / CFF / WOFF1) Font Binary Parser & Glyph Outline Extractor.
- * Zero Node.js dependencies. Uses native DataView + DecompressionStream('deflate') with fflate fallback.
+ * Zero external libraries. Uses native DataView + DecompressionStream('deflate') (with Node zlib fallback).
  */
-
-import { inflateSync as fflateInflateSync, unzlibSync as fflateUnzlibSync } from 'fflate';
 
 const parsedFontCache = new Map(); // cacheKey -> { font, error, ... }
 const rawBufferCache = new Map(); // cacheKey -> ArrayBuffer
@@ -105,21 +103,16 @@ function readTag(view, offset) {
 }
 
 async function inflateDeflateBytes(compressedBytes) {
-  const bytes = compressedBytes instanceof Uint8Array ? compressedBytes : new Uint8Array(compressedBytes);
   if (typeof DecompressionStream !== 'undefined') {
-    try {
-      const stream = new Blob([bytes]).stream().pipeThrough(new DecompressionStream('deflate'));
-      const ab = await new Response(stream).arrayBuffer();
-      return new Uint8Array(ab);
-    } catch {
-      /* Fall through to pure-JS fflate decoder */
-    }
+    const stream = new Blob([compressedBytes]).stream().pipeThrough(new DecompressionStream('deflate'));
+    const ab = await new Response(stream).arrayBuffer();
+    return new Uint8Array(ab);
   }
-  try {
-    return fflateUnzlibSync(bytes);
-  } catch {
-    return fflateInflateSync(bytes);
+  if (typeof process !== 'undefined' && process.versions?.node) {
+    const { inflateSync } = await import('zlib');
+    return new Uint8Array(inflateSync(compressedBytes));
   }
+  throw new Error('Descompressão WOFF (deflate) indisponível neste navegador.');
 }
 
 async function extractTablesFromFontBuffer(arrayBuffer) {

@@ -8,7 +8,7 @@ import { createId } from '../core/id.js';
 import { cloneDeep } from '../core/objectManager.js';
 import { formatHex, parseColorString } from '../color/colorEngine.js';
 import { clamp, lerp } from '../geometry/math.js';
-import { evaluateEasing, normalizeCubicBezier } from './animationEasings.js';
+import { evaluateEasing } from './animationEasings.js';
 import {
   ANIMATION_PRESETS,
   coerceParamValue,
@@ -145,47 +145,6 @@ export function moveKeyframe(anim, objId, propPath, kfId, newTimeMs) {
   return next;
 }
 
-export function moveKeyframesBatch(anim, moves) {
-  const next = normalizeArtboardAnimation(anim, anim?.artboardId);
-  if (!Array.isArray(moves) || moves.length === 0) return next;
-  const touchedTracks = new Set();
-  for (const m of moves) {
-    const track = next.tracks[m.objId]?.[m.propPath];
-    if (!track) continue;
-    const target = track.keyframes.find((k) => k.id === m.kfId);
-    if (!target) continue;
-    target.timeMs = clamp(Math.round(Number(m.timeMs) || 0), 0, next.durationMs);
-    touchedTracks.add(track);
-  }
-  touchedTracks.forEach((track) => {
-    track.keyframes.sort((a, b) => a.timeMs - b.timeMs);
-  });
-  return next;
-}
-
-export function deleteKeyframesBatch(anim, items) {
-  const next = normalizeArtboardAnimation(anim, anim?.artboardId);
-  if (!Array.isArray(items) || items.length === 0) return next;
-  const byTrack = new Map();
-  for (const it of items) {
-    const key = `${it.objId}\u0000${it.propPath}`;
-    if (!byTrack.has(key)) byTrack.set(key, { objId: it.objId, propPath: it.propPath, ids: new Set() });
-    byTrack.get(key).ids.add(it.kfId);
-  }
-  byTrack.forEach(({ objId, propPath, ids }) => {
-    const track = next.tracks[objId]?.[propPath];
-    if (!track) return;
-    track.keyframes = track.keyframes.filter((k) => !ids.has(k.id));
-    if (track.keyframes.length === 0) {
-      delete next.tracks[objId][propPath];
-      if (Object.keys(next.tracks[objId]).length === 0) {
-        delete next.tracks[objId];
-      }
-    }
-  });
-  return next;
-}
-
 export function updateKeyframeEasing(anim, objId, propPath, kfId, easing, bezier = null) {
   const next = normalizeArtboardAnimation(anim, anim?.artboardId);
   const track = next.tracks[objId]?.[propPath];
@@ -193,23 +152,7 @@ export function updateKeyframeEasing(anim, objId, propPath, kfId, easing, bezier
   const target = track.keyframes.find((k) => k.id === kfId);
   if (!target) return next;
   target.easing = easing || 'easeInOut';
-  target.bezier = Array.isArray(bezier) && bezier.length === 4 ? normalizeCubicBezier(bezier) : null;
-  return next;
-}
-
-export function updateKeyframesEasingBatch(anim, items, easing, bezier = null) {
-  const next = normalizeArtboardAnimation(anim, anim?.artboardId);
-  if (!Array.isArray(items) || items.length === 0) return next;
-  const cleanEasing = easing || 'easeInOut';
-  const cleanBezier = Array.isArray(bezier) && bezier.length === 4 ? normalizeCubicBezier(bezier) : null;
-  for (const it of items) {
-    const track = next.tracks[it.objId]?.[it.propPath];
-    if (!track) continue;
-    const target = track.keyframes.find((k) => k.id === it.kfId);
-    if (!target) continue;
-    target.easing = cleanEasing;
-    target.bezier = cleanBezier ? [...cleanBezier] : null;
-  }
+  target.bezier = Array.isArray(bezier) ? [...bezier] : null;
   return next;
 }
 
