@@ -795,6 +795,14 @@ export function evaluateArtboardAtTime(baseDoc, artboardId, anim, timeMs) {
           Math.abs(Number(savedTransform.scaleY ?? 1) - 1) > 1e-4;
         const hasAnimRot =
           origG?.transform && Math.abs(Number(savedTransform.rotation ?? 0) - Number(origG.transform.rotation ?? 0)) > 1e-4;
+        const hasAnimSkew =
+          origG?.transform &&
+          (Math.abs(Number(savedTransform.skewX ?? 0) - Number(origG.transform.skewX ?? 0)) > 1e-4 ||
+            Math.abs(Number(savedTransform.skewY ?? 0) - Number(origG.transform.skewY ?? 0)) > 1e-4);
+        const hasAnimPivot =
+          origG?.transform &&
+          (Math.abs(Number(savedTransform.pivotX ?? 0.5) - Number(origG.transform.pivotX ?? 0.5)) > 1e-4 ||
+            Math.abs(Number(savedTransform.pivotY ?? 0.5) - Number(origG.transform.pivotY ?? 0.5)) > 1e-4);
         const savedOpacity = safeG.opacity;
 
         nextObjects[gid] = safeG;
@@ -807,6 +815,14 @@ export function evaluateArtboardAtTime(baseDoc, artboardId, anim, timeMs) {
           }
           if (hasAnimRot) {
             nextObjects[gid].transform.rotation = savedTransform.rotation;
+          }
+          if (hasAnimSkew) {
+            nextObjects[gid].transform.skewX = savedTransform.skewX;
+            nextObjects[gid].transform.skewY = savedTransform.skewY;
+          }
+          if (hasAnimPivot) {
+            nextObjects[gid].transform.pivotX = savedTransform.pivotX;
+            nextObjects[gid].transform.pivotY = savedTransform.pivotY;
           }
         }
       });
@@ -856,4 +872,152 @@ export function stepPlayheadTime(currentMs, deltaMs, durationMs, { loop = true, 
   }
 
   return { timeMs: clamp(next, 0, dur), direction: dir, ended };
+}
+
+/**
+ * Pure affine transform & pivot math shared between the live stage, inspector, and tests.
+ * Keeps (px, py) = (width * pivotX, height * pivotY) as the exact fixed point of
+ * rotation, skew, AND scale — even when flipX/flipY is enabled.
+ */
+export function getObjectPivotPoint(objOrTransform) {
+  const tr = objOrTransform?.transform ? objOrTransform.transform : (objOrTransform || {});
+  const w = Math.max(0, Number(tr.width) || 0);
+  const h = Math.max(0, Number(tr.height) || 0);
+  const pivotX = Number.isFinite(Number(tr.pivotX)) ? Number(tr.pivotX) : 0.5;
+  const pivotY = Number.isFinite(Number(tr.pivotY)) ? Number(tr.pivotY) : 0.5;
+  return { pivotX, pivotY, px: w * pivotX, py: h * pivotY, width: w, height: h };
+}
+
+function mul2x2(m1, m2) {
+  return {
+    a: m1.a * m2.a + m1.c * m2.b,
+    b: m1.b * m2.a + m1.d * m2.b,
+    c: m1.a * m2.c + m1.c * m2.d,
+    d: m1.b * m2.c + m1.d * m2.d,
+  };
+}
+
+/**
+ * Computes the 2x2 linear matrix L = R(rot) * SkewX(skx) * SkewY(sky) * S(sx, sy).
+ * Note: flipX/flipY mirrors the geometry inside its own box BEFORE L is applied,
+ * so the box pivot (px, py) stays fixed under rotate/skew/scale even when flipped.
+ */
+export function getObjectLinearMatrix(transform = {}) {
+  const rad = ((Number(transform.rotation) || 0) * Math.PI) / 180;
+  const cos = Math.cos(rad);
+  const sin = Math.sin(rad);
+  const skx = Math.tan(((Number(transform.skewX) || 0) * Math.PI) / 180);
+  const sky = Math.tan(((Number(transform.skewY) || 0) * Math.PI) / 180);
+  const sx = Number.isFinite(Number(transform.scaleX)) ? Number(transform.scaleX) : 1;
+  const sy = Number.isFinite(Number(transform.scaleY)) ? Number(transform.scaleY) : 1;
+
+  let m = { a: cos, b: sin, c: -sin, d: cos };
+  if (Math.abs(skx) > 1e-8) m = mul2x2(m, { a: 1, b: 0, c: skx, d: 1 });
+  if (Math.abs(sky) > 1e-8) m = mul2x2(m, { a: 1, b: sky, c: 0, d: 1 });
+  if (Math.abs(sx - 1) > 1e-8 || Math.abs(sy - 1) > 1e-8) m = mul2x2(m, { a: sx, b: 0, c: 0, d: sy });
+  return m;
+}
+
+export function applyLinearMatrix(m, vx, vy) {
+  return { x: m.a * vx + m.c * vy, y: m.b * vx + m.d * vy };
+}
+
+export function invertLinearMatrix(m) {
+  const det = m.a * m.d - m.b * m.c;
+  if (!Number.isFinite(det) || Math.abs(det) < 1e-8) return null;
+  const inv = 1 / det;
+  return { a: m.d * inv, b: -m.b * inv, c: -m.c * inv, d: m.a * inv };
+}
+
+/**
+ * Builds an SVG transform attribute string for an animated object where
+ * scale is applied around (px, py) BEFORE flipX/flipY so the pivot never jumps.
+ */
+export function computeAnimatedTransformString(obj, offsetX = 0, offsetY = 0) {
+  const tr = obj?.transform || {};
+  const relX = (Number(tr.x) || 0) - offsetX;
+  const relY = (Number(tr.y) || 0) - offsetY;
+  const width = Number(tr.width) || 0;
+  const height = Number(tr.height) || 0;
+  const rotation = Number(tr.rotation) || 0;
+  const skewX = Number(tr.skewX) || 0;
+  const skewY = Number(tr.skewY) || 0;
+  const sx = Number.isFinite(Number(tr.scaleX)) ? Number(tr.scaleX) : 1;
+  const sy = Number.isFinite(Number(tr.scaleY)) ? Number(tr.scaleY) : 1;
+  const flipX = Boolean(tr.flipX);
+  const flipY = Boolean(tr.flipY);
+  const pivotX = Number.isFinite(Number(tr.pivotX)) ? Number(tr.pivotX) : 0.5;
+  const pivotY = Number.isFinite(Number(tr.pivotY)) ? Number(tr.pivotY) : 0.5;
+  const px = width * pivotX;
+  const py = height * pivotY;
+
+  const hasSkew = Math.abs(skewX) > 1e-4 || Math.abs(skewY) > 1e-4;
+  const hasScale = Math.abs(sx - 1) > 1e-4 || Math.abs(sy - 1) > 1e-4;
+
+  const parts = [`translate(${relX}, ${relY})`];
+  if (Math.abs(rotation) > 1e-4) parts.push(`rotate(${rotation}, ${px}, ${py})`);
+  if (hasSkew || hasScale) {
+    parts.push(`translate(${px}, ${py})`);
+    if (Math.abs(skewX) > 1e-4) parts.push(`skewX(${skewX})`);
+    if (Math.abs(skewY) > 1e-4) parts.push(`skewY(${skewY})`);
+    if (hasScale) parts.push(`scale(${sx}, ${sy})`);
+    parts.push(`translate(${-px}, ${-py})`);
+  }
+  if (flipX || flipY) {
+    parts.push(`translate(${flipX ? width : 0}, ${flipY ? height : 0}) scale(${flipX ? -1 : 1}, ${flipY ? -1 : 1})`);
+  }
+  return parts.join(' ');
+}
+
+/**
+ * Maps an unflipped local box point (lx, ly) to world/artboard coordinates.
+ */
+export function objectLocalToWorld(lx, ly, objOrTransform) {
+  const tr = objOrTransform?.transform ? objOrTransform.transform : (objOrTransform || {});
+  const { px, py } = getObjectPivotPoint(tr);
+  const m = getObjectLinearMatrix(tr);
+  const lv = applyLinearMatrix(m, lx - px, ly - py);
+  return {
+    x: (Number(tr.x) || 0) + px + lv.x,
+    y: (Number(tr.y) || 0) + py + lv.y,
+  };
+}
+
+/**
+ * Maps a world/artboard coordinate (wx, wy) back to unflipped local box coordinates.
+ */
+export function worldPointToObjectLocal(wx, wy, objOrTransform) {
+  const tr = objOrTransform?.transform ? objOrTransform.transform : (objOrTransform || {});
+  const { px, py } = getObjectPivotPoint(tr);
+  const m = getObjectLinearMatrix(tr);
+  const inv = invertLinearMatrix(m);
+  if (!inv) return { x: wx - (Number(tr.x) || 0), y: wy - (Number(tr.y) || 0) };
+  const vx = wx - ((Number(tr.x) || 0) + px);
+  const vy = wy - ((Number(tr.y) || 0) + py);
+  const lv = applyLinearMatrix(inv, vx, vy);
+  return { x: px + lv.x, y: py + lv.y };
+}
+
+/**
+ * Computes the exact (dx, dy) position adjustment needed when changing an object's pivot
+ * from its current (pivotX, pivotY) to (nextPivotX, nextPivotY) so the object stays
+ * 100% visually stationary under rotation, skew, and scale.
+ */
+export function computePivotShiftCompensation(transform, nextPivotX, nextPivotY) {
+  const tr = transform || {};
+  const { px: p1x, py: p1y, width, height } = getObjectPivotPoint(tr);
+  const p2x = width * nextPivotX;
+  const p2y = height * nextPivotY;
+  const dpx = p2x - p1x;
+  const dpy = p2y - p1y;
+  const m = getObjectLinearMatrix(tr);
+  const ldp = applyLinearMatrix(m, dpx, dpy);
+  const dx = ldp.x - dpx;
+  const dy = ldp.y - dpy;
+  return {
+    dx,
+    dy,
+    nextX: (Number(tr.x) || 0) + dx,
+    nextY: (Number(tr.y) || 0) + dy,
+  };
 }

@@ -10,7 +10,7 @@
 
 import { el, svgEl } from '../core/dom.js';
 import { icon } from '../ui/icons.js';
-import { buildSvgObjectNode, computeObjectTransformString } from '../renderer/svgObjectNode.js';
+import { buildSvgObjectNode } from '../renderer/svgObjectNode.js';
 import { getArtboardObjects } from '../document/artboardEngine.js';
 import { hasActiveLiquidGlass } from '../geometry/liquidGlassEngine.js';
 import { hasActiveWaterDrop } from '../geometry/waterDropEngine.js';
@@ -21,7 +21,13 @@ import {
 } from '../renderer/lightingSvgComposer.js';
 import { LiquidGlassRendererManager } from '../renderer/liquidGlassRendererManager.js';
 import { formatPathDReadable, svgPathToSubpaths } from '../geometry/pathParser.js';
-import { formatSubpathsToD } from './animationEngine.js';
+import {
+  computeAnimatedTransformString,
+  formatSubpathsToD,
+  getObjectPivotPoint,
+  objectLocalToWorld,
+  worldPointToObjectLocal,
+} from './animationEngine.js';
 
 const STAGE_ID_PREFIX = 'animst_';
 
@@ -187,22 +193,36 @@ export function getOrderedArtboardObjects(doc, artboardId) {
   return ordered;
 }
 
-function applyAnimatedScaleToNode(node, obj) {
+function applyAnimatedTransformToNode(node, obj) {
   if (!node || !obj?.transform) return;
-  const sx = Number(obj.transform.scaleX ?? 1);
-  const sy = Number(obj.transform.scaleY ?? 1);
-  if (Math.abs(sx - 1) < 1e-4 && Math.abs(sy - 1) < 1e-4) return;
-  const w = obj.transform.width || 0;
-  const h = obj.transform.height || 0;
-  const px = w * (obj.transform.pivotX ?? 0.5);
-  const py = h * (obj.transform.pivotY ?? 0.5);
-  const cur = node.getAttribute('transform') || '';
-  node.setAttribute('transform', `${cur} translate(${px}, ${py}) scale(${sx}, ${sy}) translate(${-px}, ${-py})`.trim());
+  const nextTr = computeAnimatedTransformString(obj, 0, 0);
+  if (nextTr) node.setAttribute('transform', nextTr);
+}
+
+const PIVOT_SNAP_TARGETS = [0, 0.5, 1];
+const PIVOT_SNAP_THRESHOLD = 0.045;
+const PIVOT_MIN = -2;
+const PIVOT_MAX = 3;
+
+function clampPivotVal(v) {
+  return Math.max(PIVOT_MIN, Math.min(PIVOT_MAX, v));
+}
+
+function snapPivotValue(val, disableSnap = false) {
+  if (disableSnap) return { value: Math.round(val * 100) / 100, snapped: false, anchor: null };
+  for (let i = 0; i < PIVOT_SNAP_TARGETS.length; i++) {
+    const t = PIVOT_SNAP_TARGETS[i];
+    if (Math.abs(val - t) <= PIVOT_SNAP_THRESHOLD) {
+      return { value: t, snapped: true, anchor: t };
+    }
+  }
+  return { value: Math.round(val * 100) / 100, snapped: false, anchor: null };
 }
 
 export function createAnimationStage({
   onSelectObject,
   onEditPathD,
+  onEditPivot,
   onToggleVertexMode,
   onSelectVertex,
   lgRenderMode = 'auto',
@@ -277,6 +297,7 @@ export function createAnimationStage({
   let lastHasGpuGlass = false;
   let backdropWaiters = [];
   let activeVertexDrag = null;
+  let activePivotDrag = null;
 
   const flushBackdropWaiters = () => {
     if (backdropWaiters.length === 0) return;
@@ -426,6 +447,55 @@ export function createAnimationStage({
   function handleVertexPointerCancel(e) {
     if (!activeVertexDrag || e.pointerId !== activeVertexDrag.pointerId) return;
     endActiveVertexDrag(true);
+  }
+
+  function endActivePivotDrag(commit = true) {
+    if (!activePivotDrag) return;
+    const drag = activePivotDrag;
+    activePivotDrag = null;
+    window.removeEventListener('pointermove', handlePivotPointerMove);
+    window.removeEventListener('pointerup', handlePivotPointerUp);
+    window.removeEventListener('pointercancel', handlePivotPointerCancel);
+    if (commit && drag.moved) {
+      onEditPivot?.(drag.objId, drag.lastPivotX, drag.lastPivotY, true, drag.startTransform);
+    }
+  }
+
+  function handlePivotPointerMove(e) {
+    const drag = activePivotDrag;
+    if (!drag || e.pointerId !== drag.pointerId) return;
+    e.preventDefault();
+    const pt = overlaySvg.createSVGPoint();
+    pt.x = e.clientX;
+    pt.y = e.clientY;
+    const worldPt = drag.invOverlayCtm
+      ? pt.matrixTransform(drag.invOverlayCtm)
+      : { x: e.clientX, y: e.clientY };
+
+    const local = worldPointToObjectLocal(worldPt.x, worldPt.y, drag.startTransform);
+    const ow = Math.max(1, Number(drag.startTransform.width) || 1);
+    const oh = Math.max(1, Number(drag.startTransform.height) || 1);
+    const rawPx = clampPivotVal(local.x / ow);
+    const rawPy = clampPivotVal(local.y / oh);
+    const sx = snapPivotValue(rawPx, Boolean(e.shiftKey));
+    const sy = snapPivotValue(rawPy, Boolean(e.shiftKey));
+
+    drag.snappedX = sx.snapped;
+    drag.snappedY = sy.snapped;
+    drag.lastPivotX = sx.value;
+    drag.lastPivotY = sy.value;
+    drag.moved = true;
+    onEditPivot?.(drag.objId, sx.value, sy.value, false, drag.startTransform);
+  }
+
+  function handlePivotPointerUp(e) {
+    if (!activePivotDrag || e.pointerId !== activePivotDrag.pointerId) return;
+    endActivePivotDrag(true);
+  }
+
+  function handlePivotPointerCancel(e) {
+    if (!activePivotDrag || e.pointerId !== activePivotDrag.pointerId) return;
+    endActivePivotDrag(true);
   }
 
   function renderFrame({
@@ -597,7 +667,7 @@ export function createAnimationStage({
 
       if (node) {
         node.setAttribute('data-anim-oid', oid);
-        applyAnimatedScaleToNode(node, obj);
+        applyAnimatedTransformToNode(node, obj);
       }
 
       if (sceneNodeId && obj.kind !== 'light') {
@@ -706,18 +776,14 @@ export function createAnimationStage({
     vertexToggleBtn.setAttribute('aria-pressed', String(Boolean(canEditVertices && vertexEditMode)));
 
     if (showSelectionOutline && selObj && selObj.artboardId === artboard.id && selObj.transform) {
-      const sw = Math.max(1.5, Math.min(w, h) * 0.0035);
-      const tr = computeObjectTransformString(selObj, 0, 0);
-      const sx = Number(selObj.transform.scaleX ?? 1);
-      const sy = Number(selObj.transform.scaleY ?? 1);
+      const minDim = Math.min(w, h);
+      const sw = Math.max(1.5, minDim * 0.0035);
       const ow = Math.max(2, selObj.transform.width || 0);
       const oh = Math.max(2, selObj.transform.height || 0);
-      const px = ow * (selObj.transform.pivotX ?? 0.5);
-      const py = oh * (selObj.transform.pivotY ?? 0.5);
-      const fullTr =
-        Math.abs(sx - 1) > 1e-4 || Math.abs(sy - 1) > 1e-4
-          ? `${tr} translate(${px}, ${py}) scale(${sx}, ${sy}) translate(${-px}, ${-py})`
-          : tr;
+      const { pivotX, pivotY, px, py } = getObjectPivotPoint(selObj.transform);
+      const fullTr = computeAnimatedTransformString(selObj, 0, 0);
+      const isDraggingPivot = Boolean(activePivotDrag && activePivotDrag.objId === selObj.id);
+      const isOffsetPivot = Math.abs(pivotX - 0.5) > 0.005 || Math.abs(pivotY - 0.5) > 0.005;
 
       if (canEditVertices && vertexEditMode) {
         const dStr = formatPathDReadable(selObj, { precision: 2, worldCoords: false, multiline: false });
@@ -736,7 +802,7 @@ export function createAnimationStage({
           transform: fullTr,
         });
 
-        const unit = Math.max(2.2, Math.min(w, h) * 0.006);
+        const unit = Math.max(2.2, minDim * 0.006);
         const startDrag = (e, kind, subpathIndex, anchorIndex) => {
           e.stopPropagation();
           e.preventDefault();
@@ -866,7 +932,280 @@ export function createAnimationStage({
           transform: fullTr,
         });
         overlayLayer.appendChild(rect);
+
+        // Show 3×3 anchor snap hints while dragging the pivot marker
+        if (isDraggingPivot) {
+          PIVOT_SNAP_TARGETS.forEach((tx) => {
+            PIVOT_SNAP_TARGETS.forEach((ty) => {
+              const wp = objectLocalToWorld(ow * tx, oh * ty, selObj.transform);
+              const isMatched =
+                Math.abs(pivotX - tx) < 0.005 && Math.abs(pivotY - ty) < 0.005;
+              overlayLayer.appendChild(
+                svgEl('circle', {
+                  cx: wp.x,
+                  cy: wp.y,
+                  r: sw * (isMatched ? 2.6 : 1.5),
+                  fill: isMatched ? '#059669' : '#FFFFFF',
+                  stroke: isMatched ? '#FFFFFF' : '#2563EB',
+                  'stroke-width': sw * 0.7,
+                  'stroke-opacity': isMatched ? '1' : '0.8',
+                  'pointer-events': 'none',
+                })
+              );
+            });
+          });
+        }
       }
+
+      // Always-upright world-space pivot crosshair & target marker
+      const worldPivot = {
+        x: (Number(selObj.transform.x) || 0) + px,
+        y: (Number(selObj.transform.y) || 0) + py,
+      };
+      const worldCenter = objectLocalToWorld(ow * 0.5, oh * 0.5, selObj.transform);
+      const tetherDist = Math.hypot(worldPivot.x - worldCenter.x, worldPivot.y - worldCenter.y);
+
+      const pUnit = Math.max(4, minDim * 0.012);
+      const isOffBoard =
+        worldPivot.x < artX ||
+        worldPivot.x > artX + w ||
+        worldPivot.y < artY ||
+        worldPivot.y > artY + h;
+
+      // Dashed tether line from object center to pivot when offset
+      if (tetherDist > Math.max(2, sw * 1.5)) {
+        overlayLayer.appendChild(
+          svgEl('line', {
+            x1: worldCenter.x,
+            y1: worldCenter.y,
+            x2: worldPivot.x,
+            y2: worldPivot.y,
+            stroke: '#FFFFFF',
+            'stroke-width': sw * 1.8,
+            'stroke-opacity': '0.8',
+            'stroke-dasharray': `${sw * 2.5} ${sw * 2}`,
+            'pointer-events': 'none',
+          })
+        );
+        overlayLayer.appendChild(
+          svgEl('line', {
+            x1: worldCenter.x,
+            y1: worldCenter.y,
+            x2: worldPivot.x,
+            y2: worldPivot.y,
+            stroke: isDraggingPivot ? '#DC2626' : '#2563EB',
+            'stroke-width': sw * 0.9,
+            'stroke-opacity': vertexEditMode ? '0.45' : '0.85',
+            'stroke-dasharray': `${sw * 2.5} ${sw * 2}`,
+            'pointer-events': 'none',
+          })
+        );
+        // Subtle center anchor dot when pivot is offset
+        overlayLayer.appendChild(
+          svgEl('circle', {
+            cx: worldCenter.x,
+            cy: worldCenter.y,
+            r: sw * 1.35,
+            fill: '#FFFFFF',
+            stroke: '#64748B',
+            'stroke-width': sw * 0.65,
+            'pointer-events': 'none',
+          })
+        );
+      }
+
+      const margin = pUnit * 1.8;
+      const drawX = isOffBoard
+        ? Math.max(artX + margin, Math.min(artX + w - margin, worldPivot.x))
+        : worldPivot.x;
+      const drawY = isOffBoard
+        ? Math.max(artY + margin, Math.min(artY + h - margin, worldPivot.y))
+        : worldPivot.y;
+
+      const snappedBoth = Boolean(isDraggingPivot && (activePivotDrag.snappedX || activePivotDrag.snappedY));
+      const pivotColor = isDraggingPivot
+        ? (snappedBoth ? '#059669' : '#DC2626')
+        : '#2563EB';
+      const pivotOpacity = vertexEditMode && !isDraggingPivot ? '0.58' : '1';
+      const ringR = pUnit * (isDraggingPivot ? 1.25 : 1.0);
+      const crossExt = pUnit * (isDraggingPivot ? 2.1 : 1.75);
+
+      const pivotG = svgEl('g', {
+        class: `anim-pivot-marker${isDraggingPivot ? ' is-dragging' : ''}`,
+        opacity: pivotOpacity,
+      });
+
+      // Off-artboard directional arrow pointing straight toward actual pivot coordinates
+      if (isOffBoard) {
+        const angDeg = (Math.atan2(worldPivot.y - drawY, worldPivot.x - drawX) * 180) / Math.PI;
+        const arrowLen = pUnit * 1.7;
+        const arrowW = pUnit * 0.9;
+        const tipG = svgEl('g', {
+          transform: `translate(${drawX}, ${drawY}) rotate(${angDeg})`,
+          'pointer-events': 'none',
+        });
+        tipG.appendChild(
+          svgEl('polygon', {
+            points: `${arrowLen},0 ${ringR * 0.75},${-arrowW * 0.55} ${ringR * 0.75},${arrowW * 0.55}`,
+            fill: pivotColor,
+            stroke: '#FFFFFF',
+            'stroke-width': sw * 0.7,
+            'stroke-linejoin': 'round',
+          })
+        );
+        pivotG.appendChild(tipG);
+      }
+
+      // Crosshair outer white halo + colored lines
+      const crossLines = [
+        [drawX - crossExt, drawY, drawX + crossExt, drawY],
+        [drawX, drawY - crossExt, drawX, drawY + crossExt],
+      ];
+      crossLines.forEach(([x1, y1, x2, y2]) => {
+        pivotG.appendChild(
+          svgEl('line', {
+            x1, y1, x2, y2,
+            stroke: '#FFFFFF',
+            'stroke-width': sw * 2.2,
+            'stroke-linecap': 'round',
+            'pointer-events': 'none',
+          })
+        );
+      });
+      // Outer ring white halo + main ring
+      pivotG.appendChild(
+        svgEl('circle', {
+          cx: drawX,
+          cy: drawY,
+          r: ringR,
+          fill: 'rgba(255,255,255,0.28)',
+          stroke: '#FFFFFF',
+          'stroke-width': sw * 2.2,
+          'pointer-events': 'none',
+        })
+      );
+      crossLines.forEach(([x1, y1, x2, y2]) => {
+        pivotG.appendChild(
+          svgEl('line', {
+            x1, y1, x2, y2,
+            stroke: pivotColor,
+            'stroke-width': sw * 1.05,
+            'stroke-linecap': 'round',
+            'pointer-events': 'none',
+          })
+        );
+      });
+      pivotG.appendChild(
+        svgEl('circle', {
+          cx: drawX,
+          cy: drawY,
+          r: ringR,
+          fill: 'none',
+          stroke: pivotColor,
+          'stroke-width': sw * 1.15,
+          'pointer-events': 'none',
+        })
+      );
+      pivotG.appendChild(
+        svgEl('circle', {
+          cx: drawX,
+          cy: drawY,
+          r: Math.max(1.5, sw * 0.95),
+          fill: pivotColor,
+          stroke: '#FFFFFF',
+          'stroke-width': sw * 0.45,
+          'pointer-events': 'none',
+        })
+      );
+
+      // Upright coordinate readout badge when dragging, off-center, or off-artboard
+      if (!vertexEditMode && (isDraggingPivot || isOffsetPivot || isOffBoard)) {
+        const pctX = Math.round(pivotX * 100);
+        const pctY = Math.round(pivotY * 100);
+        const label = isOffBoard ? `Pivô fora · ${pctX}%, ${pctY}%` : `${pctX}%, ${pctY}%`;
+        const fontSize = Math.max(11, Math.round(minDim * 0.024));
+        const charW = fontSize * 0.58;
+        const padX = fontSize * 0.55;
+        const badgeW = Math.max(fontSize * 3.8, label.length * charW + padX * 2);
+        const badgeH = fontSize * 1.55;
+        let bx = drawX - badgeW * 0.5;
+        let by = drawY - ringR - pUnit * 1.1 - badgeH;
+        if (by < artY + 6) by = drawY + ringR + pUnit * 0.9;
+        bx = Math.max(artX + 6, Math.min(artX + w - badgeW - 6, bx));
+        by = Math.max(artY + 6, Math.min(artY + h - badgeH - 6, by));
+
+        const badgeG = svgEl('g', { 'pointer-events': 'none' });
+        badgeG.appendChild(
+          svgEl('rect', {
+            x: bx,
+            y: by,
+            width: badgeW,
+            height: badgeH,
+            rx: badgeH * 0.35,
+            fill: isDraggingPivot ? pivotColor : 'rgba(15, 23, 42, 0.86)',
+            stroke: 'rgba(255,255,255,0.6)',
+            'stroke-width': Math.max(0.8, sw * 0.45),
+          })
+        );
+        const textNode = svgEl('text', {
+          x: bx + badgeW * 0.5,
+          y: by + badgeH * 0.52,
+          fill: '#FFFFFF',
+          'font-size': fontSize,
+          'font-weight': '700',
+          'font-family': 'ui-monospace, SFMono-Regular, Menlo, monospace',
+          'text-anchor': 'middle',
+          'dominant-baseline': 'central',
+        });
+        textNode.textContent = label;
+        badgeG.appendChild(textNode);
+        pivotG.appendChild(badgeG);
+      }
+
+      // Generous interactive hit circle to drag pivot directly on the stage
+      if (!isPlaying && typeof onEditPivot === 'function') {
+        const pHit = svgEl('circle', {
+          cx: drawX,
+          cy: drawY,
+          r: Math.max(pUnit * 2.8, sw * 6.5),
+          fill: 'transparent',
+          class: 'anim-pivot-hit',
+          'pointer-events': 'all',
+          'aria-label': `Ponto de pivô (${Math.round(pivotX * 100)}%, ${Math.round(pivotY * 100)}%)`,
+        });
+        pHit.addEventListener('pointerdown', (e) => {
+          e.stopPropagation();
+          e.preventDefault();
+          const ctm = overlaySvg.getScreenCTM?.();
+          const invOverlayCtm = ctm ? ctm.inverse() : null;
+          activePivotDrag = {
+            pointerId: e.pointerId,
+            objId: selObj.id,
+            invOverlayCtm,
+            startTransform: { ...selObj.transform },
+            lastPivotX: pivotX,
+            lastPivotY: pivotY,
+            snappedX: false,
+            snappedY: false,
+            moved: false,
+          };
+          window.addEventListener('pointermove', handlePivotPointerMove);
+          window.addEventListener('pointerup', handlePivotPointerUp);
+          window.addEventListener('pointercancel', handlePivotPointerCancel);
+          renderFrame({
+            doc: lastDoc,
+            artboard: lastArtboard,
+            selectedObjectId,
+            showSelectionOutline,
+            isPlaying,
+            vertexEditMode,
+            activeVertexRef,
+          });
+        });
+        pivotG.appendChild(pHit);
+      }
+
+      overlayLayer.appendChild(pivotG);
     }
   }
 
@@ -902,6 +1241,7 @@ export function createAnimationStage({
 
   function destroy() {
     endActiveVertexDrag(false);
+    endActivePivotDrag(false);
     flushBackdropWaiters();
     if (resizeObserver) {
       resizeObserver.disconnect();

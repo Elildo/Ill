@@ -13,6 +13,7 @@ import {
   applyPresetToObject,
   clearObjectAnimation,
   clearTrack,
+  computePivotShiftCompensation,
   deleteKeyframe,
   deleteKeyframeGroup,
   evaluateArtboardAtTime,
@@ -313,6 +314,7 @@ export function openAnimationEditorPage({
       : (initialObjs[0]?.id || null);
   let vertexEditMode = false;
   let activeVertexRef = null;
+  let keepVisualPivotPosition = true;
 
   // Seed initial history baseline
   history = [takeSnapshot()];
@@ -495,6 +497,74 @@ export function openAnimationEditorPage({
     refreshParamsOnly();
   }
 
+  function buildEffectiveTransform(obj) {
+    const anim = getAnim();
+    const tr = obj?.transform || {};
+    return {
+      ...tr,
+      x: Number(getEffectivePropertyValue(obj, anim, 'transform.x', playheadMs) ?? tr.x ?? 0),
+      y: Number(getEffectivePropertyValue(obj, anim, 'transform.y', playheadMs) ?? tr.y ?? 0),
+      width: Number(getEffectivePropertyValue(obj, anim, 'transform.width', playheadMs) ?? tr.width ?? 0),
+      height: Number(getEffectivePropertyValue(obj, anim, 'transform.height', playheadMs) ?? tr.height ?? 0),
+      rotation: Number(getEffectivePropertyValue(obj, anim, 'transform.rotation', playheadMs) ?? tr.rotation ?? 0),
+      scaleX: Number(getEffectivePropertyValue(obj, anim, 'transform.scaleX', playheadMs) ?? tr.scaleX ?? 1),
+      scaleY: Number(getEffectivePropertyValue(obj, anim, 'transform.scaleY', playheadMs) ?? tr.scaleY ?? 1),
+      skewX: Number(getEffectivePropertyValue(obj, anim, 'transform.skewX', playheadMs) ?? tr.skewX ?? 0),
+      skewY: Number(getEffectivePropertyValue(obj, anim, 'transform.skewY', playheadMs) ?? tr.skewY ?? 0),
+      pivotX: Number(getEffectivePropertyValue(obj, anim, 'transform.pivotX', playheadMs) ?? tr.pivotX ?? 0.5),
+      pivotY: Number(getEffectivePropertyValue(obj, anim, 'transform.pivotY', playheadMs) ?? tr.pivotY ?? 0.5),
+    };
+  }
+
+  function applyPivotUpdate(objId, nextPivotX, nextPivotY, { committed = true, baseTransform = null, compensate = keepVisualPivotPosition } = {}) {
+    if (!objId) return;
+    const obj = workingDoc.objects?.[objId];
+    if (!obj?.transform) return;
+    stopPlayback();
+    if (selectedObjectId !== objId) selectedObjectId = objId;
+    focusedParamPath = 'transform.pivotX';
+    if (!committed) beginGestureEdit();
+
+    const px = Math.max(-2, Math.min(3, Math.round(Number(nextPivotX) * 100) / 100));
+    const py = Math.max(-2, Math.min(3, Math.round(Number(nextPivotY) * 100) / 100));
+    const refTr = baseTransform || buildEffectiveTransform(obj);
+
+    let nextAnim = getAnim();
+    const kfPx = getKeyframeAtTime(nextAnim, objId, 'transform.pivotX', playheadMs, 40);
+    const kfPy = getKeyframeAtTime(nextAnim, objId, 'transform.pivotY', playheadMs, 40);
+    nextAnim = upsertKeyframe(nextAnim, objId, 'transform.pivotX', playheadMs, px, kfPx?.easing || 'easeInOut', kfPx?.bezier || null);
+    nextAnim = upsertKeyframe(nextAnim, objId, 'transform.pivotY', playheadMs, py, kfPy?.easing || 'easeInOut', kfPy?.bezier || null);
+
+    if (compensate && refTr) {
+      const comp = computePivotShiftCompensation(refTr, px, py);
+      if (Math.hypot(comp.dx, comp.dy) > 0.05) {
+        const kfX = getKeyframeAtTime(nextAnim, objId, 'transform.x', playheadMs, 40);
+        const kfY = getKeyframeAtTime(nextAnim, objId, 'transform.y', playheadMs, 40);
+        nextAnim = upsertKeyframe(nextAnim, objId, 'transform.x', playheadMs, Math.round(comp.nextX * 10) / 10, kfX?.easing || 'easeInOut', kfX?.bezier || null);
+        nextAnim = upsertKeyframe(nextAnim, objId, 'transform.y', playheadMs, Math.round(comp.nextY * 10) / 10, kfY?.easing || 'easeInOut', kfY?.bezier || null);
+      }
+    }
+
+    setAnim(nextAnim, { recordHistory: false });
+    renderStageOnly();
+    if (committed) {
+      endGestureEdit();
+      const savedKf = getKeyframeAtTime(getAnim(), objId, 'transform.pivotX', playheadMs, 40);
+      if (savedKf) selectedKeyframe = { objId, propPath: 'transform.pivotX', kfId: savedKf.id, timeMs: savedKf.timeMs };
+      refreshTimelineOnly();
+      renderMetaAndObjects();
+      refreshParamsOnly();
+    }
+  }
+
+  function handleStageEditPivot(objId, nextPivotX, nextPivotY, committed, startTransform) {
+    applyPivotUpdate(objId, nextPivotX, nextPivotY, {
+      committed,
+      baseTransform: startTransform,
+      compensate: keepVisualPivotPosition,
+    });
+  }
+
   const stage = createAnimationStage({
     lgRenderMode,
     onSelectObject: (oid) => {
@@ -509,6 +579,7 @@ export function openAnimationEditorPage({
       refreshAll();
     },
     onEditPathD: handleStageEditPathD,
+    onEditPivot: handleStageEditPivot,
     onToggleVertexMode: toggleVertexEditMode,
     onSelectVertex: (ref) => {
       activeVertexRef = ref || null;
@@ -1059,6 +1130,92 @@ export function openAnimationEditorPage({
 
       const curAnim = getAnim();
       const effStrokeWidth = Number(getEffectivePropertyValue(groupProbe, curAnim, 'stroke.width', playheadMs)) || 4;
+
+      if (!q && activeCategoryId === 'transform' && selObj.transform) {
+        const effTr = buildEffectiveTransform(selObj);
+        const curPx = Number.isFinite(effTr.pivotX) ? effTr.pivotX : 0.5;
+        const curPy = Number.isFinite(effTr.pivotY) ? effTr.pivotY : 0.5;
+        const absX = Math.round(effTr.width * curPx);
+        const absY = Math.round(effTr.height * curPy);
+        const isOutside = curPx < 0 || curPx > 1 || curPy < 0 || curPy > 1;
+        const isCentered = Math.abs(curPx - 0.5) < 0.005 && Math.abs(curPy - 0.5) < 0.005;
+
+        const gridEl = el('div', { className: 'anim-pivot-grid', role: 'group', 'aria-label': 'Âncoras rápidas de pivô' });
+        const anchorLabels = [
+          [0, 0, 'Superior esquerdo'],
+          [0.5, 0, 'Superior central'],
+          [1, 0, 'Superior direito'],
+          [0, 0.5, 'Meio esquerdo'],
+          [0.5, 0.5, 'Centro'],
+          [1, 0.5, 'Meio direito'],
+          [0, 1, 'Inferior esquerdo'],
+          [0.5, 1, 'Inferior central'],
+          [1, 1, 'Inferior direito'],
+        ];
+        anchorLabels.forEach(([ax, ay, lbl]) => {
+          const isMatch = Math.abs(curPx - ax) < 0.01 && Math.abs(curPy - ay) < 0.01;
+          gridEl.appendChild(
+            el(
+              'button',
+              {
+                type: 'button',
+                className: `anim-pivot-cell${isMatch ? ' is-active' : ''}`,
+                title: `${lbl} (${ax * 100}%, ${ay * 100}%)`,
+                'aria-label': lbl,
+                'aria-pressed': String(isMatch),
+                onClick: () => applyPivotUpdate(selObj.id, ax, ay, { committed: true }),
+              },
+              el('span', { className: 'anim-pivot-dot' })
+            )
+          );
+        });
+
+        const pivotWidget = el('div', { className: 'anim-pivot-widget' }, [
+          el('div', { className: 'anim-pivot-head' }, [
+            el('span', { className: 'anim-pivot-title' }, 'Ponto de Pivô'),
+            isOutside ? el('span', { className: 'anim-pivot-outside-tag' }, 'Fora do objeto') : null,
+          ]),
+          el('div', { className: 'anim-pivot-body' }, [
+            gridEl,
+            el('div', { className: 'anim-pivot-info' }, [
+              el('div', { className: 'anim-pivot-readout' }, [
+                el('span', {}, `X: ${Math.round(curPx * 100)}% (${absX}px)`),
+                el('span', {}, `Y: ${Math.round(curPy * 100)}% (${absY}px)`),
+              ]),
+              el('div', { className: 'anim-pivot-actions' }, [
+                el(
+                  'button',
+                  {
+                    type: 'button',
+                    className: 'anim-pivot-btn',
+                    disabled: isCentered,
+                    onClick: () => applyPivotUpdate(selObj.id, 0.5, 0.5, { committed: true }),
+                  },
+                  'Centralizar'
+                ),
+                el(
+                  'button',
+                  {
+                    type: 'button',
+                    className: `anim-pivot-btn anim-pivot-lock${keepVisualPivotPosition ? ' is-active' : ''}`,
+                    'aria-pressed': String(keepVisualPivotPosition),
+                    title: 'Mantém o objeto no mesmo lugar ao mover o pivô quando rotacionado ou escalado',
+                    onClick: () => {
+                      keepVisualPivotPosition = !keepVisualPivotPosition;
+                      refreshParamsOnly();
+                    },
+                  },
+                  'Fixar posição'
+                ),
+              ]),
+              el('span', { className: 'anim-pivot-hint' }, 'Arraste a mira no palco (Shift = livre).'),
+            ]),
+          ]),
+        ]);
+
+        rowsHost.appendChild(pivotWidget);
+      }
+
       targetParams.forEach((desc) => {
         const baseVal = getValueAtPath(groupProbe, desc.path, desc.defaultVal);
         const effVal = getEffectivePropertyValue(groupProbe, curAnim, desc.path, playheadMs);

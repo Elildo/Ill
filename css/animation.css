@@ -327,6 +327,165 @@
   cursor: grabbing;
 }
 
+.anim-pivot-hit {
+  cursor: move;
+  touch-action: none;
+}
+
+.anim-pivot-marker.is-dragging .anim-pivot-hit {
+  cursor: grabbing;
+}
+
+/* ---------- Transform Pivot 3×3 Widget ---------- */
+.anim-pivot-widget {
+  padding: 10px;
+  border-radius: var(--al-radius-md);
+  border: 1px solid rgba(37, 99, 235, 0.16);
+  background: rgba(255, 255, 255, 0.72);
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.anim-pivot-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.anim-pivot-title {
+  font-size: 12px;
+  font-weight: 700;
+  color: var(--al-ink);
+}
+
+.anim-pivot-outside-tag {
+  font-size: 10px;
+  font-weight: 700;
+  color: #b45309;
+  background: rgba(254, 243, 199, 0.9);
+  border: 1px solid rgba(217, 119, 6, 0.25);
+  padding: 1px 6px;
+  border-radius: 999px;
+}
+
+.anim-pivot-body {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+
+.anim-pivot-grid {
+  display: grid;
+  grid-template-columns: repeat(3, 24px);
+  grid-template-rows: repeat(3, 24px);
+  gap: 4px;
+  padding: 5px;
+  border-radius: 10px;
+  border: 1px solid var(--al-hairline);
+  background: rgba(248, 250, 252, 0.92);
+  flex-shrink: 0;
+}
+
+.anim-pivot-cell {
+  width: 24px;
+  height: 24px;
+  padding: 0;
+  border-radius: 6px;
+  border: 1px solid transparent;
+  background: rgba(255, 255, 255, 0.85);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+  transition: background 110ms ease, border-color 110ms ease;
+}
+
+.anim-pivot-cell:hover {
+  border-color: rgba(37, 99, 235, 0.38);
+  background: var(--al-accent-soft);
+}
+
+.anim-pivot-dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 999px;
+  background: rgba(100, 116, 139, 0.52);
+  transition: transform 110ms ease, background 110ms ease;
+}
+
+.anim-pivot-cell.is-active {
+  background: var(--al-accent);
+  border-color: var(--al-accent);
+}
+
+.anim-pivot-cell.is-active .anim-pivot-dot {
+  background: #ffffff;
+  transform: scale(1.25);
+}
+
+.anim-pivot-info {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.anim-pivot-readout {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  font-family: var(--al-font-mono);
+  font-size: 11px;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+  color: var(--al-ink-muted);
+}
+
+.anim-pivot-actions {
+  display: flex;
+  gap: 5px;
+  flex-wrap: wrap;
+}
+
+.anim-pivot-btn {
+  min-height: 28px;
+  padding: 0 9px;
+  border-radius: 8px;
+  border: 1px solid var(--al-hairline);
+  background: rgba(255, 255, 255, 0.88);
+  color: var(--al-ink);
+  font-family: inherit;
+  font-size: 11px;
+  font-weight: 600;
+  cursor: pointer;
+  transition: background 110ms ease, border-color 110ms ease, color 110ms ease;
+}
+
+.anim-pivot-btn:hover:not(:disabled) {
+  border-color: rgba(37, 99, 235, 0.35);
+  color: var(--al-accent);
+}
+
+.anim-pivot-btn:disabled {
+  opacity: 0.4;
+  cursor: default;
+}
+
+.anim-pivot-lock.is-active {
+  background: var(--al-accent-soft);
+  border-color: rgba(37, 99, 235, 0.38);
+  color: var(--al-accent);
+}
+
+.anim-pivot-hint {
+  font-size: 10.5px;
+  color: var(--al-ink-subtle);
+  line-height: 1.25;
+}
+
 .anim-stage-vertex-toggle {
   position: absolute;
   top: 8px;

@@ -55,6 +55,12 @@ export function exportAnimationToCss(doc, artboard, anim) {
     const sortedPct = Array.from(percents).sort((a, b) => a - b);
     const baseX = Number(getValueAtPath(obj, 'transform.x', 0));
     const baseY = Number(getValueAtPath(obj, 'transform.y', 0));
+    const basePivotX = Number(getValueAtPath(obj, 'transform.pivotX', 0.5));
+    const basePivotY = Number(getValueAtPath(obj, 'transform.pivotY', 0.5));
+    const hasPivotAnim = Boolean(
+      objTracks['transform.pivotX']?.keyframes?.length ||
+      objTracks['transform.pivotY']?.keyframes?.length
+    );
 
     const frames = sortedPct.map((pct) => {
       const tMs = (pct / 100) * clean.durationMs;
@@ -66,6 +72,8 @@ export function exportAnimationToCss(doc, artboard, anim) {
       const sy = sampleTrackAtTime(objTracks['transform.scaleY'], tMs, { type: 'number', step: 0.01 });
       const skx = sampleTrackAtTime(objTracks['transform.skewX'], tMs, { type: 'number', step: 1 });
       const sky = sampleTrackAtTime(objTracks['transform.skewY'], tMs, { type: 'number', step: 1 });
+      const pvx = sampleTrackAtTime(objTracks['transform.pivotX'], tMs, { type: 'number', step: 0.01 });
+      const pvy = sampleTrackAtTime(objTracks['transform.pivotY'], tMs, { type: 'number', step: 0.01 });
 
       const tParts = [];
       if (x.active || y.active) {
@@ -80,6 +88,11 @@ export function exportAnimationToCss(doc, artboard, anim) {
       if (skx.active) tParts.push(`skewX(${skx.value}deg)`);
       if (sky.active) tParts.push(`skewY(${sky.value}deg)`);
       if (tParts.length > 0) decls.push(`transform: ${tParts.join(' ')};`);
+      if (pvx.active || pvy.active) {
+        const ox = ((pvx.active ? pvx.value : basePivotX) * 100).toFixed(1);
+        const oy = ((pvy.active ? pvy.value : basePivotY) * 100).toFixed(1);
+        decls.push(`transform-origin: ${ox}% ${oy}%;`);
+      }
 
       const op = sampleTrackAtTime(objTracks.opacity, tMs, { type: 'number', step: 0.01 });
       if (op.active) decls.push(`opacity: ${op.value};`);
@@ -103,9 +116,12 @@ export function exportAnimationToCss(doc, artboard, anim) {
     const easing = formatCssTimingFunction(firstTrack?.keyframes?.[0]?.easing || 'easeInOut', firstTrack?.keyframes?.[0]?.bezier);
     const iter = clean.loop ? 'infinite' : '1';
     const dir = clean.pingPong ? 'alternate' : 'normal';
+    const staticOriginDecl = !hasPivotAnim && (Math.abs(basePivotX - 0.5) > 0.001 || Math.abs(basePivotY - 0.5) > 0.001)
+      ? `  transform-origin: ${(basePivotX * 100).toFixed(1)}% ${(basePivotY * 100).toFixed(1)}%;\n`
+      : '';
 
     blocks.push(
-      `/* ${obj.name || objId} */\n@keyframes ${kfName} {\n${frames.join('\n')}\n}\n.${kfName} {\n  animation: ${kfName} ${durSec}s ${easing} ${iter} ${dir} both;\n}`
+      `/* ${obj.name || objId} */\n@keyframes ${kfName} {\n${frames.join('\n')}\n}\n.${kfName} {\n${staticOriginDecl}  animation: ${kfName} ${durSec}s ${easing} ${iter} ${dir} both;\n}`
     );
   });
 

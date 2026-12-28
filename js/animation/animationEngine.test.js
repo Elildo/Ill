@@ -21,19 +21,24 @@ import {
   applyTextReveal,
   clearObjectAnimation,
   clearTrack,
+  computeAnimatedTransformString,
+  computePivotShiftCompensation,
   deleteKeyframe,
   evaluateArtboardAtTime,
   getAnimationStats,
   getEffectivePropertyValue,
   getKeyframeAtTime,
+  getObjectPivotPoint,
   interpolateColor,
   interpolatePathD,
   interpolateWidthProfile,
   moveKeyframe,
+  objectLocalToWorld,
   resampleSubpathToCount,
   stepPlayheadTime,
   updateKeyframeEasing,
   upsertKeyframe,
+  worldPointToObjectLocal,
 } from './animationEngine.js';
 import {
   exportAnimationToCss,
@@ -845,4 +850,83 @@ test('expanded text animation controls support typewriter/word/line reveal, glow
   // Original document text remains untouched
   assert.equal(doc.objects.title_1.text.content, 'Olá Mundo\nIllustra Studio');
   assert.equal(doc.objects.title_1.text.runs.length, 2);
+});
+
+test('transform pivotX/pivotY supports off-object orbit values, fixed-point flip/scale math, compensation, and CSS transform-origin', () => {
+  const doc = createSampleDoc();
+  const shape = doc.objects.shape_1;
+
+  // Schema supports off-object orbit pivots (-2..3) displayed in %
+  const pxDesc = findParamDescriptor(shape, 'transform.pivotX');
+  const pyDesc = findParamDescriptor(shape, 'transform.pivotY');
+  assert.ok(pxDesc && pyDesc);
+  assert.equal(pxDesc.min, -2);
+  assert.equal(pxDesc.max, 3);
+  assert.equal(pxDesc.unit, '%');
+  assert.equal(pxDesc.scaleDisplay, 100);
+  assert.equal(coerceParamValue(pxDesc, -0.5), -0.5);
+  assert.equal(coerceParamValue(pyDesc, 1.75), 1.75);
+  assert.equal(coerceParamValue(pxDesc, 5), 3);
+
+  // Flip-safe transform string places scale BEFORE flip around (px, py)
+  const trStr = computeAnimatedTransformString({
+    transform: {
+      x: 100,
+      y: 200,
+      width: 200,
+      height: 100,
+      rotation: 30,
+      scaleX: 1.5,
+      scaleY: 0.8,
+      skewX: 10,
+      skewY: 0,
+      pivotX: 0,
+      pivotY: 1,
+      flipX: true,
+      flipY: false,
+    },
+  });
+  assert.ok(trStr.includes('rotate(30, 0, 100)'));
+  assert.ok(trStr.indexOf('scale(1.5, 0.8)') < trStr.indexOf('scale(-1, 1)'), 'scale around pivot must run before box flip');
+
+  // Local <-> World round-trip and exact fixed-point property at pivot
+  const tr = { x: 120, y: 80, width: 300, height: 180, rotation: 47, scaleX: 1.6, scaleY: 0.7, skewX: 12, skewY: -5, pivotX: -0.25, pivotY: 1.2 };
+  const { px, py } = getObjectPivotPoint(tr);
+  const wp = objectLocalToWorld(px, py, tr);
+  assert.ok(Math.abs(wp.x - (tr.x + px)) < 1e-6);
+  assert.ok(Math.abs(wp.y - (tr.y + py)) < 1e-6);
+
+  const cornerWorld = objectLocalToWorld(0, 0, tr);
+  const backLocal = worldPointToObjectLocal(cornerWorld.x, cornerWorld.y, tr);
+  assert.ok(Math.abs(backLocal.x) < 1e-5);
+  assert.ok(Math.abs(backLocal.y) < 1e-5);
+
+  // computePivotShiftCompensation keeps every corner visually stationary
+  const comp = computePivotShiftCompensation(tr, 1, 0);
+  const nextTr = { ...tr, x: comp.nextX, y: comp.nextY, pivotX: 1, pivotY: 0 };
+  const cornerAfter = objectLocalToWorld(0, 0, nextTr);
+  const farCornerBefore = objectLocalToWorld(tr.width, tr.height, tr);
+  const farCornerAfter = objectLocalToWorld(tr.width, tr.height, nextTr);
+  assert.ok(Math.abs(cornerAfter.x - cornerWorld.x) < 1e-5);
+  assert.ok(Math.abs(cornerAfter.y - cornerWorld.y) < 1e-5);
+  assert.ok(Math.abs(farCornerAfter.x - farCornerBefore.x) < 1e-5);
+  assert.ok(Math.abs(farCornerAfter.y - farCornerBefore.y) < 1e-5);
+
+  // CSS export emits transform-origin for both static non-center and animated pivots
+  let animAnimPivot = createEmptyArtboardAnimation('ab_1');
+  animAnimPivot = upsertKeyframe(animAnimPivot, 'shape_1', 'transform.pivotX', 0, 0, 'linear');
+  animAnimPivot = upsertKeyframe(animAnimPivot, 'shape_1', 'transform.pivotX', 2000, 1.5, 'linear');
+  animAnimPivot = upsertKeyframe(animAnimPivot, 'shape_1', 'transform.rotation', 0, 0, 'linear');
+  animAnimPivot = upsertKeyframe(animAnimPivot, 'shape_1', 'transform.rotation', 2000, 180, 'linear');
+  const cssAnim = exportAnimationToCss(doc, doc.artboards[0], animAnimPivot);
+  assert.ok(cssAnim.includes('transform-origin: 0.0% 50.0%;'));
+  assert.ok(cssAnim.includes('transform-origin: 150.0% 50.0%;'));
+
+  doc.objects.shape_1.transform.pivotX = 0;
+  doc.objects.shape_1.transform.pivotY = 1;
+  let animStaticPivot = createEmptyArtboardAnimation('ab_1');
+  animStaticPivot = upsertKeyframe(animStaticPivot, 'shape_1', 'transform.rotation', 0, 0, 'linear');
+  animStaticPivot = upsertKeyframe(animStaticPivot, 'shape_1', 'transform.rotation', 1000, 90, 'linear');
+  const cssStatic = exportAnimationToCss(doc, doc.artboards[0], animStaticPivot);
+  assert.ok(cssStatic.includes('  transform-origin: 0.0% 100.0%;'));
 });

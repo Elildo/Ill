@@ -177,8 +177,8 @@ const TRANSFORM_PARAMS = [
   p('transform.scaleY', 'Escala Y', 'number', { min: 0.05, max: 5, step: 0.02, unit: '×', defaultVal: 1 }),
   p('transform.skewX', 'Inclinação X', 'number', { min: -75, max: 75, step: 1, unit: '°', defaultVal: 0 }),
   p('transform.skewY', 'Inclinação Y', 'number', { min: -75, max: 75, step: 1, unit: '°', defaultVal: 0 }),
-  p('transform.pivotX', 'Pivô X', 'number', { min: 0, max: 1, step: 0.05, unit: '', defaultVal: 0.5 }),
-  p('transform.pivotY', 'Pivô Y', 'number', { min: 0, max: 1, step: 0.05, unit: '', defaultVal: 0.5 }),
+  p('transform.pivotX', 'Pivô X', 'number', { min: -2, max: 3, step: 0.01, unit: '%', scaleDisplay: 100, defaultVal: 0.5 }),
+  p('transform.pivotY', 'Pivô Y', 'number', { min: -2, max: 3, step: 0.01, unit: '%', scaleDisplay: 100, defaultVal: 0.5 }),
   p('transform.flipX', 'Espelhar Horizontal', 'boolean', { defaultVal: false }),
   p('transform.flipY', 'Espelhar Vertical', 'boolean', { defaultVal: false }),
 ];
