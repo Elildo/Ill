@@ -303,7 +303,13 @@ function getWorldObjectGeom(obj) {
   const tr = obj.transform || {};
   const w = tr.width || 0;
   const h = tr.height || 0;
-  const hasAffine = Boolean(tr.rotation || tr.skewX || tr.skewY);
+  const hasAffine = Boolean(
+    tr.rotation ||
+    tr.skewX ||
+    tr.skewY ||
+    Math.abs((Number.isFinite(Number(tr.scaleX)) ? Number(tr.scaleX) : 1) - 1) > 1e-4 ||
+    Math.abs((Number.isFinite(Number(tr.scaleY)) ? Number(tr.scaleY) : 1) - 1) > 1e-4
+  );
 
   let box = baseBox;
   let corners;

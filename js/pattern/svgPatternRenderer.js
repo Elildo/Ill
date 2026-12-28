@@ -32,14 +32,24 @@ export function computeCellElementTransform(elObj) {
   const y = Number(t.y) || 0;
   const w = Number(t.width) || 0;
   const h = Number(t.height) || 0;
-  const px = w * (t.pivotX ?? 0.5);
-  const py = h * (t.pivotY ?? 0.5);
+  const pivotX = Number.isFinite(Number(t.pivotX)) ? Number(t.pivotX) : 0.5;
+  const pivotY = Number.isFinite(Number(t.pivotY)) ? Number(t.pivotY) : 0.5;
+  const px = w * pivotX;
+  const py = h * pivotY;
+  const rot = Number(t.rotation) || 0;
+  const skx = Number(t.skewX) || 0;
+  const sky = Number(t.skewY) || 0;
+  const sx = Number.isFinite(Number(t.scaleX)) ? Number(t.scaleX) : 1;
+  const sy = Number.isFinite(Number(t.scaleY)) ? Number(t.scaleY) : 1;
+  const hasSkew = Math.abs(skx) > 1e-4 || Math.abs(sky) > 1e-4;
+  const hasScale = Math.abs(sx - 1) > 1e-4 || Math.abs(sy - 1) > 1e-4;
   const parts = [`translate(${x.toFixed(2)}, ${y.toFixed(2)})`];
-  if (t.rotation) parts.push(`rotate(${Number(t.rotation).toFixed(2)}, ${px.toFixed(2)}, ${py.toFixed(2)})`);
-  if (t.skewX || t.skewY) {
+  if (Math.abs(rot) > 1e-4) parts.push(`rotate(${rot.toFixed(2)}, ${px.toFixed(2)}, ${py.toFixed(2)})`);
+  if (hasSkew || hasScale) {
     parts.push(`translate(${px.toFixed(2)}, ${py.toFixed(2)})`);
-    if (t.skewX) parts.push(`skewX(${Number(t.skewX).toFixed(2)})`);
-    if (t.skewY) parts.push(`skewY(${Number(t.skewY).toFixed(2)})`);
+    if (Math.abs(skx) > 1e-4) parts.push(`skewX(${skx.toFixed(2)})`);
+    if (Math.abs(sky) > 1e-4) parts.push(`skewY(${sky.toFixed(2)})`);
+    if (hasScale) parts.push(`scale(${sx.toFixed(4)}, ${sy.toFixed(4)})`);
     parts.push(`translate(${(-px).toFixed(2)}, ${(-py).toFixed(2)})`);
   }
   if (t.flipX || t.flipY) {

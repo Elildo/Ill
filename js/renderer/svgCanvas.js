@@ -2468,6 +2468,8 @@ export function createSvgCanvas(callbacks) {
           width: descObj.transform.width,
           height: descObj.transform.height,
           rotation: descObj.transform.rotation || 0,
+          scaleX: Number.isFinite(Number(descObj.transform.scaleX)) ? Number(descObj.transform.scaleX) : 1,
+          scaleY: Number.isFinite(Number(descObj.transform.scaleY)) ? Number(descObj.transform.scaleY) : 1,
           skewX: descObj.transform.skewX || 0,
           skewY: descObj.transform.skewY || 0,
           flipX: Boolean(descObj.transform.flipX),
@@ -7787,7 +7789,13 @@ export function createSvgCanvas(callbacks) {
         }
       }
 
-      if (singleObj && (singleObj.transform.rotation || singleObj.transform.skewX || singleObj.transform.skewY)) {
+      if (singleObj && (
+        singleObj.transform.rotation ||
+        singleObj.transform.skewX ||
+        singleObj.transform.skewY ||
+        Math.abs((singleObj.transform.scaleX ?? 1) - 1) > 1e-4 ||
+        Math.abs((singleObj.transform.scaleY ?? 1) - 1) > 1e-4
+      )) {
         const w = singleObj.transform.width;
         const h = singleObj.transform.height;
         const corners = [

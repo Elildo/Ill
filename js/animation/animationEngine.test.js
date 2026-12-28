@@ -40,10 +40,18 @@ import {
   upsertKeyframe,
   worldPointToObjectLocal,
 } from './animationEngine.js';
+import { computeObjectTransformString } from '../renderer/svgObjectNode.js';
+import { buildObjectLocalMatrix, applyAffineToPoint } from '../geometry/liquidGlassEngine.js';
+import { localToWorld, worldToLocal } from '../geometry/nodeEngine.js';
+import { buildObjectAffineMatrix, extractAndroidGroupTransform } from '../export/vectorDrawableGeometry.js';
+import { computeCellElementTransform } from '../pattern/svgPatternRenderer.js';
+import { exportArtboardToSvg } from '../export/svgExporter.js';
 import {
+  applyAnimationBundleImport,
   exportAnimationToCss,
   exportAnimationToJson,
   exportAnimationToSmilSnippet,
+  parseAndValidateAnimationJson,
 } from './animationExporter.js';
 import {
   applyWidthProfilePreset,
@@ -54,7 +62,20 @@ import {
   muxWebmVideo,
   patchWebmDurationInPlace,
 } from './webmMuxer.js';
-import { buildFrameTimeline } from './animationVideoExporter.js';
+import {
+  MAX_BITRATE_MBPS,
+  MIN_BITRATE_MBPS,
+  buildFrameTimeline,
+  clampBitrateMbps,
+  computeExportDimensions,
+  computeVideoBitrate,
+  getH264CodecCandidates,
+  getResolutionBadge,
+  getVp9CodecString,
+  recommendedBitrateMbps,
+} from './animationVideoExporter.js';
+import { annexBToAvcc, isValidAvccSample, muxMp4Video } from './mp4Muxer.js';
+import { computeWorldBackdropRect } from '../renderer/liquidGlassSharedBackdrop.js';
 import { createObjectsOnPathInDoc } from '../geometry/objectsOnPathEngine.js';
 
 function createSampleDoc() {
@@ -930,3 +951,457 @@ test('transform pivotX/pivotY supports off-object orbit values, fixed-point flip
   const cssStatic = exportAnimationToCss(doc, doc.artboards[0], animStaticPivot);
   assert.ok(cssStatic.includes('  transform-origin: 0.0% 100.0%;'));
 });
+
+test('scaleX/scaleY transforms remain mathematically identical across renderer, WebGL2/Liquid Glass, nodeEngine, SVG/PNG exporter, pattern, and VectorDrawable', () => {
+  const sampleObj = {
+    id: 'scaled_1',
+    artboardId: 'ab_1',
+    parentId: null,
+    kind: 'shape',
+    shapeKind: 'rect',
+    visible: true,
+    opacity: 1,
+    fill: { type: 'solid', color: '#3B82F6', opacity: 1 },
+    stroke: { color: '#0F172A', width: 2, opacity: 1 },
+    transform: {
+      x: 140,
+      y: 90,
+      width: 200,
+      height: 120,
+      rotation: 28,
+      skewX: 11,
+      skewY: -6,
+      scaleX: 1.75,
+      scaleY: 0.65,
+      flipX: true,
+      flipY: false,
+      pivotX: 0.25,
+      pivotY: 0.8,
+    },
+  };
+
+  // 1. SVG transform strings match (animationEngine vs svgObjectNode vs pattern)
+  const animStr = computeAnimatedTransformString(sampleObj, 0, 0);
+  const nodeStr = computeObjectTransformString(sampleObj, 0, 0);
+  assert.equal(nodeStr, animStr);
+  assert.ok(nodeStr.includes('scale(1.75, 0.65)'));
+  assert.ok(nodeStr.indexOf('scale(1.75, 0.65)') < nodeStr.indexOf('scale(-1, 1)'));
+
+  const patternStr = computeCellElementTransform(sampleObj);
+  assert.ok(patternStr.includes('scale(1.7500, 0.6500)'));
+  assert.ok(patternStr.indexOf('scale(1.7500, 0.6500)') < patternStr.indexOf('scale(-1, 1)'));
+
+  // 2. Numeric point parity: localToWorld vs buildObjectLocalMatrix vs buildObjectAffineMatrix
+  //    (with flipX applied inside local box for objectLocalToWorld comparison)
+  const testLocalPt = { x: 35, y: 18 };
+  const unflippedPt = { x: sampleObj.transform.width - testLocalPt.x, y: testLocalPt.y };
+  const expected = objectLocalToWorld(unflippedPt.x, unflippedPt.y, sampleObj.transform);
+
+  const neWorld = localToWorld(sampleObj, testLocalPt);
+  assert.ok(Math.abs(neWorld.x - expected.x) < 1e-6, `nodeEngine.localToWorld x mismatch: ${neWorld.x} vs ${expected.x}`);
+  assert.ok(Math.abs(neWorld.y - expected.y) < 1e-6, `nodeEngine.localToWorld y mismatch: ${neWorld.y} vs ${expected.y}`);
+
+  const neRoundTrip = worldToLocal(sampleObj, neWorld);
+  assert.ok(Math.abs(neRoundTrip.x - testLocalPt.x) < 1e-6);
+  assert.ok(Math.abs(neRoundTrip.y - testLocalPt.y) < 1e-6);
+
+  const lgMat = buildObjectLocalMatrix(sampleObj, 0, 0);
+  const lgWorld = applyAffineToPoint(lgMat, testLocalPt);
+  assert.ok(Math.abs(lgWorld.x - expected.x) < 1e-6, `buildObjectLocalMatrix x mismatch: ${lgWorld.x} vs ${expected.x}`);
+  assert.ok(Math.abs(lgWorld.y - expected.y) < 1e-6, `buildObjectLocalMatrix y mismatch: ${lgWorld.y} vs ${expected.y}`);
+
+  const vdMat = buildObjectAffineMatrix(sampleObj, 0, 0);
+  const vdWorld = applyAffineToPoint(vdMat, testLocalPt);
+  assert.ok(Math.abs(vdWorld.x - expected.x) < 1e-6, `buildObjectAffineMatrix x mismatch: ${vdWorld.x} vs ${expected.x}`);
+  assert.ok(Math.abs(vdWorld.y - expected.y) < 1e-6, `buildObjectAffineMatrix y mismatch: ${vdWorld.y} vs ${expected.y}`);
+
+  // 3. Android <group> transform extraction preserves scaleX/scaleY (and combines flip when centered)
+  const grpTr = extractAndroidGroupTransform({
+    transform: { x: 10, y: 20, width: 100, height: 80, rotation: 15, scaleX: 1.5, scaleY: 0.5, flipX: true, flipY: false, pivotX: 0.5, pivotY: 0.5 },
+  }, 0, 0);
+  assert.ok(grpTr);
+  assert.equal(grpTr.scaleX, -1.5);
+  assert.equal(grpTr.scaleY, 0.5);
+
+  const grpTrNoFlipOffPivot = extractAndroidGroupTransform({
+    transform: { x: 10, y: 20, width: 100, height: 80, rotation: 15, scaleX: 2, scaleY: 0.8, flipX: false, flipY: false, pivotX: 0, pivotY: 1 },
+  }, 0, 0);
+  assert.ok(grpTrNoFlipOffPivot);
+  assert.equal(grpTrNoFlipOffPivot.scaleX, 2);
+  assert.equal(grpTrNoFlipOffPivot.scaleY, 0.8);
+
+  // 4. SVG exporter includes scale(sx, sy) before flip
+  const doc = createSampleDoc();
+  doc.objects.scaled_1 = sampleObj;
+  doc.layers = [{ id: 'layer_1', name: 'Base', artboardId: 'ab_1', visible: true, opacity: 1, blendMode: 'normal', objectIds: ['scaled_1'] }];
+  const svgOut = exportArtboardToSvg(doc, doc.artboards[0], { exportMode: 'editable' });
+  assert.ok(svgOut.includes('scale(1.75, 0.65)'), 'exportArtboardToSvg must emit scaleX/scaleY');
+  assert.ok(svgOut.indexOf('scale(1.75, 0.65)') < svgOut.indexOf('scale(-1, 1)'));
+});
+
+test('video export supports real Full HD (1080p), 2K (1440p), and 4K (2160p) dimensions, VP9 levels, bitrate, and backdrop sizing', () => {
+  const ab16x9 = { x: 0, y: 0, width: 1280, height: 720 };
+  const ab9x16 = { x: 0, y: 0, width: 720, height: 1280 };
+  const ab1x1 = { x: 0, y: 0, width: 800, height: 800 };
+  const ab4x5 = { x: 0, y: 0, width: 800, height: 1000 };
+  const ab21x9 = { x: 0, y: 0, width: 2100, height: 900 };
+
+  assert.deepEqual(computeExportDimensions(ab16x9, 'hd'), { width: 1280, height: 720 });
+  assert.deepEqual(computeExportDimensions(ab16x9, 'fhd'), { width: 1920, height: 1080 });
+  assert.deepEqual(computeExportDimensions(ab16x9, '2k'), { width: 2560, height: 1440 });
+  assert.deepEqual(computeExportDimensions(ab16x9, '4k'), { width: 3840, height: 2160 });
+
+  assert.deepEqual(computeExportDimensions(ab9x16, 'fhd'), { width: 1080, height: 1920 });
+  assert.deepEqual(computeExportDimensions(ab9x16, '2k'), { width: 1440, height: 2560 });
+  assert.deepEqual(computeExportDimensions(ab9x16, '4k'), { width: 2160, height: 3840 });
+
+  assert.deepEqual(computeExportDimensions(ab1x1, 'fhd'), { width: 1080, height: 1080 });
+  assert.deepEqual(computeExportDimensions(ab1x1, '2k'), { width: 1440, height: 1440 });
+  assert.deepEqual(computeExportDimensions(ab1x1, '4k'), { width: 2160, height: 2160 });
+
+  assert.deepEqual(computeExportDimensions(ab4x5, 'fhd'), { width: 1080, height: 1350 });
+  assert.deepEqual(computeExportDimensions(ab21x9, '4k'), { width: 3840, height: 1646 });
+
+  // Even dimensions check
+  const ultrawide = computeExportDimensions({ width: 1001, height: 433 }, '4k');
+  assert.equal(ultrawide.width % 2, 0);
+  assert.equal(ultrawide.height % 2, 0);
+
+  // Badges
+  assert.equal(getResolutionBadge(1280, 720), 'HD');
+  assert.equal(getResolutionBadge(1920, 1080), 'Full HD');
+  assert.equal(getResolutionBadge(2560, 1440), '2K QHD');
+  assert.equal(getResolutionBadge(3840, 2160), '4K UHD');
+  assert.equal(getResolutionBadge(2160, 3840), '4K UHD');
+
+  // Bitrate scales above old 20 Mbps cap for 2K/4K
+  const brFhd30 = computeVideoBitrate(1920, 1080, 30, 'high');
+  const br2k30 = computeVideoBitrate(2560, 1440, 30, 'high');
+  const br4k30 = computeVideoBitrate(3840, 2160, 30, 'high');
+  const br4k60Ultra = computeVideoBitrate(3840, 2160, 60, 'ultra');
+  assert.ok(br2k30 > brFhd30);
+  assert.ok(br4k30 > 25_000_000);
+  assert.equal(br4k60Ultra, 80_000_000);
+
+  // VP9 levels support real 4K30 and 4K60
+  assert.equal(getVp9CodecString(1920, 1080, 60), 'vp09.00.41.08');
+  assert.equal(getVp9CodecString(3840, 2160, 30), 'vp09.00.51.08');
+  assert.equal(getVp9CodecString(3840, 2160, 60), 'vp09.00.52.08');
+
+  // Export backdrop sizing allows 4K textures while interactive default stays capped at 2048
+  const defaultRect = computeWorldBackdropRect({}, [{ x: 0, y: 0, width: 3840, height: 2160 }], [], 160);
+  const exportRect = computeWorldBackdropRect({}, [{ x: 0, y: 0, width: 3840, height: 2160 }], [], 160, { maxDim: 4096, maxScale: 4 });
+  assert.ok(defaultRect.pixelW <= 2048);
+  assert.ok(exportRect.pixelW >= 3840);
+});
+
+test('JSON animation bundle export and import round-trips objects, layers, resources, cross-refs, and tracks safely', () => {
+  const doc = createSampleDoc();
+  doc.layers = [
+    {
+      id: 'lyr_1',
+      name: 'Principal',
+      artboardId: 'ab_1',
+      parentLayerId: null,
+      childLayerIds: [],
+      objectIds: ['grp_1', 'text_1', 'light_1'],
+      visible: true,
+      locked: false,
+      opacity: 1,
+      blendMode: 'normal',
+      scope: 'local',
+    },
+    {
+      id: 'lyr_2',
+      name: 'Secundaria',
+      artboardId: 'ab_2',
+      parentLayerId: null,
+      childLayerIds: [],
+      objectIds: ['other_ab'],
+      visible: true,
+      locked: false,
+      opacity: 1,
+      blendMode: 'normal',
+      scope: 'local',
+    },
+  ];
+  doc.symbols = { sym_badge: { id: 'sym_badge', name: 'Selo', objects: {} } };
+  doc.patterns = { pat_dots: { id: 'pat_dots', name: 'Pontos', svg: '<circle r="2"/>' } };
+  doc.objects.shape_1.layerId = 'lyr_1';
+  doc.objects.shape_1.parentId = 'grp_1';
+  doc.objects.shape_1.fill = { type: 'pattern', patternId: 'pat_dots', color: '#000000', opacity: 1 };
+  doc.objects.text_1.layerId = 'lyr_1';
+  doc.objects.text_1.parentId = null;
+  doc.objects.text_1.text.textPathId = 'shape_1';
+  doc.objects.light_1.layerId = 'lyr_1';
+  doc.objects.light_1.parentId = null;
+  doc.objects.other_ab.layerId = 'lyr_2';
+  doc.objects.other_ab.parentId = null;
+  doc.objects.grp_1 = {
+    id: 'grp_1',
+    artboardId: 'ab_1',
+    layerId: 'lyr_1',
+    parentId: null,
+    kind: 'group',
+    name: 'Grupo Card',
+    childIds: ['shape_1'],
+    opacity: 1,
+    visible: true,
+    transform: { x: 0, y: 0, width: 300, height: 180, rotation: 0, scaleX: 1, scaleY: 1 },
+  };
+  doc.objects.sym_inst = {
+    id: 'sym_inst',
+    artboardId: 'ab_1',
+    layerId: 'lyr_1',
+    parentId: null,
+    kind: 'symbolInstance',
+    symbolId: 'sym_badge',
+    name: 'Selo Inst',
+    transform: { x: 10, y: 10, width: 40, height: 40, rotation: 0 },
+  };
+  doc.layers[0].objectIds.push('sym_inst');
+
+  let anim = createEmptyArtboardAnimation('ab_1');
+  anim.durationMs = 3000;
+  anim.fps = 60;
+  anim = upsertKeyframe(anim, 'shape_1', 'opacity', 0, 0.2, 'linear');
+  anim = upsertKeyframe(anim, 'shape_1', 'opacity', 2000, 1, 'linear');
+  anim = upsertKeyframe(anim, 'grp_1', 'transform.rotation', 0, 0, 'linear');
+  anim = upsertKeyframe(anim, 'grp_1', 'transform.rotation', 3000, 180, 'linear');
+
+  // Export full bundle (default)
+  const jsonStr = exportAnimationToJson(doc, doc.artboards[0], anim);
+  const parsedRes = parseAndValidateAnimationJson(jsonStr);
+  assert.equal(parsedRes.ok, true);
+  assert.equal(parsedRes.bundle.stats.hasObjects, true);
+  assert.equal(parsedRes.bundle.stats.objectCount, 5);
+  assert.equal(parsedRes.bundle.stats.layerCount, 1);
+  assert.equal(parsedRes.bundle.stats.keyframeCount, 4);
+  assert.ok(parsedRes.bundle.resources.symbols.sym_badge);
+  assert.ok(parsedRes.bundle.resources.patterns.pat_dots);
+  // Must NOT leak objects from ab_2
+  assert.equal(parsedRes.bundle.objects.other_ab, undefined);
+
+  // Merge import into target artboard ab_2 (must preserve other_ab and remap all IDs cleanly)
+  const mergeRes = applyAnimationBundleImport(doc, 'ab_2', parsedRes.bundle, { mode: 'merge' });
+  assert.equal(mergeRes.mode, 'merge');
+  assert.equal(mergeRes.hasObjects, true);
+  assert.equal(mergeRes.importedObjectIds.length, 5);
+  assert.equal(mergeRes.matchedTracksCount, 2);
+  assert.ok(mergeRes.nextDoc.objects.other_ab); // existing object kept
+  // Find imported group & shape inside ab_2
+  const importedObjs = mergeRes.importedObjectIds.map((id) => mergeRes.nextDoc.objects[id]);
+  const impGrp = importedObjs.find((o) => o.kind === 'group');
+  const impShape = importedObjs.find((o) => o.name === 'Cartão Glass');
+  const impText = importedObjs.find((o) => o.kind === 'text');
+  assert.ok(impGrp && impShape && impText);
+  assert.notEqual(impShape.id, 'shape_1'); // fresh unique ID
+  assert.equal(impShape.artboardId, 'ab_2');
+  assert.equal(impShape.parentId, impGrp.id);
+  assert.deepEqual(impGrp.childIds, [impShape.id]);
+  assert.equal(impText.text.textPathId, impShape.id);
+  // Verify remapped keyframes evaluate identically on the imported shape
+  const impAnim = mergeRes.nextDoc.animations.ab_2;
+  assert.equal(getEffectivePropertyValue(impShape, impAnim, 'opacity', 1000), 0.6);
+  assert.equal(getEffectivePropertyValue(impGrp, impAnim, 'transform.rotation', 1500), 90);
+
+  // Importing a second time into ab_2 must not collide
+  const mergeRes2 = applyAnimationBundleImport(mergeRes.nextDoc, 'ab_2', parsedRes.bundle, { mode: 'merge' });
+  assert.equal(Object.values(mergeRes2.nextDoc.objects).filter((o) => o.artboardId === 'ab_2').length, 11);
+
+  // Replace import on ab_2 must replace ab_2 objects while leaving ab_1 untouched
+  const replaceRes = applyAnimationBundleImport(doc, 'ab_2', parsedRes.bundle, { mode: 'replace' });
+  assert.equal(replaceRes.nextDoc.objects.other_ab, undefined);
+  assert.equal(Object.values(replaceRes.nextDoc.objects).filter((o) => o.artboardId === 'ab_2').length, 5);
+  assert.ok(replaceRes.nextDoc.objects.shape_1); // ab_1 untouched
+  assert.equal(replaceRes.nextDoc.animations.ab_2.durationMs, 3000);
+  assert.equal(replaceRes.nextDoc.animations.ab_2.fps, 60);
+
+  // Animation-only export & legacy import
+  const animOnlyJson = exportAnimationToJson(doc, doc.artboards[0], anim, { includeObjects: false });
+  const animOnlyParsed = parseAndValidateAnimationJson(animOnlyJson);
+  assert.equal(animOnlyParsed.ok, true);
+  assert.equal(animOnlyParsed.bundle.stats.hasObjects, false);
+  const legacyApply = applyAnimationBundleImport(doc, 'ab_1', animOnlyParsed.bundle, { mode: 'merge' });
+  assert.equal(legacyApply.hasObjects, false);
+  assert.equal(legacyApply.matchedTracksCount, 2);
+
+  // Validation rejects invalid / unsafe payloads
+  assert.equal(parseAndValidateAnimationJson('').ok, false);
+  assert.equal(parseAndValidateAnimationJson('{bad').ok, false);
+  assert.equal(parseAndValidateAnimationJson('{"format":"unknown","tracks":{}}').ok, false);
+  const protoCheck = parseAndValidateAnimationJson(
+    '{"format":"illustra-animation-v1","__proto__":{"polluted":true},"animation":{"tracks":{"a":{"opacity":{"keyframes":[{"timeMs":0,"value":1}]}}}}}'
+  );
+  assert.equal(protoCheck.ok, true);
+  assert.equal(({}).polluted, undefined);
+});
+
+test('mp4Muxer produces valid fastStart MP4 (AVCC & Annex-B), H.264 High Profile levels, and 2-20 Mbps bitrate controls', () => {
+  // Bitrate clamping strictly within 2..20 Mbps
+  assert.equal(MIN_BITRATE_MBPS, 2);
+  assert.equal(MAX_BITRATE_MBPS, 20);
+  assert.equal(clampBitrateMbps(0.5), 2);
+  assert.equal(clampBitrateMbps(2), 2);
+  assert.equal(clampBitrateMbps(12.26), 12.5);
+  assert.equal(clampBitrateMbps(50), 20);
+  assert.equal(clampBitrateMbps(Number.NaN), 12);
+  const rec4kUltra = recommendedBitrateMbps(3840, 2160, 60, 'ultra');
+  assert.ok(rec4kUltra >= 2 && rec4kUltra <= 20);
+
+  // H.264 High Profile level progression
+  assert.equal(getH264CodecCandidates(1920, 1080, 30)[0], 'avc1.640028');
+  assert.equal(getH264CodecCandidates(1920, 1080, 60)[0], 'avc1.64002a');
+  assert.equal(getH264CodecCandidates(3840, 2160, 30)[0], 'avc1.640033');
+  assert.equal(getH264CodecCandidates(3840, 2160, 60)[0], 'avc1.640034');
+
+  // Helper to scan top-level MP4 boxes
+  const parseBoxes = (bytes, start = 0, end = bytes.length) => {
+    const dv = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+    const list = [];
+    let pos = start;
+    while (pos + 8 <= end) {
+      const size = dv.getUint32(pos, false);
+      const type = String.fromCharCode(bytes[pos + 4], bytes[pos + 5], bytes[pos + 6], bytes[pos + 7]);
+      if (size < 8 || pos + size > end) break;
+      list.push({ type, offset: pos, size, dataStart: pos + 8 });
+      pos += size;
+    }
+    return list;
+  };
+
+  // Annex-B stream: SPS (type 7) + PPS (type 8) + IDR slice (type 5)
+  const annexBFrame0 = new Uint8Array([
+    0x00, 0x00, 0x00, 0x01, 0x67, 0x64, 0x00, 0x2a, 0xac,
+    0x00, 0x00, 0x00, 0x01, 0x68, 0xee, 0x3c, 0x80,
+    0x00, 0x00, 0x00, 0x01, 0x65, 0x88, 0x84, 0x01, 0x02,
+  ]);
+  const annexBFrame1 = new Uint8Array([
+    0x00, 0x00, 0x00, 0x01, 0x41, 0x9a, 0x24, 0x03,
+  ]);
+  const conv = annexBToAvcc(annexBFrame0);
+  assert.equal(conv.sps.length, 1);
+  assert.equal(conv.pps.length, 1);
+  assert.equal(conv.data.length, 4 + 5); // 4-byte length + 5-byte IDR
+
+  const mp4 = muxMp4Video({
+    width: 1920,
+    height: 1080,
+    fps: 30,
+    durationMs: 2000,
+    chunks: [
+      { data: annexBFrame0, timestampUs: 0, keyFrame: true },
+      { data: annexBFrame1, timestampUs: 33333, keyFrame: false },
+    ],
+  });
+
+  const top = parseBoxes(mp4);
+  assert.deepEqual(top.map((b) => b.type), ['ftyp', 'moov', 'mdat']);
+  const moov = top[1];
+  const mdat = top[2];
+  // fastStart: moov must precede mdat
+  assert.ok(moov.offset < mdat.offset);
+
+  // Verify stco points cleanly at mdat.dataStart and mvhd has exact duration = 2.0s * 90000
+  const moovChildren = parseBoxes(mp4, moov.dataStart, moov.offset + moov.size);
+  const mvhd = moovChildren.find((b) => b.type === 'mvhd');
+  const dv = new DataView(mp4.buffer, mp4.byteOffset, mp4.byteLength);
+  const timescale = dv.getUint32(mvhd.dataStart + 12, false);
+  const duration = dv.getUint32(mvhd.dataStart + 16, false);
+  assert.equal(timescale, 90000);
+  assert.equal(duration, 180000);
+
+  const trak = moovChildren.find((b) => b.type === 'trak');
+  const mdia = parseBoxes(mp4, trak.dataStart, trak.offset + trak.size).find((b) => b.type === 'mdia');
+  const minf = parseBoxes(mp4, mdia.dataStart, mdia.offset + mdia.size).find((b) => b.type === 'minf');
+  const stbl = parseBoxes(mp4, minf.dataStart, minf.offset + minf.size).find((b) => b.type === 'stbl');
+  const stblChildren = parseBoxes(mp4, stbl.dataStart, stbl.offset + stbl.size);
+  const stco = stblChildren.find((b) => b.type === 'stco');
+  const stcoOffset = dv.getUint32(stco.dataStart + 8, false);
+  assert.equal(stcoOffset, mdat.dataStart);
+  const stsz = stblChildren.find((b) => b.type === 'stsz');
+  const sampleCount = dv.getUint32(stsz.dataStart + 8, false);
+  assert.equal(sampleCount, 2);
+});
+
+test('mp4Muxer preserves 256-511 byte AVCC frames (0x00 00 01 XX), handles B-frame ctts/elst, and writes GOP chunks', () => {
+  const parseBoxes = (bytes, start = 0, end = bytes.length) => {
+    const dv = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+    const list = [];
+    let pos = start;
+    while (pos + 8 <= end) {
+      const size = dv.getUint32(pos, false);
+      const type = String.fromCharCode(bytes[pos + 4], bytes[pos + 5], bytes[pos + 6], bytes[pos + 7]);
+      if (size < 8 || pos + size > end) break;
+      list.push({ type, offset: pos, size, dataStart: pos + 8 });
+      pos += size;
+    }
+    return list;
+  };
+
+  // Minimal valid avcC description (lengthSizeMinusOne = 3 => 4-byte lengths)
+  const avcC = new Uint8Array([
+    0x01, 0x64, 0x00, 0x28, 0xff, 0xe1,
+    0x00, 0x05, 0x67, 0x64, 0x00, 0x28, 0xac,
+    0x01,
+    0x00, 0x04, 0x68, 0xee, 0x3c, 0x80,
+  ]);
+
+  // 300-byte AVCC frame: length header is 0x00 0x00 0x01 0x28 (= 296 bytes)!
+  // Previously isAnnexB() falsely matched `00 00 01` and destroyed this entire frame.
+  const trickyAvccPFrame = new Uint8Array(300);
+  trickyAvccPFrame[0] = 0x00;
+  trickyAvccPFrame[1] = 0x00;
+  trickyAvccPFrame[2] = 0x01;
+  trickyAvccPFrame[3] = 0x28; // 0x128 = 296 bytes
+  trickyAvccPFrame[4] = 0x41; // non-IDR slice, forbidden_zero_bit = 0
+  for (let i = 5; i < trickyAvccPFrame.length; i++) trickyAvccPFrame[i] = i & 0xff;
+  assert.equal(isValidAvccSample(trickyAvccPFrame, 4), true);
+
+  // IDR frame (12 bytes: len=8 + 0x65...)
+  const idrFrame = new Uint8Array([0x00, 0x00, 0x00, 0x08, 0x65, 0x88, 0x84, 0x01, 0x02, 0x03, 0x04, 0x05]);
+  assert.equal(isValidAvccSample(idrFrame, 4), true);
+
+  // Emit out-of-order PTS simulating H.264 High Profile B-frames + second GOP keyframe
+  const mp4 = muxMp4Video({
+    width: 1920,
+    height: 1080,
+    fps: 30,
+    durationMs: 200,
+    avcDescription: avcC,
+    colorSpace: { primaries: 'bt709', transfer: 'bt709', matrix: 'bt709', fullRange: false },
+    chunks: [
+      { data: idrFrame, timestampUs: 0, keyFrame: true },
+      { data: trickyAvccPFrame, timestampUs: 100000, keyFrame: false }, // P-frame ahead (B-frame reorder!)
+      { data: trickyAvccPFrame, timestampUs: 33333, keyFrame: false },  // B-frame
+      { data: trickyAvccPFrame, timestampUs: 66666, keyFrame: false },  // B-frame
+      { data: idrFrame, timestampUs: 133333, keyFrame: true },          // 2nd GOP chunk
+    ],
+  });
+
+  const dv = new DataView(mp4.buffer, mp4.byteOffset, mp4.byteLength);
+  const top = parseBoxes(mp4);
+  const moov = top.find((b) => b.type === 'moov');
+  const mdat = top.find((b) => b.type === 'mdat');
+  assert.ok(moov && mdat);
+
+  // Verify the 300-byte AVCC frame inside mdat is intact byte-for-byte
+  const frame1Start = mdat.dataStart + idrFrame.length;
+  assert.deepEqual(mp4.subarray(frame1Start, frame1Start + trickyAvccPFrame.length), trickyAvccPFrame);
+
+  // Verify ctts + edts exist for B-frame reorder and 2 GOP chunks exist in stco
+  const trak = parseBoxes(mp4, moov.dataStart, moov.offset + moov.size).find((b) => b.type === 'trak');
+  const trakChildren = parseBoxes(mp4, trak.dataStart, trak.offset + trak.size);
+  assert.ok(trakChildren.some((b) => b.type === 'edts'));
+  const mdia = trakChildren.find((b) => b.type === 'mdia');
+  const minf = parseBoxes(mp4, mdia.dataStart, mdia.offset + mdia.size).find((b) => b.type === 'minf');
+  const stbl = parseBoxes(mp4, minf.dataStart, minf.offset + minf.size).find((b) => b.type === 'stbl');
+  const stblChildren = parseBoxes(mp4, stbl.dataStart, stbl.offset + stbl.size);
+  assert.ok(stblChildren.some((b) => b.type === 'ctts'));
+  const stco = stblChildren.find((b) => b.type === 'stco');
+  assert.equal(dv.getUint32(stco.dataStart + 4, false), 2); // 2 GOP chunks
+  assert.equal(dv.getUint32(stco.dataStart + 8, false), mdat.dataStart);
+  assert.equal(dv.getUint32(stco.dataStart + 12, false), mdat.dataStart + idrFrame.length + trickyAvccPFrame.length * 3);
+});
+
+

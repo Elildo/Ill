@@ -162,7 +162,7 @@ function getAncestorSig(doc, obj) {
   let guard = 0;
   while (cur && guard++ < 16) {
     const tr = cur.transform || {};
-    parts.push(`${cur.id}:${tr.x ?? 0},${tr.y ?? 0},${tr.width ?? 0},${tr.height ?? 0},${tr.rotation ?? 0},${tr.skewX ?? 0},${tr.skewY ?? 0},${tr.flipX ? 1 : 0},${tr.flipY ? 1 : 0}`);
+    parts.push(`${cur.id}:${tr.x ?? 0},${tr.y ?? 0},${tr.width ?? 0},${tr.height ?? 0},${tr.rotation ?? 0},${tr.skewX ?? 0},${tr.skewY ?? 0},${tr.scaleX ?? 1},${tr.scaleY ?? 1},${tr.flipX ? 1 : 0},${tr.flipY ? 1 : 0}`);
     cur = cur.parentId ? doc?.objects?.[cur.parentId] : null;
   }
   return parts.join('^');

@@ -12,17 +12,26 @@ import { syncAdgsReferenceOnInsert, syncAdgsReferenceOnRemove } from '../adgs/ad
 
 /**
  * Transform-aware coordinate conversions between object-local space and document-world space.
- * Respects x, y, width, height, rotation around pivot, skewX/skewY around pivot, and flipX/flipY.
+ * Respects x, y, width, height, rotation around pivot, skewX/skewY around pivot, scaleX/scaleY around pivot, and flipX/flipY.
  */
 export function localToWorld(obj, pt) {
   if (!obj?.transform || !pt) return { x: pt?.x || 0, y: pt?.y || 0 };
   const tr = obj.transform;
-  const w = tr.width || 0;
-  const h = tr.height || 0;
+  const w = Number(tr.width) || 0;
+  const h = Number(tr.height) || 0;
+  const sx = Number.isFinite(Number(tr.scaleX)) ? Number(tr.scaleX) : 1;
+  const sy = Number.isFinite(Number(tr.scaleY)) ? Number(tr.scaleY) : 1;
+  const hasScale = Math.abs(sx - 1) > 1e-8 || Math.abs(sy - 1) > 1e-8;
   let lx = tr.flipX ? w - pt.x : pt.x;
   let ly = tr.flipY ? h - pt.y : pt.y;
-  const px = w * (tr.pivotX ?? 0.5);
-  const py = h * (tr.pivotY ?? 0.5);
+  const pivotX = Number.isFinite(Number(tr.pivotX)) ? Number(tr.pivotX) : 0.5;
+  const pivotY = Number.isFinite(Number(tr.pivotY)) ? Number(tr.pivotY) : 0.5;
+  const px = w * pivotX;
+  const py = h * pivotY;
+  if (hasScale) {
+    lx = px + (lx - px) * sx;
+    ly = py + (ly - py) * sy;
+  }
   if (tr.skewX || tr.skewY) {
     const tx = Math.tan(((tr.skewX || 0) * Math.PI) / 180);
     const ty = Math.tan(((tr.skewY || 0) * Math.PI) / 180);
@@ -42,17 +51,22 @@ export function localToWorld(obj, pt) {
     lx = px + dx * cos - dy * sin;
     ly = py + dx * sin + dy * cos;
   }
-  return { x: tr.x + lx, y: tr.y + ly };
+  return { x: (Number(tr.x) || 0) + lx, y: (Number(tr.y) || 0) + ly };
 }
 
 export function worldToLocal(obj, pt) {
   const tr = obj.transform;
-  const w = tr.width || 0;
-  const h = tr.height || 0;
-  let lx = pt.x - tr.x;
-  let ly = pt.y - tr.y;
-  const px = w * (tr.pivotX ?? 0.5);
-  const py = h * (tr.pivotY ?? 0.5);
+  const w = Number(tr.width) || 0;
+  const h = Number(tr.height) || 0;
+  const sx = Number.isFinite(Number(tr.scaleX)) ? Number(tr.scaleX) : 1;
+  const sy = Number.isFinite(Number(tr.scaleY)) ? Number(tr.scaleY) : 1;
+  const hasScale = Math.abs(sx - 1) > 1e-8 || Math.abs(sy - 1) > 1e-8;
+  let lx = pt.x - (Number(tr.x) || 0);
+  let ly = pt.y - (Number(tr.y) || 0);
+  const pivotX = Number.isFinite(Number(tr.pivotX)) ? Number(tr.pivotX) : 0.5;
+  const pivotY = Number.isFinite(Number(tr.pivotY)) ? Number(tr.pivotY) : 0.5;
+  const px = w * pivotX;
+  const py = h * pivotY;
   if (tr.rotation) {
     const rad = (-tr.rotation * Math.PI) / 180;
     const cos = Math.cos(rad);
@@ -72,6 +86,10 @@ export function worldToLocal(obj, pt) {
     lx = px + dx1;
     ly = py + dy1;
   }
+  if (hasScale) {
+    lx = px + (Math.abs(sx) > 1e-8 ? (lx - px) / sx : 0);
+    ly = py + (Math.abs(sy) > 1e-8 ? (ly - py) / sy : 0);
+  }
   return {
     x: tr.flipX ? w - lx : lx,
     y: tr.flipY ? h - ly : ly,
@@ -80,7 +98,7 @@ export function worldToLocal(obj, pt) {
 
 /**
  * Re-normalizes object bounding box without displacing unedited vertices in world coordinates.
- * Works across rotations, skew, flips, and multi-subpath compound paths.
+ * Works across rotations, skew, scale, flips, and multi-subpath compound paths.
  */
 export function normalizePathObjectWorld(obj) {
   const subs = getSubpaths(obj);
@@ -96,9 +114,12 @@ export function normalizePathObjectWorld(obj) {
     })),
   }));
 
-  // Compute new unrotated local bounds relative to current rotation/skew/flip frame
+  // Compute new unrotated local bounds relative to current rotation/skew/scale/flip frame
   // so unmoved vertices stay pinned at exact same world coordinates.
-  if (!obj.transform.rotation && !obj.transform.flipX && !obj.transform.flipY && !obj.transform.skewX && !obj.transform.skewY) {
+  const sx = Number.isFinite(Number(obj.transform.scaleX)) ? Number(obj.transform.scaleX) : 1;
+  const sy = Number.isFinite(Number(obj.transform.scaleY)) ? Number(obj.transform.scaleY) : 1;
+  const hasScale = Math.abs(sx - 1) > 1e-4 || Math.abs(sy - 1) > 1e-4;
+  if (!obj.transform.rotation && !obj.transform.flipX && !obj.transform.flipY && !obj.transform.skewX && !obj.transform.skewY && !hasScale) {
     let minX = Infinity, minY = Infinity, maxX = -Infinity, maxY = -Infinity;
     subs.forEach((sp) => {
       sp.anchors.forEach((a) => {

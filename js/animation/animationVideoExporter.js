@@ -11,6 +11,7 @@
 import { evaluateArtboardAtTime } from './animationEngine.js';
 import { createAnimationStage } from './animationStage.js';
 import { muxWebmVideo, patchWebmDurationInPlace } from './webmMuxer.js';
+import { muxMp4Video } from './mp4Muxer.js';
 
 const QUALITY_MULTIPLIERS = {
   standard: 0.08,
@@ -19,6 +20,22 @@ const QUALITY_MULTIPLIERS = {
 };
 
 const FORMAT_CANDIDATES = [
+  {
+    id: 'mp4',
+    label: 'MP4 (H.264 · Altíssima definição)',
+    shortLabel: 'MP4 H.264',
+    ext: 'mp4',
+    supportsAlpha: false,
+    mimes: [
+      'video/mp4;codecs=avc1.640033',
+      'video/mp4;codecs=avc1.64002a',
+      'video/mp4;codecs=avc1.4d0032',
+      'video/mp4;codecs=avc1.42e02a',
+      'video/mp4;codecs=avc1.42E01E',
+      'video/mp4;codecs=h264',
+      'video/mp4',
+    ],
+  },
   {
     id: 'webm-vp9',
     label: 'WebM (VP9 · Alta qualidade)',
@@ -35,21 +52,29 @@ const FORMAT_CANDIDATES = [
     supportsAlpha: true,
     mimes: ['video/webm;codecs=vp8', 'video/webm'],
   },
-  {
-    id: 'mp4',
-    label: 'MP4 (H.264)',
-    shortLabel: 'MP4 H.264',
-    ext: 'mp4',
-    supportsAlpha: false,
-    mimes: ['video/mp4;codecs=avc1.42E01E', 'video/mp4;codecs=h264', 'video/mp4'],
-  },
+];
+
+export const MAX_VIDEO_EXPORT_DIM = 4096;
+export const MAX_VIDEO_BITRATE = 80_000_000;
+export const MIN_BITRATE_MBPS = 2;
+export const MAX_BITRATE_MBPS = 20;
+export const DEFAULT_BITRATE_MBPS = 12;
+
+export const VIDEO_RESOLUTION_OPTIONS = [
+  { id: 'fhd', label: 'Full HD (1080p Real)', shortLabel: 'Full HD', short: 1080, maxLong: 1920, tag: 'fhd' },
+  { id: '2k', label: '2K (1440p QHD Real)', shortLabel: '2K QHD', short: 1440, maxLong: 2560, tag: '2k' },
+  { id: '4k', label: '4K (2160p UHD Real)', shortLabel: '4K UHD', short: 2160, maxLong: 3840, tag: '4k' },
+  { id: 'hd', label: 'HD (720p)', shortLabel: 'HD', short: 720, maxLong: 1280, tag: 'hd' },
+  { id: 'native', label: 'Nativo (1× prancheta)', shortLabel: '1×', scale: 1, tag: '1x' },
+  { id: 'half', label: 'Leve (0.5× prancheta)', shortLabel: '0.5×', scale: 0.5, tag: '0.5x' },
+  { id: '2x', label: 'Dobro (2× prancheta)', shortLabel: '2×', scale: 2, tag: '2x' },
 ];
 
 export const VIDEO_SCALE_OPTIONS = [
   { value: 0.5, label: '0.5× (Leve)' },
   { value: 1, label: '1× (Nativo)' },
   { value: 1.5, label: '1.5× (Nítido)' },
-  { value: 2, label: '2× (HD)' },
+  { value: 2, label: '2× (Dobro)' },
 ];
 
 export const VIDEO_QUALITY_OPTIONS = [
@@ -100,14 +125,15 @@ export function getSupportedVideoFormats() {
         return false;
       }
     });
-    const wcCandidate = webCodecs && (cand.id === 'webm-vp9' || cand.id === 'webm-vp8');
+    const wcCandidate =
+      webCodecs && (cand.id === 'mp4' || cand.id === 'webm-vp9' || cand.id === 'webm-vp8');
     if (supportedMime || wcCandidate) {
       list.push({
         id: cand.id,
         label: cand.label,
         shortLabel: cand.shortLabel,
         ext: cand.ext,
-        mimeType: supportedMime || cand.mimes[0],
+        mimeType: supportedMime || (cand.id === 'mp4' ? 'video/mp4' : cand.mimes[0]),
         supportsAlpha: cand.supportsAlpha,
       });
     }
@@ -137,19 +163,63 @@ export function pickVideoFormat(preferredId = null) {
   return formats[0];
 }
 
+export function getResolutionBadge(width, height) {
+  const shortSide = Math.min(Number(width) || 0, Number(height) || 0);
+  const longSide = Math.max(Number(width) || 0, Number(height) || 0);
+  if (shortSide >= 2160 || longSide >= 3840) return '4K UHD';
+  if (shortSide >= 1440 || longSide >= 2560) return '2K QHD';
+  if (shortSide >= 1080 || longSide >= 1920) return 'Full HD';
+  if (shortSide >= 720 || longSide >= 1280) return 'HD';
+  return 'SD';
+}
+
+export function getResolutionOptionById(id) {
+  return VIDEO_RESOLUTION_OPTIONS.find((opt) => opt.id === id) || null;
+}
+
 /**
  * Ensures even integer dimensions required by H.264/VP8/VP9 encoders.
+ * Accepts either a resolution preset id ('hd' | 'fhd' | '2k' | '4k' | 'native' | 'half' | '2x')
+ * or a numeric scale multiplier relative to the artboard.
+ * Preserves the exact artboard aspect ratio without cropping or distortion.
  */
-export function computeExportDimensions(artboard, scale = 1, maxDim = 2560) {
+export function computeExportDimensions(artboard, scaleOrPreset = 1, maxDim = MAX_VIDEO_EXPORT_DIM) {
   const rawW = Math.max(2, Number(artboard?.width) || 1080);
   const rawH = Math.max(2, Number(artboard?.height) || 1080);
-  const safeScale = Math.max(0.25, Math.min(3, Number(scale) || 1));
+  const safeMax = Math.max(2, Math.min(MAX_VIDEO_EXPORT_DIM, Number(maxDim) || MAX_VIDEO_EXPORT_DIM));
 
-  let w = rawW * safeScale;
-  let h = rawH * safeScale;
+  let w = rawW;
+  let h = rawH;
+  const preset = typeof scaleOrPreset === 'string' ? getResolutionOptionById(scaleOrPreset) : null;
+
+  if (preset && preset.short && preset.maxLong) {
+    const aspect = rawW / rawH;
+    const capLong = Math.min(preset.maxLong, safeMax);
+    if (rawW >= rawH) {
+      h = preset.short;
+      w = h * aspect;
+      if (w > capLong) {
+        w = capLong;
+        h = w / aspect;
+      }
+    } else {
+      w = preset.short;
+      h = w / aspect;
+      if (h > capLong) {
+        h = capLong;
+        w = h * aspect;
+      }
+    }
+  } else {
+    const rawScale = preset && Number.isFinite(preset.scale) ? preset.scale : Number(scaleOrPreset);
+    const safeScale = Math.max(0.25, Math.min(4, Number.isFinite(rawScale) && rawScale > 0 ? rawScale : 1));
+    w = rawW * safeScale;
+    h = rawH * safeScale;
+  }
+
   const peak = Math.max(w, h);
-  if (peak > maxDim) {
-    const factor = maxDim / peak;
+  if (peak > safeMax) {
+    const factor = safeMax / peak;
     w *= factor;
     h *= factor;
   }
@@ -159,12 +229,24 @@ export function computeExportDimensions(artboard, scale = 1, maxDim = 2560) {
   return { width: evenW, height: evenH };
 }
 
+export function clampBitrateMbps(value) {
+  const n = Number(value);
+  if (!Number.isFinite(n)) return DEFAULT_BITRATE_MBPS;
+  const clamped = Math.max(MIN_BITRATE_MBPS, Math.min(MAX_BITRATE_MBPS, n));
+  return Math.round(clamped * 2) / 2;
+}
+
+export function recommendedBitrateMbps(width, height, fps = 30, quality = 'high') {
+  const bps = computeVideoBitrate(width, height, fps, quality);
+  return clampBitrateMbps(bps / 1_000_000);
+}
+
 export function computeVideoBitrate(width, height, fps = 30, quality = 'high') {
   const mult = QUALITY_MULTIPLIERS[quality] || QUALITY_MULTIPLIERS.high;
   const pixels = Math.max(1, Number(width) * Number(height));
   const safeFps = Math.max(10, Math.min(60, Number(fps) || 30));
   const raw = Math.round(pixels * safeFps * mult);
-  return Math.max(800_000, Math.min(20_000_000, raw));
+  return Math.max(800_000, Math.min(MAX_VIDEO_BITRATE, raw));
 }
 
 /**
@@ -265,8 +347,28 @@ function canvasToBlobAsync(canvas, mime, quality) {
     try {
       canvas.toBlob(
         (blob) => {
-          if (blob) resolve(blob);
-          else reject(new Error('Falha ao armazenar quadro em memória.'));
+          if (blob && blob.size > 0) {
+            resolve(blob);
+            return;
+          }
+          // Fallback for Android WebViews where image/webp encoding may return null
+          if (mime === 'image/webp') {
+            try {
+              canvas.toBlob(
+                (jpegBlob) => {
+                  if (jpegBlob && jpegBlob.size > 0) resolve(jpegBlob);
+                  else reject(new Error('Falha ao armazenar quadro em memória.'));
+                },
+                'image/jpeg',
+                0.94
+              );
+              return;
+            } catch (fallbackErr) {
+              reject(fallbackErr);
+              return;
+            }
+          }
+          reject(new Error('Falha ao armazenar quadro em memória.'));
         },
         mime,
         quality
@@ -319,57 +421,170 @@ function createMediaRecorderSafe(stream, mimeType, bitrate) {
   throw lastErr || new Error('MediaRecorder não pôde ser inicializado neste navegador.');
 }
 
-function getVp9CodecString(width, height, fps) {
+export function getH264CodecCandidates(width, height, fps) {
   const pixels = width * height;
-  if (pixels <= 921_600 && fps <= 30) return 'vp09.00.31.08';
-  if (pixels <= 2_211_840 && fps <= 60) return 'vp09.00.41.08';
-  return 'vp09.00.51.08';
+  if (pixels > 3_686_400) {
+    // 2K+ / 4K UHD (High -> Main -> Baseline at Levels 5.2 / 5.1)
+    return fps > 30
+      ? ['avc1.640034', 'avc1.640033', 'avc1.4d0034', 'avc1.4d0033', 'avc1.42e033']
+      : ['avc1.640033', 'avc1.640034', 'avc1.4d0033', 'avc1.4d0032', 'avc1.42e033'];
+  }
+  if (pixels > 2_073_600) {
+    // 2K QHD (Level 5.0 / 5.1 / 5.2)
+    return fps > 30
+      ? ['avc1.640033', 'avc1.640032', 'avc1.4d0033', 'avc1.4d0032', 'avc1.42e032']
+      : ['avc1.640032', 'avc1.640033', 'avc1.4d0032', 'avc1.64002a', 'avc1.42e032'];
+  }
+  if (pixels > 921_600) {
+    // Full HD 1080p (Level 4.2 for 60fps, 4.0/4.1 for 30fps)
+    return fps > 30
+      ? ['avc1.64002a', 'avc1.640032', 'avc1.4d002a', 'avc1.42e02a']
+      : ['avc1.640028', 'avc1.64002a', 'avc1.4d0028', 'avc1.4d002a', 'avc1.42e028'];
+  }
+  // HD 720p and below
+  return fps > 30
+    ? ['avc1.640020', 'avc1.640028', 'avc1.4d0020', 'avc1.42e020']
+    : ['avc1.64001f', 'avc1.640028', 'avc1.4d001f', 'avc1.42e01f', 'avc1.42e01e'];
 }
 
-async function resolveWebCodecsConfig(formatId, width, height, fps, bitrate) {
-  if (!hasWebCodecsSupport()) return null;
-  if (formatId !== 'webm-vp9' && formatId !== 'webm-vp8' && formatId !== 'webm-auto') {
-    return null;
+export function getVp9CodecString(width, height, fps) {
+  const pixels = width * height;
+  if (pixels <= 921_600 && fps <= 30) return 'vp09.00.31.08'; // 720p30
+  if (pixels <= 2_211_840 && fps <= 60) return 'vp09.00.41.08'; // 1080p60
+  if (pixels <= 3_686_400 && fps <= 30) return 'vp09.00.50.08'; // 2K30
+  if (pixels <= 8_847_360 && fps <= 30) return 'vp09.00.51.08'; // 4K30
+  if (pixels <= 8_847_360 && fps <= 60) return 'vp09.00.52.08'; // 4K60
+  return 'vp09.00.60.08'; // 4K+ / high bitrate
+}
+
+async function resolveWebCodecsCandidates(formatId, width, height, fps, bitrate) {
+  if (!hasWebCodecsSupport()) return [];
+  if (
+    formatId !== 'mp4' &&
+    formatId !== 'webm-vp9' &&
+    formatId !== 'webm-vp8' &&
+    formatId !== 'webm-auto'
+  ) {
+    return [];
   }
 
-  const vp9Str = getVp9CodecString(width, height, fps);
-  const candidates =
-    formatId === 'webm-vp8'
-      ? [{ codec: 'vp8', muxCodec: 'V_VP8', mimeType: 'video/webm;codecs=vp8' }]
-      : [
-          { codec: vp9Str, muxCodec: 'V_VP9', mimeType: 'video/webm;codecs=vp9' },
-          { codec: 'vp09.00.41.08', muxCodec: 'V_VP9', mimeType: 'video/webm;codecs=vp9' },
-          { codec: 'vp09.00.51.08', muxCodec: 'V_VP9', mimeType: 'video/webm;codecs=vp9' },
-          { codec: 'vp8', muxCodec: 'V_VP8', mimeType: 'video/webm;codecs=vp8' },
-        ];
+  let candidates;
+  if (formatId === 'mp4') {
+    const h264List = getH264CodecCandidates(width, height, fps);
+    candidates = h264List.map((codec) => ({
+      codec,
+      container: 'mp4',
+      muxCodec: 'AVC1',
+      mimeType: 'video/mp4',
+      extra: { avc: { format: 'avc' } },
+    }));
+  } else if (formatId === 'webm-vp8') {
+    candidates = [
+      { codec: 'vp8', container: 'webm', muxCodec: 'V_VP8', mimeType: 'video/webm;codecs=vp8' },
+    ];
+  } else {
+    const vp9Str = getVp9CodecString(width, height, fps);
+    candidates = [
+      { codec: vp9Str, container: 'webm', muxCodec: 'V_VP9', mimeType: 'video/webm;codecs=vp9' },
+      { codec: 'vp09.00.52.08', container: 'webm', muxCodec: 'V_VP9', mimeType: 'video/webm;codecs=vp9' },
+      { codec: 'vp09.00.51.08', container: 'webm', muxCodec: 'V_VP9', mimeType: 'video/webm;codecs=vp9' },
+      { codec: 'vp09.00.50.08', container: 'webm', muxCodec: 'V_VP9', mimeType: 'video/webm;codecs=vp9' },
+      { codec: 'vp09.00.41.08', container: 'webm', muxCodec: 'V_VP9', mimeType: 'video/webm;codecs=vp9' },
+      { codec: 'vp8', container: 'webm', muxCodec: 'V_VP8', mimeType: 'video/webm;codecs=vp8' },
+    ];
+  }
 
-  const hwModes = ['no-preference', 'prefer-software'];
+  const uniqueCandidates = [];
+  const seen = new Set();
   for (let i = 0; i < candidates.length; i++) {
-    const c = candidates[i];
-    for (let j = 0; j < hwModes.length; j++) {
-      const cfg = {
-        codec: c.codec,
-        width,
-        height,
-        bitrate,
-        framerate: fps,
-        hardwareAcceleration: hwModes[j],
-      };
-      try {
-        const support = await window.VideoEncoder.isConfigSupported(cfg);
-        if (support?.supported) {
-          return {
-            encoderConfig: support.config || cfg,
-            muxCodec: c.muxCodec,
-            mimeType: c.mimeType,
-          };
-        }
-      } catch {
-        // try next config
-      }
+    if (!seen.has(candidates[i].codec)) {
+      seen.add(candidates[i].codec);
+      uniqueCandidates.push(candidates[i]);
     }
   }
-  return null;
+
+  const bitrateAttempts = bitrate > 45_000_000 ? [bitrate, 45_000_000] : [bitrate];
+  // Prefer software encoding first for MP4/VP9 at high quality if hardware is unstable;
+  // check no-preference and prefer-software so callers can retry on failure.
+  const hwModes = ['prefer-software', 'no-preference'];
+  const verified = [];
+  const verifiedKeys = new Set();
+
+  for (let b = 0; b < bitrateAttempts.length; b++) {
+    const br = bitrateAttempts[b];
+    for (let i = 0; i < uniqueCandidates.length; i++) {
+      const c = uniqueCandidates[i];
+      for (let j = 0; j < hwModes.length; j++) {
+        const hw = hwModes[j];
+        const vKey = `${c.codec}|${hw}|${br}`;
+        if (verifiedKeys.has(vKey)) continue;
+        const cfg = {
+          codec: c.codec,
+          width,
+          height,
+          bitrate: br,
+          framerate: fps,
+          latencyMode: 'quality',
+          bitrateMode: 'variable',
+          hardwareAcceleration: hw,
+          ...(c.extra || {}),
+        };
+        try {
+          const support = await window.VideoEncoder.isConfigSupported(cfg);
+          const resolvedCfg = support?.config || cfg;
+          const exactDims =
+            (!resolvedCfg.width || resolvedCfg.width === width) &&
+            (!resolvedCfg.height || resolvedCfg.height === height);
+          if (support?.supported && exactDims) {
+            verifiedKeys.add(vKey);
+            verified.push({
+              encoderConfig: resolvedCfg,
+              container: c.container,
+              muxCodec: c.muxCodec,
+              mimeType: c.mimeType,
+              codecLabel: c.codec,
+              hwMode: hw,
+            });
+            continue;
+          }
+        } catch {
+          // retry without optional bitrateMode/latencyMode for older Android WebViews
+        }
+        const basicCfg = {
+          codec: c.codec,
+          width,
+          height,
+          bitrate: br,
+          framerate: fps,
+          hardwareAcceleration: hw,
+          ...(c.extra || {}),
+        };
+        try {
+          const support = await window.VideoEncoder.isConfigSupported(basicCfg);
+          const resolvedCfg = support?.config || basicCfg;
+          const exactDims =
+            (!resolvedCfg.width || resolvedCfg.width === width) &&
+            (!resolvedCfg.height || resolvedCfg.height === height);
+          if (support?.supported && exactDims) {
+            verifiedKeys.add(vKey);
+            verified.push({
+              encoderConfig: resolvedCfg,
+              container: c.container,
+              muxCodec: c.muxCodec,
+              mimeType: c.mimeType,
+              codecLabel: c.codec,
+              hwMode: hw,
+            });
+          }
+        } catch {
+          // try next config
+        }
+      }
+    }
+    if (verified.length > 0) break;
+  }
+
+  return verified;
 }
 
 async function encodeWithWebCodecs({
@@ -386,18 +601,39 @@ async function encodeWithWebCodecs({
   startWall,
 }) {
   const totalFrames = frameTimes.length;
-  const keyframeInterval = Math.max(15, Math.round(safeFps * 2));
+  // Tight GOP (1 second) improves high-motion quality & instant seeking, prevents drift
+  const keyframeInterval = Math.max(15, Math.round(safeFps));
   const encodedChunks = [];
+  let avcDescription = null;
+  let decoderColorSpace = null;
   let encoderError = null;
 
   const encoder = new window.VideoEncoder({
-    output: (chunk) => {
+    output: (chunk, metadata) => {
       try {
+        if (metadata?.decoderConfig) {
+          if (metadata.decoderConfig.description && !avcDescription) {
+            const desc = metadata.decoderConfig.description;
+            avcDescription = desc instanceof Uint8Array
+              ? new Uint8Array(desc)
+              : new Uint8Array(desc.slice ? desc.slice(0) : desc);
+          }
+          if (metadata.decoderConfig.colorSpace && !decoderColorSpace) {
+            const cs = metadata.decoderConfig.colorSpace;
+            decoderColorSpace = {
+              primaries: cs.primaries,
+              transfer: cs.transfer,
+              matrix: cs.matrix,
+              fullRange: Boolean(cs.fullRange),
+            };
+          }
+        }
         const buf = new Uint8Array(chunk.byteLength);
         chunk.copyTo(buf);
         encodedChunks.push({
           data: buf,
           timestampUs: Number.isFinite(chunk.timestamp) ? chunk.timestamp : 0,
+          durationUs: Number.isFinite(chunk.duration) ? chunk.duration : undefined,
           keyFrame: chunk.type === 'key',
         });
       } catch (err) {
@@ -411,33 +647,56 @@ async function encodeWithWebCodecs({
 
   try {
     encoder.configure(wcChoice.encoderConfig);
+    const maxQueue = width * height >= 2_073_600 ? 2 : 4;
 
     for (let i = 0; i < totalFrames; i++) {
       if (signal?.aborted) {
         throw new DOMException('Exportação cancelada.', 'AbortError');
       }
       if (encoderError) throw encoderError;
+      if (encoder.state !== 'configured') {
+        throw new Error('O codificador de vídeo foi encerrado inesperadamente.');
+      }
 
       await drawCompositeFrameAt(frameTimes[i]);
 
-      while (encoder.encodeQueueSize > 8) {
+      while (encoder.encodeQueueSize > maxQueue) {
         if (signal?.aborted) throw new DOMException('Exportação cancelada.', 'AbortError');
         if (encoderError) throw encoderError;
-        await sleepMs(8);
+        await sleepMs(6);
       }
 
       const tsUs = Math.round((i * expectedDurationMs * 1000) / totalFrames);
       const nextTsUs = Math.round(((i + 1) * expectedDurationMs * 1000) / totalFrames);
       const durUs = Math.max(1, nextTsUs - tsUs);
 
-      const frame = new window.VideoFrame(exportCanvas, {
-        timestamp: tsUs,
-        duration: durUs,
-      });
+      // Snapshot via ImageBitmap so the encoder receives an immutable copy of the frame.
+      // Avoid { premultiplyAlpha: 'none' } which triggers color/stride glitches in Chromium H.264 encoders.
+      let bitmap = null;
+      let frame = null;
       try {
+        if (typeof createImageBitmap === 'function') {
+          bitmap = await createImageBitmap(exportCanvas);
+          frame = new window.VideoFrame(bitmap, {
+            timestamp: tsUs,
+            duration: durUs,
+            alpha: 'discard',
+          });
+        } else {
+          frame = new window.VideoFrame(exportCanvas, {
+            timestamp: tsUs,
+            duration: durUs,
+            alpha: 'discard',
+          });
+        }
         encoder.encode(frame, { keyFrame: i === 0 || i % keyframeInterval === 0 });
       } finally {
-        frame.close();
+        if (frame) {
+          try { frame.close(); } catch { /* noop */ }
+        }
+        if (bitmap) {
+          try { bitmap.close(); } catch { /* noop */ }
+        }
       }
 
       const pct = Math.min(95, Math.round(((i + 1) / totalFrames) * 95));
@@ -468,6 +727,29 @@ async function encodeWithWebCodecs({
     }
   }
 
+  if (wcChoice.container === 'mp4') {
+    const mp4Bytes = muxMp4Video({
+      width,
+      height,
+      fps: safeFps,
+      durationMs: expectedDurationMs,
+      avcDescription,
+      colorSpace: decoderColorSpace,
+      chunks: encodedChunks,
+    });
+    const blob = new Blob([mp4Bytes], { type: 'video/mp4' });
+    if (blob.size === 0) {
+      throw new Error('O arquivo MP4 gerado está vazio.');
+    }
+    return {
+      blob,
+      mimeType: 'video/mp4',
+      ext: 'mp4',
+      codec: wcChoice.codecLabel,
+      engine: wcChoice.hwMode === 'prefer-software' ? 'webcodecs-sw' : 'webcodecs-hw',
+    };
+  }
+
   const webmBytes = muxWebmVideo({
     width,
     height,
@@ -486,6 +768,8 @@ async function encodeWithWebCodecs({
     blob,
     mimeType: wcChoice.mimeType,
     ext: 'webm',
+    codec: wcChoice.codecLabel,
+    engine: wcChoice.hwMode === 'prefer-software' ? 'webcodecs-sw' : 'webcodecs-hw',
   };
 }
 
@@ -571,17 +855,22 @@ async function encodeWithPacedMediaRecorder({
       }
     };
     const drawStoredFrame = async (idx) => {
-      ctx.clearRect(0, 0, width, height);
+      // CRITICAL: decode/resolve frame BEFORE touching exportCanvas so opaque alpha:false
+      // canvases never expose a cleared solid-black frame during async decode awaits.
+      let frameSource = null;
       if (useBitmaps) {
-        const bmp = storedFrames[idx];
-        if (bmp) ctx.drawImage(bmp, 0, 0, width, height);
+        frameSource = storedFrames[idx] || null;
       } else {
         preloadAhead(idx);
-        const img = await decodedWindow.get(idx);
-        if (img) ctx.drawImage(img, 0, 0, width, height);
+        frameSource = await decodedWindow.get(idx);
         decodedWindow.delete(idx);
         preloadAhead(idx + 1);
       }
+      if (!frameSource) return;
+      if (useAlpha) {
+        ctx.clearRect(0, 0, width, height);
+      }
+      ctx.drawImage(frameSource, 0, 0, width, height);
     };
 
     // Draw frame 0 before starting MediaRecorder
@@ -694,6 +983,8 @@ async function encodeWithPacedMediaRecorder({
       blob,
       mimeType: finalMime,
       ext: realExt,
+      codec: finalMime,
+      engine: 'mediarecorder',
     };
   } finally {
     if (stream) {
@@ -714,9 +1005,11 @@ export async function exportAnimationToVideo({
   artboard,
   anim,
   lgRenderMode = 'auto',
+  resolution = null,
   scale = 1,
   fps = 30,
   quality = 'high',
+  bitrateMbps = null,
   formatId = null,
   cycles = 1,
   transparent = false,
@@ -738,21 +1031,32 @@ export async function exportAnimationToVideo({
   const safeFps = Math.max(12, Math.min(60, Number(fps) || Number(anim.fps) || 30));
   const safeCycles = anim.pingPong ? Math.max(2, Math.round(Number(cycles) || 2)) : Math.max(1, Math.round(Number(cycles) || 1));
   const expectedDurationMs = Math.max(100, Math.round((Number(anim.durationMs) || 4000) * safeCycles));
-  const { width, height } = computeExportDimensions(artboard, scale);
+  const { width, height } = computeExportDimensions(artboard, resolution || scale, MAX_VIDEO_EXPORT_DIM);
+  const resolutionLabel = getResolutionBadge(width, height);
   const useAlpha = Boolean(transparent && format.supportsAlpha);
-  const bitrate = computeVideoBitrate(width, height, safeFps, quality);
+  const bitrate =
+    bitrateMbps !== null && bitrateMbps !== undefined && Number.isFinite(Number(bitrateMbps))
+      ? Math.round(clampBitrateMbps(bitrateMbps) * 1_000_000)
+      : computeVideoBitrate(width, height, safeFps, quality);
   const frameTimes = buildFrameTimeline(anim.durationMs, safeFps, {
     pingPong: Boolean(anim.pingPong),
     cycles: safeCycles,
   });
   const totalFrames = frameTimes.length;
 
-  // Target output canvas
+  // Target output canvas (receives ONLY completed, atomically blitted frames)
   const exportCanvas = document.createElement('canvas');
   exportCanvas.width = width;
   exportCanvas.height = height;
   const ctx = exportCanvas.getContext('2d', { alpha: useAlpha });
   if (!ctx) throw new Error('Não foi possível criar o canvas de exportação.');
+
+  // Offscreen double-buffer staging canvas so async SVG/WebGL draws never expose blank/black frames
+  const stagingCanvas = document.createElement('canvas');
+  stagingCanvas.width = width;
+  stagingCanvas.height = height;
+  const stagingCtx = stagingCanvas.getContext('2d', { alpha: useAlpha });
+  if (!stagingCtx) throw new Error('Não foi possível criar o buffer auxiliar de exportação.');
 
   // Reusable synchronous snapshot canvas for WebGL2/Canvas2D Liquid Glass buffer safety
   const gpuSnapCanvas = document.createElement('canvas');
@@ -760,12 +1064,14 @@ export async function exportAnimationToVideo({
   gpuSnapCanvas.height = height;
   const gpuSnapCtx = gpuSnapCanvas.getContext('2d', { alpha: true });
 
-  // Hidden full-resolution offscreen stage so mobile previews still export crisp HD frames
+  // Hidden full-resolution offscreen stage so mobile/desktop previews export real 1080p/2K/4K frames
   const host = document.createElement('div');
   host.setAttribute('aria-hidden', 'true');
-  host.style.cssText = `position:fixed;left:-10000px;top:0;width:${width}px;height:${height}px;overflow:hidden;pointer-events:none;visibility:hidden;z-index:-1;`;
+  host.style.cssText = `position:fixed;left:-10000px;top:0;width:${width}px;height:${height}px;overflow:hidden;pointer-events:none;opacity:0;z-index:-1;`;
   const offscreenStage = createAnimationStage({
     lgRenderMode: lgRenderMode || 'auto',
+    qualityLevel: 'export',
+    exportSize: { width, height },
     onSelectObject: () => {},
   });
   offscreenStage.el.style.width = `${width}px`;
@@ -794,7 +1100,7 @@ export async function exportAnimationToVideo({
     let hasGpuSnapshot = false;
 
     if (snap.hasGpuGlass && snap.gpuCanvas && gpuSnapCtx) {
-      await snap.awaitBackdropReady(140);
+      await snap.awaitBackdropReady(3000);
       snap.redrawGpu?.();
       try {
         gpuSnapCtx.clearRect(0, 0, width, height);
@@ -812,27 +1118,34 @@ export async function exportAnimationToVideo({
       ? await serializeSvgToImage(snap.upperSvg, width, height, { transparent: true })
       : null;
 
-    ctx.clearRect(0, 0, width, height);
-    if (!useAlpha) {
-      ctx.fillStyle = artboard.background || '#FFFFFF';
-      ctx.fillRect(0, 0, width, height);
+    // Compose completely on stagingCanvas first
+    if (useAlpha) {
+      stagingCtx.clearRect(0, 0, width, height);
+    } else {
+      stagingCtx.fillStyle = artboard.background || '#FFFFFF';
+      stagingCtx.fillRect(0, 0, width, height);
     }
-    ctx.drawImage(baseImg, 0, 0, width, height);
-    if (hasGpuSnapshot) ctx.drawImage(gpuSnapCanvas, 0, 0, width, height);
-    if (upperImg) ctx.drawImage(upperImg, 0, 0, width, height);
+    stagingCtx.drawImage(baseImg, 0, 0, width, height);
+    if (hasGpuSnapshot) stagingCtx.drawImage(gpuSnapCanvas, 0, 0, width, height);
+    if (upperImg) stagingCtx.drawImage(upperImg, 0, 0, width, height);
+
+    // Atomic blit to exportCanvas (no clearRect gap on opaque video exports)
+    if (useAlpha) ctx.clearRect(0, 0, width, height);
+    ctx.drawImage(stagingCanvas, 0, 0, width, height);
   }
 
   try {
     onProgress?.({ phase: 'preparing', frame: 0, totalFrames, percent: 0, elapsedMs: 0 });
 
-    // Primary path: WebCodecs VideoEncoder + pure-JS WebM muxer (exact timestamps, zero wall-clock drift)
+    // Primary path: WebCodecs VideoEncoder + pure-JS MP4 (H.264) or WebM (VP9/VP8) muxer
+    // Exact frame timestamps, zero wall-clock drift, zero black flicker, software retry fallback.
     let encoded = null;
     if (!useAlpha) {
-      const wcChoice = await resolveWebCodecsConfig(format.id, width, height, safeFps, bitrate);
-      if (wcChoice) {
+      const wcChoices = await resolveWebCodecsCandidates(format.id, width, height, safeFps, bitrate);
+      for (let i = 0; i < wcChoices.length; i++) {
         try {
           encoded = await encodeWithWebCodecs({
-            wcChoice,
+            wcChoice: wcChoices[i],
             exportCanvas,
             frameTimes,
             expectedDurationMs,
@@ -844,9 +1157,10 @@ export async function exportAnimationToVideo({
             onProgress,
             startWall,
           });
+          if (encoded) break;
         } catch (err) {
           if (err?.name === 'AbortError') throw err;
-          encoded = null; // Fall back cleanly to paced MediaRecorder
+          encoded = null; // Retry next verified codec / hwMode candidate
         }
       }
     }
@@ -882,12 +1196,16 @@ export async function exportAnimationToVideo({
       blob: encoded.blob,
       mimeType: encoded.mimeType,
       ext: encoded.ext,
+      codec: encoded.codec || '',
+      engine: encoded.engine || '',
       width,
       height,
+      resolutionLabel,
       fps: safeFps,
       durationMs: expectedDurationMs,
       frameCount: totalFrames,
       sizeBytes: encoded.blob.size,
+      bitrate,
     };
   } finally {
     cleanup();

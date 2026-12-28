@@ -73,10 +73,16 @@ export function buildObjectAffineMatrix(obj, offsetX = 0, offsetY = 0) {
   const rotation = Number(tr.rotation) || 0;
   const skewX = Number(tr.skewX) || 0;
   const skewY = Number(tr.skewY) || 0;
+  const sx = Number.isFinite(Number(tr.scaleX)) ? Number(tr.scaleX) : 1;
+  const sy = Number.isFinite(Number(tr.scaleY)) ? Number(tr.scaleY) : 1;
+  const hasSkew = Math.abs(skewX) > 1e-6 || Math.abs(skewY) > 1e-6;
+  const hasScale = Math.abs(sx - 1) > 1e-6 || Math.abs(sy - 1) > 1e-6;
   const flipX = Boolean(tr.flipX);
   const flipY = Boolean(tr.flipY);
-  const px = w * (tr.pivotX ?? 0.5);
-  const py = h * (tr.pivotY ?? 0.5);
+  const pivotXNorm = Number.isFinite(Number(tr.pivotX)) ? Number(tr.pivotX) : 0.5;
+  const pivotYNorm = Number.isFinite(Number(tr.pivotY)) ? Number(tr.pivotY) : 0.5;
+  const px = w * pivotXNorm;
+  const py = h * pivotYNorm;
 
   let m = matTranslate(relX, relY);
   if (Math.abs(rotation) > 1e-6) {
@@ -84,9 +90,14 @@ export function buildObjectAffineMatrix(obj, offsetX = 0, offsetY = 0) {
     m = matMultiply(m, matRotateDeg(rotation));
     m = matMultiply(m, matTranslate(-px, -py));
   }
-  if (Math.abs(skewX) > 1e-6 || Math.abs(skewY) > 1e-6) {
+  if (hasSkew || hasScale) {
     m = matMultiply(m, matTranslate(px, py));
-    m = matMultiply(m, matSkewDeg(skewX, skewY));
+    if (hasSkew) {
+      m = matMultiply(m, matSkewDeg(skewX, skewY));
+    }
+    if (hasScale) {
+      m = matMultiply(m, matScale(sx, sy));
+    }
     m = matMultiply(m, matTranslate(-px, -py));
   }
   if (flipX || flipY) {
@@ -113,13 +124,15 @@ export function extractAndroidGroupTransform(obj, offsetX = 0, offsetY = 0) {
   const w = Number(tr.width) || 0;
   const h = Number(tr.height) || 0;
   const rotation = Number(tr.rotation) || 0;
+  const sx = Number.isFinite(Number(tr.scaleX)) ? Number(tr.scaleX) : 1;
+  const sy = Number.isFinite(Number(tr.scaleY)) ? Number(tr.scaleY) : 1;
   const flipX = Boolean(tr.flipX);
   const flipY = Boolean(tr.flipY);
-  const pivotXNorm = tr.pivotX ?? 0.5;
-  const pivotYNorm = tr.pivotY ?? 0.5;
+  const pivotXNorm = Number.isFinite(Number(tr.pivotX)) ? Number(tr.pivotX) : 0.5;
+  const pivotYNorm = Number.isFinite(Number(tr.pivotY)) ? Number(tr.pivotY) : 0.5;
 
   // In Android VGroup: M = T(translateX + pivotX, translateY + pivotY) * R(rot) * S(sx, sy) * T(-pivotX, -pivotY)
-  // Flip around w/2, h/2 matches rotation pivot ONLY if pivot is 0.5,0.5 (or no flip occurs)
+  // Flip around w/2, h/2 matches rotation/scale pivot ONLY if pivot is 0.5,0.5 (or no flip occurs)
   if ((flipX || flipY) && (Math.abs(pivotXNorm - 0.5) > 1e-4 || Math.abs(pivotYNorm - 0.5) > 1e-4)) {
     return null;
   }
@@ -130,8 +143,8 @@ export function extractAndroidGroupTransform(obj, offsetX = 0, offsetY = 0) {
     rotation,
     pivotX: w * pivotXNorm,
     pivotY: h * pivotYNorm,
-    scaleX: flipX ? -1 : 1,
-    scaleY: flipY ? -1 : 1,
+    scaleX: sx * (flipX ? -1 : 1),
+    scaleY: sy * (flipY ? -1 : 1),
   };
 }
 

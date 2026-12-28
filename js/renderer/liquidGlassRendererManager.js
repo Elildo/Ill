@@ -259,7 +259,7 @@ export class LiquidGlassRendererManager {
    * Synchronizes the Z-ordered scene partition and triggers async backdrop/band rasterization
    * ONLY when non-glass backdrop content or artboards change (never on pan, zoom, or glass drag).
    */
-  syncScene({ doc, artboards, layersG, lightingG, lightSig = '' }) {
+  syncScene({ doc, artboards, layersG, lightingG, lightSig = '', canvasBgColor = null }) {
     const graph = buildSceneDependencyGraph(doc, artboards);
     const plan = graph.plan;
     this.lastGraph = graph;
@@ -284,7 +284,12 @@ export class LiquidGlassRendererManager {
       if (o) allMiddleObjs.push(o);
     });
 
-    const backdropRect = computeWorldBackdropRect(doc, artboards, [...nonGlassBottomObjs, ...allMiddleObjs], 160);
+    const caps = this.getGpuCapabilities();
+    const isExportMode = this.qualityLevel === 'export';
+    const backdropOpts = isExportMode
+      ? { maxDim: Math.min(4096, caps.webgl2.maxTextureSize || 4096), maxScale: 4 }
+      : undefined;
+    const backdropRect = computeWorldBackdropRect(doc, artboards, [...nonGlassBottomObjs, ...allMiddleObjs], 160, backdropOpts);
     const artMarkup = this.backdropCache.serializeArtboards(artboards);
     const lightMarkup = this.backdropCache.serializeLighting(lightingG);
     const bottomMarkup = this.backdropCache.collectNodesMarkup(layersG, plan.bottomIds, artMarkup, lightMarkup);
@@ -299,11 +304,12 @@ export class LiquidGlassRendererManager {
     };
 
     const activeKeys = new Set(['__base_backdrop__']);
+    const fallbackBg = isExportMode && canvasBgColor ? canvasBgColor : '#0C0E14';
     this._backdropEntry = this.backdropCache.requestSnapshot(
       '__base_backdrop__',
       backdropRect,
       bottomMarkup,
-      '#0C0E14',
+      fallbackBg,
       scheduleRedraw
     );
 
@@ -328,6 +334,35 @@ export class LiquidGlassRendererManager {
   }
 
   /**
+   * Returns true when the main backdrop and all intermediate non-glass bands
+   * have finished their latest async SVG-to-canvas decode (safe for crisp video export).
+   */
+  isBackdropIdle() {
+    if (!this.isGpuOrCanvasActive() || !this.lastPlan?.hasGlass) return true;
+    const base = this._backdropEntry;
+    if (base && (base.inFlight || base.queued || !base.canvas)) return false;
+    if (this._bandEntries && this._bandEntries.size > 0) {
+      for (const entry of this._bandEntries.values()) {
+        if (entry && (entry.inFlight || entry.queued || !entry.canvas)) return false;
+      }
+    }
+    return true;
+  }
+
+  /**
+   * Forces WebGL2 to finish pending draw commands before reading the canvas into a video frame.
+   */
+  flushGpu() {
+    if (this.activeBackend === 'webgl2' && this.webglRenderer?.gl && !this.webglRenderer.contextLost) {
+      try {
+        this.webglRenderer.gl.finish();
+      } catch {
+        /* noop */
+      }
+    }
+  }
+
+  /**
    * Re-renders the Liquid Glass layer using the active GPU/Canvas2D backend.
    * Called freely at 60 FPS on pan, zoom, live dragging, and async backdrop readiness!
    */
@@ -336,18 +371,23 @@ export class LiquidGlassRendererManager {
       return false;
     }
     const t0 = typeof performance !== 'undefined' ? performance.now() : Date.now();
-    const rawDpr = typeof window !== 'undefined' ? (window.devicePixelRatio || 1) : 1;
+    const rawDpr = this.qualityLevel === 'export'
+      ? 1
+      : (typeof window !== 'undefined' ? (window.devicePixelRatio || 1) : 1);
     const caps = this.getGpuCapabilities();
     const qCfg = resolveRenderQualityConfig(this.qualityLevel, {
       rawDpr,
       viewportW,
       viewportH,
-      lowComplexity,
+      lowComplexity: this.qualityLevel === 'export' ? false : lowComplexity,
+      exportScale: this.qualityLevel === 'export' ? 1 : undefined,
       glassCount: this.lastPlan?.glassEntries?.length || 0,
       previewResolutionScale: this.previewResolutionScale,
       maxTextureSize: caps.webgl2.maxTextureSize || 4096,
     });
-    const dpr = Math.max(0.5, qCfg.effectiveDpr * (lowComplexity ? 1 : qCfg.effectivePreviewScale));
+    const dpr = this.qualityLevel === 'export'
+      ? 1
+      : Math.max(0.5, qCfg.effectiveDpr * (lowComplexity ? 1 : qCfg.effectivePreviewScale));
     const args = {
       doc,
       plan: this.lastPlan,
@@ -431,7 +471,11 @@ export class LiquidGlassRendererManager {
       const o = doc?.objects?.[id];
       if (o) allMiddleObjs.push(o);
     });
-    const backdropRect = computeWorldBackdropRect(doc, artboards, [...nonGlassBottomObjs, ...allMiddleObjs], 160);
+    const caps = this.getGpuCapabilities();
+    const backdropOpts = this.qualityLevel === 'export'
+      ? { maxDim: Math.min(4096, caps.webgl2.maxTextureSize || 4096), maxScale: 4 }
+      : undefined;
+    const backdropRect = computeWorldBackdropRect(doc, artboards, [...nonGlassBottomObjs, ...allMiddleObjs], 160, backdropOpts);
 
     const scheduleRedraw = () => {
       if (this._rafScheduled) return;

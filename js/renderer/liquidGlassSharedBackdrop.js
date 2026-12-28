@@ -288,7 +288,7 @@ export function boundsOverlap(a, b, pad = 0) {
  * Computes the world-space capture rect covering artboards + visible non-glass objects so
  * panning & zooming reuse a single cached backdrop bitmap without re-rasterizing SVG.
  */
-export function computeWorldBackdropRect(doc, artboards, extraObjects = [], pad = 120) {
+export function computeWorldBackdropRect(doc, artboards, extraObjects = [], pad = 120, options = {}) {
   let minX = Infinity;
   let minY = Infinity;
   let maxX = -Infinity;
@@ -325,7 +325,9 @@ export function computeWorldBackdropRect(doc, artboards, extraObjects = [], pad 
   maxY += pad;
   const worldW = Math.max(64, maxX - minX);
   const worldH = Math.max(64, maxY - minY);
-  const scale = Math.min(1.5, MAX_BACKDROP_DIM / Math.max(worldW, worldH));
+  const maxDim = Math.max(512, Number(options?.maxDim) || MAX_BACKDROP_DIM);
+  const maxScale = Math.max(0.5, Number(options?.maxScale) || 1.5);
+  const scale = Math.min(maxScale, maxDim / Math.max(worldW, worldH));
   const pixelW = Math.max(16, Math.round(worldW * scale));
   const pixelH = Math.max(16, Math.round(worldH * scale));
 
@@ -455,7 +457,9 @@ export class GlassObjectMaskCache {
     }
     const cids = (obj.childIds || []).map((id) => {
       const ch = doc?.objects?.[id];
-      return ch ? `${id}:${Math.round(ch.transform?.x || 0)},${Math.round(ch.transform?.y || 0)},${Math.round(ch.transform?.width || 0)}x${Math.round(ch.transform?.height || 0)}` : id;
+      if (!ch) return id;
+      const t = ch.transform || {};
+      return `${id}:${Math.round(t.x || 0)},${Math.round(t.y || 0)},${Math.round(t.width || 0)}x${Math.round(t.height || 0)},r${(t.rotation || 0).toFixed(1)},sk${(t.skewX || 0).toFixed(1)}_${(t.skewY || 0).toFixed(1)},s${(t.scaleX ?? 1).toFixed(3)}_${(t.scaleY ?? 1).toFixed(3)},f${t.flipX ? 1 : 0}${t.flipY ? 1 : 0},p${(t.pivotX ?? 0.5).toFixed(2)}_${(t.pivotY ?? 0.5).toFixed(2)}`;
     }).join('|');
     return `gr:${obj.id}:${w}x${h}:${cids}`;
   }
@@ -510,29 +514,53 @@ export class GlassObjectMaskCache {
 
     if (obj.kind === 'group') {
       // Use direct local relative positions for clean group silhouettes
+      const applyChildLocalCtxTransform = (ch, ox, oy) => {
+        const tr = ch.transform || {};
+        const cx = (Number(tr.x) || 0) - ox;
+        const cy = (Number(tr.y) || 0) - oy;
+        const cw = Number(tr.width) || 0;
+        const chH = Number(tr.height) || 0;
+        const pivotX = Number.isFinite(Number(tr.pivotX)) ? Number(tr.pivotX) : 0.5;
+        const pivotY = Number.isFinite(Number(tr.pivotY)) ? Number(tr.pivotY) : 0.5;
+        const px = cw * pivotX;
+        const py = chH * pivotY;
+        const rot = Number(tr.rotation) || 0;
+        const skx = Number(tr.skewX) || 0;
+        const sky = Number(tr.skewY) || 0;
+        const sx = Number.isFinite(Number(tr.scaleX)) ? Number(tr.scaleX) : 1;
+        const sy = Number.isFinite(Number(tr.scaleY)) ? Number(tr.scaleY) : 1;
+        const hasSkew = Math.abs(skx) > 1e-4 || Math.abs(sky) > 1e-4;
+        const hasScale = Math.abs(sx - 1) > 1e-4 || Math.abs(sy - 1) > 1e-4;
+        ctx.translate(cx, cy);
+        if (Math.abs(rot) > 1e-4) {
+          ctx.translate(px, py);
+          ctx.rotate((rot * Math.PI) / 180);
+          ctx.translate(-px, -py);
+        }
+        if (hasSkew || hasScale) {
+          ctx.translate(px, py);
+          if (Math.abs(skx) > 1e-4) ctx.transform(1, 0, Math.tan((skx * Math.PI) / 180), 1, 0, 0);
+          if (Math.abs(sky) > 1e-4) ctx.transform(1, Math.tan((sky * Math.PI) / 180), 0, 1, 0, 0);
+          if (hasScale) ctx.scale(sx, sy);
+          ctx.translate(-px, -py);
+        }
+        if (tr.flipX || tr.flipY) {
+          ctx.translate(tr.flipX ? cw : 0, tr.flipY ? chH : 0);
+          ctx.scale(tr.flipX ? -1 : 1, tr.flipY ? -1 : 1);
+        }
+      };
       const drawGroupRel = (gObj, ox, oy) => {
         (gObj.childIds || []).forEach((cid) => {
           const ch = doc?.objects?.[cid];
           if (!ch || !ch.visible) return;
-          const cx = (ch.transform?.x || 0) - ox;
-          const cy = (ch.transform?.y || 0) - oy;
+          ctx.save();
+          applyChildLocalCtxTransform(ch, ox, oy);
           if (ch.kind === 'group') {
-            ctx.save();
-            ctx.translate(cx, cy);
-            drawGroupRel(ch, ch.transform?.x || 0, ch.transform?.y || 0);
-            ctx.restore();
+            drawGroupRel(ch, Number(ch.transform?.x) || 0, Number(ch.transform?.y) || 0);
           } else {
-            ctx.save();
-            ctx.translate(cx, cy);
-            const { width: cw = 100, height: chH = 100, rotation = 0, pivotX = 0.5, pivotY = 0.5 } = ch.transform || {};
-            if (rotation) {
-              ctx.translate(cw * pivotX, chH * pivotY);
-              ctx.rotate((rotation * Math.PI) / 180);
-              ctx.translate(-cw * pivotX, -chH * pivotY);
-            }
             drawSingle(ch, 0, 0);
-            ctx.restore();
           }
+          ctx.restore();
         });
       };
       drawGroupRel(obj, obj.transform?.x || 0, obj.transform?.y || 0);

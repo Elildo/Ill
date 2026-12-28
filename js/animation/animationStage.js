@@ -226,6 +226,8 @@ export function createAnimationStage({
   onToggleVertexMode,
   onSelectVertex,
   lgRenderMode = 'auto',
+  qualityLevel = 'balanced',
+  exportSize = null,
 }) {
   const root = el('div', { className: 'anim-stage-shell' });
   const stageFrame = el('div', { className: 'anim-stage-frame' });
@@ -314,6 +316,7 @@ export function createAnimationStage({
         flushBackdropWaiters();
       });
       lgRendererManager.setMode(lgRenderMode || 'auto');
+      lgRendererManager.setQualityLevel(qualityLevel || 'balanced');
     } catch {
       lgRendererManager = null;
     }
@@ -323,9 +326,19 @@ export function createAnimationStage({
   function drawGpuFrameNow(lowComplexity = false) {
     if (!lgRendererManager || !lastHasGpuGlass || !lastDoc || !lastArtboard) return;
     if (!lgRendererManager.isGpuOrCanvasActive()) return;
-    const rect = stageFrame.getBoundingClientRect();
-    const vpW = Math.max(1, Math.round(rect.width));
-    const vpH = Math.max(1, Math.round(rect.height));
+    const fixedW = exportSize && Number.isFinite(Number(exportSize.width)) && Number(exportSize.width) > 0
+      ? Math.round(Number(exportSize.width))
+      : 0;
+    const fixedH = exportSize && Number.isFinite(Number(exportSize.height)) && Number(exportSize.height) > 0
+      ? Math.round(Number(exportSize.height))
+      : 0;
+    let vpW = fixedW;
+    let vpH = fixedH;
+    if (!vpW || !vpH) {
+      const rect = stageFrame.getBoundingClientRect();
+      vpW = Math.max(1, Math.round(rect.width));
+      vpH = Math.max(1, Math.round(rect.height));
+    }
     const artW = Math.max(1, Number(lastArtboard.width) || 1080);
     const artX = Number(lastArtboard.x) || 0;
     const artY = Number(lastArtboard.y) || 0;
@@ -337,16 +350,37 @@ export function createAnimationStage({
       viewportH: vpH,
       pan,
       zoom,
-      lowComplexity,
+      lowComplexity: qualityLevel === 'export' ? false : lowComplexity,
       canvasBgColor: lastArtboard.background || '#FFFFFF',
     });
+  }
+
+  let lastFitKey = '';
+  function fitStageFrame() {
+    if (!lastArtboard || exportSize) return;
+    const availW = root.clientWidth;
+    const availH = root.clientHeight;
+    if (availW < 2 || availH < 2) return;
+    const artW = Math.max(1, Number(lastArtboard.width) || 1080);
+    const artH = Math.max(1, Number(lastArtboard.height) || 1080);
+    const scale = Math.min(availW / artW, availH / artH);
+    const fitW = Math.max(1, Math.floor(artW * scale));
+    const fitH = Math.max(1, Math.floor(artH * scale));
+    const key = `${fitW}x${fitH}`;
+    if (key !== lastFitKey) {
+      lastFitKey = key;
+      stageFrame.style.width = `${fitW}px`;
+      stageFrame.style.height = `${fitH}px`;
+    }
   }
 
   let resizeObserver = null;
   if (typeof ResizeObserver !== 'undefined') {
     resizeObserver = new ResizeObserver(() => {
+      fitStageFrame();
       if (lastHasGpuGlass) drawGpuFrameNow(false);
     });
+    resizeObserver.observe(root);
     resizeObserver.observe(stageFrame);
   }
 
@@ -540,6 +574,7 @@ export function createAnimationStage({
     bgRect.setAttribute('fill', artboard.background || '#FFFFFF');
 
     stageFrame.style.aspectRatio = `${w} / ${h}`;
+    fitStageFrame();
 
     // Clip objects to artboard bounds to match main editor export / artboard framing
     const clipId = `${STAGE_ID_PREFIX}artclip_${artboard.id}`;
@@ -747,7 +782,7 @@ export function createAnimationStage({
     if (lastHasGpuGlass) {
       const artLights = hasVisibleLights ? getVisibleLightsForArtboard(doc, artboard) : [];
       const lightSig = artLights
-        .map((l) => `${l.id}@${l.transform?.x ?? 0},${l.transform?.y ?? 0},${l.transform?.width ?? 0},${l.transform?.height ?? 0},${l.transform?.rotation ?? 0}:${JSON.stringify(l.light || null)}`)
+        .map((l) => `${l.id}@${l.transform?.x ?? 0},${l.transform?.y ?? 0},${l.transform?.width ?? 0},${l.transform?.height ?? 0},${l.transform?.rotation ?? 0},${l.transform?.scaleX ?? 1},${l.transform?.scaleY ?? 1}:${JSON.stringify(l.light || null)}`)
         .join('|');
       const plan = mgr.syncScene({
         doc,
@@ -755,6 +790,7 @@ export function createAnimationStage({
         layersG: objectsLayer,
         lightingG: lightingLayer,
         lightSig,
+        canvasBgColor: artboard.background || '#FFFFFF',
       });
       syncUpperObjectsMirror(plan, doc, artboard);
       const canvasEl = mgr.getCanvasElement();
@@ -1209,8 +1245,11 @@ export function createAnimationStage({
     }
   }
 
-  function awaitBackdropReady(timeoutMs = 160) {
+  function awaitBackdropReady(timeoutMs = 3000) {
     if (!lastHasGpuGlass || !lgRendererManager?.isGpuOrCanvasActive()) {
+      return Promise.resolve();
+    }
+    if (lgRendererManager.isBackdropIdle?.()) {
       return Promise.resolve();
     }
     return new Promise((resolve) => {
@@ -1219,10 +1258,20 @@ export function createAnimationStage({
         if (done) return;
         done = true;
         window.clearTimeout(timer);
+        window.clearInterval(poll);
         resolve();
       };
       const timer = window.setTimeout(finish, timeoutMs);
-      backdropWaiters.push(finish);
+      const poll = window.setInterval(() => {
+        if (!lgRendererManager || lgRendererManager.isBackdropIdle?.()) {
+          finish();
+        }
+      }, 24);
+      backdropWaiters.push(() => {
+        if (!lgRendererManager || lgRendererManager.isBackdropIdle?.()) {
+          finish();
+        }
+      });
     });
   }
 
@@ -1234,7 +1283,10 @@ export function createAnimationStage({
       upperSvg: hasUpperObjects ? upperSvg : null,
       hasGpuGlass: lastHasGpuGlass,
       gpuCanvas: lastHasGpuGlass ? activeGpuCanvas : null,
-      redrawGpu: () => drawGpuFrameNow(false),
+      redrawGpu: () => {
+        drawGpuFrameNow(false);
+        lgRendererManager?.flushGpu?.();
+      },
       awaitBackdropReady,
     };
   }

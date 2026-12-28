@@ -28,6 +28,8 @@ function computeObjectHash(obj) {
   const w = Math.round(obj.transform?.width || 0);
   const h = Math.round(obj.transform?.height || 0);
   const r = Math.round(obj.transform?.rotation || 0);
+  const sx = Number(obj.transform?.scaleX ?? 1).toFixed(2);
+  const sy = Number(obj.transform?.scaleY ?? 1).toFixed(2);
   const f = `${obj.fill?.type || 'none'}:${obj.fill?.color || ''}:${obj.fill?.opacity ?? 1}`;
   const s = `${obj.stroke?.color || ''}:${obj.stroke?.width || 0}:${obj.stroke?.opacity ?? 1}`;
   const extra =
@@ -40,7 +42,7 @@ function computeObjectHash(obj) {
       : obj.kind === 'light'
       ? `lt:${obj.light?.emitterType || 'point'}:${obj.light?.color || ''}:${Math.round(obj.light?.luminanceNits || 1000)}`
       : obj.shapeKind || obj.kind;
-  return `${obj.kind}:${w}x${h}@${r}:${f}:${s}:${extra}`;
+  return `${obj.kind}:${w}x${h}@${r}s${sx}x${sy}:${f}:${s}:${extra}`;
 }
 
 function resolvePreviewFill(obj) {

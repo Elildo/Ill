@@ -282,29 +282,43 @@ export function exportArtboardToSvg(doc, artboard, options = {}) {
       return `<g id="${dimOutId}" data-dimension-type="${escapeXml(obj.dimensionType || 'linear')}"${opAttr}>${dimMarkup}</g>`;
     }
 
-    const relX = obj.transform.x - offsetX;
-    const relY = obj.transform.y - offsetY;
-    const { width, height, rotation, skewX, skewY, flipX, flipY, pivotX, pivotY } = obj.transform;
-    const px = width * (pivotX ?? 0.5);
-    const py = height * (pivotY ?? 0.5);
+    const tr = obj.transform || {};
+    const relX = (Number(tr.x) || 0) - offsetX;
+    const relY = (Number(tr.y) || 0) - offsetY;
+    const width = Number(tr.width) || 0;
+    const height = Number(tr.height) || 0;
+    const rotation = Number(tr.rotation) || 0;
+    const skewX = Number(tr.skewX) || 0;
+    const skewY = Number(tr.skewY) || 0;
+    const sx = Number.isFinite(Number(tr.scaleX)) ? Number(tr.scaleX) : 1;
+    const sy = Number.isFinite(Number(tr.scaleY)) ? Number(tr.scaleY) : 1;
+    const flipX = Boolean(tr.flipX);
+    const flipY = Boolean(tr.flipY);
+    const pivotX = Number.isFinite(Number(tr.pivotX)) ? Number(tr.pivotX) : 0.5;
+    const pivotY = Number.isFinite(Number(tr.pivotY)) ? Number(tr.pivotY) : 0.5;
+    const px = width * pivotX;
+    const py = height * pivotY;
+    const hasSkew = Math.abs(skewX) > 1e-4 || Math.abs(skewY) > 1e-4;
+    const hasScale = Math.abs(sx - 1) > 1e-4 || Math.abs(sy - 1) > 1e-4;
 
     const transforms = [];
     if (Math.abs(relX) > 1e-4 || Math.abs(relY) > 1e-4 || exportMode === 'editable') {
       transforms.push(`translate(${fmtNum(relX, precision)}, ${fmtNum(relY, precision)})`);
     }
-    if (rotation) {
+    if (Math.abs(rotation) > 1e-4) {
       transforms.push(`rotate(${fmtNum(rotation, precision)}, ${fmtNum(px, precision)}, ${fmtNum(py, precision)})`);
     }
-    if (skewX || skewY) {
+    if (hasSkew || hasScale) {
       transforms.push(`translate(${fmtNum(px, precision)}, ${fmtNum(py, precision)})`);
-      if (skewX) transforms.push(`skewX(${fmtNum(skewX, precision)})`);
-      if (skewY) transforms.push(`skewY(${fmtNum(skewY, precision)})`);
+      if (Math.abs(skewX) > 1e-4) transforms.push(`skewX(${fmtNum(skewX, precision)})`);
+      if (Math.abs(skewY) > 1e-4) transforms.push(`skewY(${fmtNum(skewY, precision)})`);
+      if (hasScale) transforms.push(`scale(${fmtNum(sx, precision)}, ${fmtNum(sy, precision)})`);
       transforms.push(`translate(${fmtNum(-px, precision)}, ${fmtNum(-py, precision)})`);
     }
     if (flipX || flipY) {
-      const sx = flipX ? -1 : 1;
-      const sy = flipY ? -1 : 1;
-      transforms.push(`translate(${flipX ? fmtNum(width, precision) : 0}, ${flipY ? fmtNum(height, precision) : 0}) scale(${sx}, ${sy})`);
+      const fxScale = flipX ? -1 : 1;
+      const fyScale = flipY ? -1 : 1;
+      transforms.push(`translate(${flipX ? fmtNum(width, precision) : 0}, ${flipY ? fmtNum(height, precision) : 0}) scale(${fxScale}, ${fyScale})`);
     }
 
     const objOutId = isMaskClone

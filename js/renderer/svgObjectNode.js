@@ -31,18 +31,32 @@ import { resolveDimensionGeometry } from '../geometry/dimensionEngine.js';
 import { buildDimensionDomNode } from './dimensionRenderer.js';
 
 export function computeObjectTransformString(obj, offsetX = 0, offsetY = 0) {
-  const relX = obj.transform.x - offsetX;
-  const relY = obj.transform.y - offsetY;
-  const { width, height, rotation, skewX, skewY, flipX, flipY, pivotX, pivotY } = obj.transform;
-  const px = width * (pivotX ?? 0.5);
-  const py = height * (pivotY ?? 0.5);
+  const tr = obj?.transform || {};
+  const relX = (Number(tr.x) || 0) - offsetX;
+  const relY = (Number(tr.y) || 0) - offsetY;
+  const width = Number(tr.width) || 0;
+  const height = Number(tr.height) || 0;
+  const rotation = Number(tr.rotation) || 0;
+  const skewX = Number(tr.skewX) || 0;
+  const skewY = Number(tr.skewY) || 0;
+  const sx = Number.isFinite(Number(tr.scaleX)) ? Number(tr.scaleX) : 1;
+  const sy = Number.isFinite(Number(tr.scaleY)) ? Number(tr.scaleY) : 1;
+  const flipX = Boolean(tr.flipX);
+  const flipY = Boolean(tr.flipY);
+  const pivotX = Number.isFinite(Number(tr.pivotX)) ? Number(tr.pivotX) : 0.5;
+  const pivotY = Number.isFinite(Number(tr.pivotY)) ? Number(tr.pivotY) : 0.5;
+  const px = width * pivotX;
+  const py = height * pivotY;
+  const hasSkew = Math.abs(skewX) > 1e-4 || Math.abs(skewY) > 1e-4;
+  const hasScale = Math.abs(sx - 1) > 1e-4 || Math.abs(sy - 1) > 1e-4;
 
   const transforms = [`translate(${relX}, ${relY})`];
-  if (rotation) transforms.push(`rotate(${rotation}, ${px}, ${py})`);
-  if (skewX || skewY) {
+  if (Math.abs(rotation) > 1e-4) transforms.push(`rotate(${rotation}, ${px}, ${py})`);
+  if (hasSkew || hasScale) {
     transforms.push(`translate(${px}, ${py})`);
-    if (skewX) transforms.push(`skewX(${skewX})`);
-    if (skewY) transforms.push(`skewY(${skewY})`);
+    if (Math.abs(skewX) > 1e-4) transforms.push(`skewX(${skewX})`);
+    if (Math.abs(skewY) > 1e-4) transforms.push(`skewY(${skewY})`);
+    if (hasScale) transforms.push(`scale(${sx}, ${sy})`);
     transforms.push(`translate(${-px}, ${-py})`);
   }
   if (flipX || flipY) {

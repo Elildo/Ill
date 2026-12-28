@@ -39,23 +39,43 @@ import { buildEasingPicker, buildParamControlRow } from './animationControls.js'
 import { createAnimationStage, getOrderedArtboardObjects } from './animationStage.js';
 import { createAnimationTimeline } from './animationTimeline.js';
 import {
+  applyAnimationBundleImport,
   exportAnimationToCss,
   exportAnimationToJson,
   exportAnimationToSmilSnippet,
+  parseAndValidateAnimationJson,
+  summarizeAnimationBundle,
 } from './animationExporter.js';
 import {
+  DEFAULT_BITRATE_MBPS,
+  MAX_BITRATE_MBPS,
+  MIN_BITRATE_MBPS,
   VIDEO_QUALITY_OPTIONS,
-  VIDEO_SCALE_OPTIONS,
+  VIDEO_RESOLUTION_OPTIONS,
+  clampBitrateMbps,
   computeExportDimensions,
   exportAnimationToVideo,
   formatBytesCompact,
+  getResolutionBadge,
+  getResolutionOptionById,
   getSupportedVideoFormats,
   isVideoExportSupported,
   pickVideoFormat,
+  recommendedBitrateMbps,
 } from './animationVideoExporter.js';
 
 const MAX_HISTORY = 60;
 const TIMELINE_PREF_KEY = 'ill_anim_timeline_open';
+const FOCUS_TL_PCT_PREF_KEY = 'ill_anim_focus_tl_pct';
+const DEFAULT_FOCUS_TL_PCT = 30;
+const MIN_FOCUS_TL_PCT = 15;
+const MAX_FOCUS_TL_PCT = 75;
+
+function clampFocusTimelinePct(val) {
+  const num = Number(val);
+  if (!Number.isFinite(num)) return DEFAULT_FOCUS_TL_PCT;
+  return Math.max(MIN_FOCUS_TL_PCT, Math.min(MAX_FOCUS_TL_PCT, Math.round(num)));
+}
 
 const OBJECT_KIND_LABELS = {
   shape: 'Forma',
@@ -260,16 +280,18 @@ export function openAnimationEditorPage({
   let playSpeed = 1;
   let rafId = null;
   let lastTickTs = 0;
-  let activeTab = 'params'; // mobile docked tabs: 'layers' | 'params' | 'presets' | 'export'
+  let activeTab = 'params'; // tabs: 'layers' | 'params' | 'presets' | 'focus' | 'export'
+  let lastNonFocusTab = 'params';
   let activeCategoryId = 'transform';
   let focusedParamPath = 'transform.x';
   let selectedKeyframe = null; // { objId, propPath, kfId, timeMs } | { objId, propPath: null, entries: [{ propPath, kfId }], timeMs }
   let exportFormat = 'video'; // 'video' | 'css' | 'json' | 'smil'
   let searchQuery = '';
   let videoState = {
-    scale: 1,
+    resolution: 'fhd',
     fps: 30,
     quality: 'high',
+    bitrateMbps: DEFAULT_BITRATE_MBPS,
     formatId: pickVideoFormat()?.id || null,
     cycles: 1,
     transparent: false,
@@ -279,7 +301,86 @@ export function openAnimationEditorPage({
     result: null,
     objectUrl: '',
   };
+  let jsonState = {
+    includeObjects: true,
+    importMode: 'merge', // 'merge' | 'replace'
+    status: '',
+    statusKind: '', // 'success' | 'error' | 'info'
+  };
   let activeVideoAbort = null;
+
+  function importAnimationFromJsonText(rawText, mode = jsonState.importMode) {
+    const parsed = parseAndValidateAnimationJson(rawText);
+    if (!parsed.ok) {
+      jsonState.status = parsed.error || 'Falha ao validar JSON de animação.';
+      jsonState.statusKind = 'error';
+      onNotify?.(jsonState.status, 'warning');
+      if (activeTab === 'export') renderExportPanel();
+      return false;
+    }
+
+    stopPlayback();
+    const art = getArtboard();
+    const res = applyAnimationBundleImport(workingDoc, art.id, parsed.bundle, { mode });
+    workingDoc = res.nextDoc;
+    if (!workingDoc.animations || typeof workingDoc.animations !== 'object') {
+      workingDoc.animations = {};
+    }
+    dirty = true;
+    playheadMs = 0;
+    selectedKeyframe = null;
+    if (res.importedObjectIds.length > 0) {
+      selectedObjectId = res.importedObjectIds[0];
+    } else {
+      selectedObjectId = getObjectsForActiveArtboard()[0]?.id || null;
+    }
+    commitHistoryState();
+
+    const s = res.stats;
+    if (res.hasObjects) {
+      const actionLabel = mode === 'replace' ? 'Substituído com' : 'Importados';
+      jsonState.status = `${actionLabel} ${s.objectCount} ${s.objectCount === 1 ? 'objeto' : 'objetos'} · ${res.matchedTracksCount} ${res.matchedTracksCount === 1 ? 'animação' : 'animações'} (${s.keyframeCount} kf).`;
+    } else if (res.matchedTracksCount > 0) {
+      const ignoredNote = res.ignoredTracksCount > 0 ? ` (${res.ignoredTracksCount} sem objeto correspondente)` : '';
+      jsonState.status = `Animação aplicada em ${res.matchedTracksCount} ${res.matchedTracksCount === 1 ? 'objeto' : 'objetos'}${ignoredNote}.`;
+    } else {
+      jsonState.status = 'Este JSON não contém objetos e nenhum ID correspondeu à prancheta atual.';
+      jsonState.statusKind = 'error';
+      onNotify?.(jsonState.status, 'warning');
+      refreshAll();
+      return false;
+    }
+    jsonState.statusKind = 'success';
+    onNotify?.(jsonState.status, 'success');
+    refreshAll();
+    return true;
+  }
+
+  function triggerJsonFilePicker(mode = jsonState.importMode) {
+    const input = el('input', {
+      type: 'file',
+      accept: '.json,application/json',
+      className: 'anim-hidden-input',
+      onChange: () => {
+        const file = input.files?.[0];
+        if (!file) return;
+        const reader = new FileReader();
+        reader.onload = () => {
+          importAnimationFromJsonText(String(reader.result || ''), mode);
+        };
+        reader.onerror = () => {
+          jsonState.status = 'Não foi possível ler o arquivo selecionado.';
+          jsonState.statusKind = 'error';
+          onNotify?.(jsonState.status, 'warning');
+          if (activeTab === 'export') renderExportPanel();
+        };
+        reader.readAsText(file, 'utf-8');
+      },
+    });
+    document.body.appendChild(input);
+    input.click();
+    window.setTimeout(() => input.remove(), 1000);
+  }
 
   function clearLastVideoResult() {
     if (videoState.objectUrl) {
@@ -304,6 +405,14 @@ export function openAnimationEditorPage({
       return window.localStorage?.getItem(TIMELINE_PREF_KEY) !== '0';
     } catch {
       return true;
+    }
+  })();
+  let focusTimelinePct = (() => {
+    try {
+      const saved = window.localStorage?.getItem(FOCUS_TL_PCT_PREF_KEY);
+      return saved !== null ? clampFocusTimelinePct(saved) : DEFAULT_FOCUS_TL_PCT;
+    } catch {
+      return DEFAULT_FOCUS_TL_PCT;
     }
   })();
 
@@ -444,6 +553,34 @@ export function openAnimationEditorPage({
     [icon('check', 16), el('span', {}, 'Salvar')]
   );
 
+  const focusToggleBtn = el(
+    'button',
+    {
+      type: 'button',
+      className: 'anim-header-btn anim-focus-toggle-btn',
+      'aria-label': 'Modo Palco e Timeline',
+      'aria-pressed': 'false',
+      title: 'Mostrar apenas prancheta e timeline (70% / 30%)',
+      onClick: () => {
+        if (activeTab === 'focus') {
+          activeTab = lastNonFocusTab || 'params';
+        } else {
+          lastNonFocusTab = activeTab;
+          activeTab = 'focus';
+          if (!timelineOpen) {
+            timelineOpen = true;
+            try { window.localStorage?.setItem(TIMELINE_PREF_KEY, '1'); } catch { /* noop */ }
+            syncTimelineCardState();
+            refreshTimelineOnly();
+          }
+        }
+        syncMobileTab();
+        renderBottomNav();
+      },
+    },
+    icon('panelBottom', 18)
+  );
+
   const topbar = el('header', { className: 'anim-topbar' }, [
     el('div', { className: 'anim-topbar-left' }, [
       backBtn,
@@ -451,6 +588,7 @@ export function openAnimationEditorPage({
     ]),
     el('div', { className: 'anim-topbar-center' }, [artSelect]),
     el('div', { className: 'anim-topbar-right' }, [
+      focusToggleBtn,
       undoBtn,
       redoBtn,
       el('span', { className: 'anim-topbar-divider', 'aria-hidden': 'true' }),
@@ -775,7 +913,25 @@ export function openAnimationEditorPage({
   const leftLayersSection = el('section', { className: 'anim-left-section anim-left-layers' }, [
     el('div', { className: 'anim-section-head' }, [
       el('h2', { className: 'anim-section-title' }, 'Camadas e Objetos'),
-      metaLine,
+      el('div', { className: 'anim-section-head-right' }, [
+        metaLine,
+        el(
+          'button',
+          {
+            type: 'button',
+            className: 'anim-icon-btn-sm anim-section-import-btn',
+            title: 'Importar ou exportar JSON de animação',
+            'aria-label': 'Importar JSON de animação',
+            onClick: () => {
+              exportFormat = 'json';
+              activeTab = 'export';
+              syncMobileTab();
+              renderBottomNav();
+            },
+          },
+          icon('upload', 15)
+        ),
+      ]),
     ]),
     objectsListEl,
   ]);
@@ -792,11 +948,148 @@ export function openAnimationEditorPage({
     leftPresetsSection,
   ]);
 
+  // Resizable splitter bar used in 'focus' tab (70% stage / 30% timeline by default)
+  const focusRatioBtn = el(
+    'button',
+    {
+      type: 'button',
+      className: 'anim-focus-ratio-btn',
+      title: 'Toque para restaurar 70% / 30%',
+      'aria-label': 'Proporção prancheta e timeline',
+      onPointerDown: (e) => e.stopPropagation(),
+      onClick: () => applyFocusSplit(DEFAULT_FOCUS_TL_PCT, true),
+    },
+    `${100 - focusTimelinePct}% / ${focusTimelinePct}%`
+  );
+
+  const focusDecBtn = el(
+    'button',
+    {
+      type: 'button',
+      className: 'anim-focus-step-btn',
+      title: 'Diminuir altura da timeline',
+      'aria-label': 'Diminuir altura da timeline',
+      onPointerDown: (e) => e.stopPropagation(),
+      onClick: () => applyFocusSplit(focusTimelinePct - 5, true),
+    },
+    icon('minus', 14)
+  );
+
+  const focusIncBtn = el(
+    'button',
+    {
+      type: 'button',
+      className: 'anim-focus-step-btn',
+      title: 'Aumentar altura da timeline',
+      'aria-label': 'Aumentar altura da timeline',
+      onPointerDown: (e) => e.stopPropagation(),
+      onClick: () => applyFocusSplit(focusTimelinePct + 5, true),
+    },
+    icon('plus', 14)
+  );
+
+  const focusResizer = el(
+    'div',
+    {
+      className: 'anim-focus-resizer',
+      role: 'separator',
+      'aria-orientation': 'horizontal',
+      'aria-label': 'Ajustar altura da timeline',
+      'aria-valuemin': String(MIN_FOCUS_TL_PCT),
+      'aria-valuemax': String(MAX_FOCUS_TL_PCT),
+      'aria-valuenow': String(focusTimelinePct),
+      tabindex: '0',
+      title: 'Arraste para redimensionar prancheta e timeline',
+    },
+    [
+      focusDecBtn,
+      el('div', { className: 'anim-focus-resizer-grip', 'aria-hidden': 'true' }),
+      focusRatioBtn,
+      focusIncBtn,
+    ]
+  );
+
   const timelineCard = el('div', { className: 'anim-timeline-card' }, [timeline.el]);
+  const stageCard = el('div', { className: 'anim-stage-card' }, [stage.el]);
   const centerCol = el('main', { className: 'anim-col anim-col-center' }, [
-    el('div', { className: 'anim-stage-card' }, [stage.el]),
+    stageCard,
+    focusResizer,
     timelineCard,
   ]);
+
+  function applyFocusSplit(nextPct, persist = false) {
+    focusTimelinePct = clampFocusTimelinePct(nextPct);
+    const stagePct = 100 - focusTimelinePct;
+    centerCol.style.setProperty('--anim-focus-stage-pct', String(stagePct));
+    centerCol.style.setProperty('--anim-focus-tl-pct', String(focusTimelinePct));
+    focusResizer.setAttribute('aria-valuenow', String(focusTimelinePct));
+    focusRatioBtn.textContent = `${stagePct}% / ${focusTimelinePct}%`;
+    focusRatioBtn.title =
+      focusTimelinePct === DEFAULT_FOCUS_TL_PCT
+        ? 'Proporção padrão: 70% prancheta / 30% timeline'
+        : 'Toque para restaurar 70% / 30%';
+    focusDecBtn.disabled = focusTimelinePct <= MIN_FOCUS_TL_PCT;
+    focusIncBtn.disabled = focusTimelinePct >= MAX_FOCUS_TL_PCT;
+    if (persist) {
+      try {
+        window.localStorage?.setItem(FOCUS_TL_PCT_PREF_KEY, String(focusTimelinePct));
+      } catch {
+        // ignore storage errors
+      }
+    }
+  }
+
+  let activeResizePointerId = null;
+  focusResizer.addEventListener('pointerdown', (e) => {
+    if (e.target.closest('button')) return;
+    if (e.button !== undefined && e.button !== 0) return;
+    e.preventDefault();
+    activeResizePointerId = e.pointerId;
+    centerCol.classList.add('is-resizing');
+    try { focusResizer.setPointerCapture?.(e.pointerId); } catch { /* noop */ }
+  });
+  focusResizer.addEventListener('pointermove', (e) => {
+    if (activeResizePointerId === null || e.pointerId !== activeResizePointerId) return;
+    e.preventDefault();
+    const rect = centerCol.getBoundingClientRect();
+    const resizerH = focusResizer.offsetHeight || 30;
+    const availH = rect.height - resizerH;
+    if (availH <= 0) return;
+    const pointerFromBottom = rect.bottom - e.clientY - resizerH / 2;
+    const pct = (pointerFromBottom / availH) * 100;
+    applyFocusSplit(pct, false);
+  });
+  const endFocusResize = (e) => {
+    if (activeResizePointerId === null || (e && e.pointerId !== activeResizePointerId)) return;
+    try { focusResizer.releasePointerCapture?.(activeResizePointerId); } catch { /* noop */ }
+    activeResizePointerId = null;
+    centerCol.classList.remove('is-resizing');
+    applyFocusSplit(focusTimelinePct, true);
+  };
+  focusResizer.addEventListener('pointerup', endFocusResize);
+  focusResizer.addEventListener('pointercancel', endFocusResize);
+  focusResizer.addEventListener('dblclick', (e) => {
+    if (e.target.closest('button')) return;
+    applyFocusSplit(DEFAULT_FOCUS_TL_PCT, true);
+  });
+  focusResizer.addEventListener('keydown', (e) => {
+    if (e.key === 'ArrowUp') {
+      e.preventDefault();
+      applyFocusSplit(focusTimelinePct + 3, true);
+    } else if (e.key === 'ArrowDown') {
+      e.preventDefault();
+      applyFocusSplit(focusTimelinePct - 3, true);
+    } else if (e.key === 'Home') {
+      e.preventDefault();
+      applyFocusSplit(MIN_FOCUS_TL_PCT, true);
+    } else if (e.key === 'End') {
+      e.preventDefault();
+      applyFocusSplit(MAX_FOCUS_TL_PCT, true);
+    } else if (e.key === 'Enter' || e.key === ' ') {
+      e.preventDefault();
+      applyFocusSplit(DEFAULT_FOCUS_TL_PCT, true);
+    }
+  });
 
   const rightCol = el('aside', { className: 'anim-col anim-col-right' }, [
     paramsPanelEl,
@@ -807,6 +1100,7 @@ export function openAnimationEditorPage({
 
   function syncTimelineCardState() {
     timelineCard.classList.toggle('is-collapsed', !timelineOpen);
+    centerCol.classList.toggle('is-tl-collapsed', !timelineOpen);
   }
 
   // Mobile bottom navigation dock (Stage + Timeline ALWAYS stay visible above!)
@@ -814,6 +1108,7 @@ export function openAnimationEditorPage({
     { id: 'layers', label: 'Camadas', ic: 'layers' },
     { id: 'params', label: 'Ajustes', ic: 'sliders' },
     { id: 'presets', label: 'Presets', ic: 'sparkles' },
+    { id: 'focus', label: 'Palco', ic: 'panelBottom' },
     { id: 'export', label: 'Exportar', ic: 'download' },
   ];
   const bottomNav = el('nav', { className: 'anim-bottom-nav', 'aria-label': 'Seções da animação' });
@@ -829,7 +1124,14 @@ export function openAnimationEditorPage({
             className: `anim-nav-tab${activeTab === tb.id ? ' is-active' : ''}`,
             'aria-pressed': String(activeTab === tb.id),
             onClick: () => {
+              if (tb.id !== 'focus') lastNonFocusTab = tb.id;
               activeTab = tb.id;
+              if (tb.id === 'focus' && !timelineOpen) {
+                timelineOpen = true;
+                try { window.localStorage?.setItem(TIMELINE_PREF_KEY, '1'); } catch { /* noop */ }
+                syncTimelineCardState();
+                refreshTimelineOnly();
+              }
               syncMobileTab();
               renderBottomNav();
             },
@@ -842,6 +1144,12 @@ export function openAnimationEditorPage({
 
   function syncMobileTab() {
     overlay.dataset.tab = activeTab;
+    const isFocus = activeTab === 'focus';
+    focusToggleBtn.classList.toggle('is-active', isFocus);
+    focusToggleBtn.setAttribute('aria-pressed', String(isFocus));
+    focusToggleBtn.title = isFocus
+      ? 'Voltar ao modo completo do animador'
+      : 'Mostrar apenas prancheta e timeline (70% / 30%)';
     mobileSubHost.innerHTML = '';
     if (activeTab === 'export') {
       renderExportPanel();
@@ -1350,7 +1658,15 @@ export function openAnimationEditorPage({
       const chosenFormat = formats.find((f) => f.id === videoState.formatId) || formats[0];
       const targetFps = [24, 30, 60].includes(videoState.fps) ? videoState.fps : (anim.fps || 30);
       videoState.fps = targetFps;
-      const dims = computeExportDimensions(art, videoState.scale);
+      const dims = computeExportDimensions(art, videoState.resolution);
+      const resBadge = getResolutionBadge(dims.width, dims.height);
+      const resOpt = getResolutionOptionById(videoState.resolution);
+      videoState.bitrateMbps = clampBitrateMbps(videoState.bitrateMbps);
+      const estMbps = videoState.bitrateMbps.toFixed(1);
+      const totalPasses = anim.pingPong ? videoState.cycles * 2 : videoState.cycles;
+      const durPreviewSecNum = (anim.durationMs * totalPasses) / 1000;
+      const durPreviewSec = durPreviewSecNum.toFixed(1);
+      const estBytes = (videoState.bitrateMbps * 1_000_000 * durPreviewSecNum) / 8;
       const baseSlug = (art.name || 'animacao').toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '').replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '') || 'animacao';
 
       if (!supported) {
@@ -1385,15 +1701,17 @@ export function openAnimationEditorPage({
         {
           className: 'anim-select',
           disabled: videoState.busy,
-          'aria-label': 'Escala de resolução',
+          'aria-label': 'Resolução do vídeo',
           onChange: () => {
-            videoState.scale = Number(scaleSelect.value) || 1;
+            videoState.resolution = scaleSelect.value || 'fhd';
+            const nextDims = computeExportDimensions(art, videoState.resolution);
+            videoState.bitrateMbps = recommendedBitrateMbps(nextDims.width, nextDims.height, videoState.fps, videoState.quality);
             renderExportPanel();
           },
         },
-        VIDEO_SCALE_OPTIONS.map((opt) => el('option', { value: String(opt.value), selected: opt.value === videoState.scale }, opt.label))
+        VIDEO_RESOLUTION_OPTIONS.map((opt) => el('option', { value: opt.id, selected: opt.id === videoState.resolution }, opt.label))
       );
-      scaleSelect.value = String(videoState.scale);
+      scaleSelect.value = videoState.resolution;
 
       const fpsSelect = el(
         'select',
@@ -1403,6 +1721,8 @@ export function openAnimationEditorPage({
           'aria-label': 'Quadros por segundo',
           onChange: () => {
             videoState.fps = Number(fpsSelect.value) || 30;
+            videoState.bitrateMbps = recommendedBitrateMbps(dims.width, dims.height, videoState.fps, videoState.quality);
+            renderExportPanel();
           },
         },
         [24, 30, 60].map((v) => el('option', { value: String(v), selected: v === videoState.fps }, `${v} fps`))
@@ -1417,6 +1737,11 @@ export function openAnimationEditorPage({
           'aria-label': 'Qualidade do vídeo',
           onChange: () => {
             videoState.quality = qualSelect.value;
+            videoState.bitrateMbps =
+              videoState.quality === 'ultra'
+                ? MAX_BITRATE_MBPS
+                : recommendedBitrateMbps(dims.width, dims.height, videoState.fps, videoState.quality);
+            renderExportPanel();
           },
         },
         VIDEO_QUALITY_OPTIONS.map((q) => el('option', { value: q.id, selected: q.id === videoState.quality }, q.label))
@@ -1431,11 +1756,57 @@ export function openAnimationEditorPage({
           'aria-label': 'Número de ciclos',
           onChange: () => {
             videoState.cycles = Number(cyclesSelect.value) || 1;
+            renderExportPanel();
           },
         },
         [1, 2, 3].map((c) => el('option', { value: String(c), selected: c === videoState.cycles }, anim.pingPong ? `${c}× (ida e volta)` : (c === 1 ? '1 ciclo' : `${c} ciclos`)))
       );
       cyclesSelect.value = String(videoState.cycles);
+
+      const summarySizeEl = el('span', {}, `${videoState.fps} fps · ~${durPreviewSec}s · ${estMbps} Mbps · ~${formatBytesCompact(estBytes)}`);
+      const bitrateReadoutEl = el('span', { className: 'anim-bitrate-readout' }, `${estMbps} Mbps`);
+
+      const syncBitrateDisplay = (nextMbps) => {
+        videoState.bitrateMbps = clampBitrateMbps(nextMbps);
+        const label = videoState.bitrateMbps.toFixed(1);
+        const nextBytes = (videoState.bitrateMbps * 1_000_000 * durPreviewSecNum) / 8;
+        bitrateReadoutEl.textContent = `${label} Mbps`;
+        summarySizeEl.textContent = `${videoState.fps} fps · ~${durPreviewSec}s · ${label} Mbps · ~${formatBytesCompact(nextBytes)}`;
+      };
+
+      const bitrateSlider = el('input', {
+        type: 'range',
+        className: 'anim-slider',
+        min: String(MIN_BITRATE_MBPS),
+        max: String(MAX_BITRATE_MBPS),
+        step: '0.5',
+        value: String(videoState.bitrateMbps),
+        disabled: videoState.busy,
+        'aria-label': 'Bitragem do vídeo em Mbps',
+        onInput: () => {
+          bitrateNumInput.value = String(clampBitrateMbps(bitrateSlider.value));
+          syncBitrateDisplay(bitrateSlider.value);
+        },
+      });
+      bitrateSlider.value = String(videoState.bitrateMbps);
+
+      const bitrateNumInput = el('input', {
+        type: 'number',
+        className: 'anim-num-input anim-bitrate-input',
+        min: String(MIN_BITRATE_MBPS),
+        max: String(MAX_BITRATE_MBPS),
+        step: '0.5',
+        value: String(videoState.bitrateMbps),
+        disabled: videoState.busy,
+        'aria-label': 'Valor da bitragem em Mbps',
+        onChange: () => {
+          const clamped = clampBitrateMbps(bitrateNumInput.value);
+          bitrateNumInput.value = String(clamped);
+          bitrateSlider.value = String(clamped);
+          syncBitrateDisplay(clamped);
+        },
+      });
+      bitrateNumInput.value = String(videoState.bitrateMbps);
 
       const alphaInput = el('input', {
         type: 'checkbox',
@@ -1446,13 +1817,18 @@ export function openAnimationEditorPage({
         },
       });
 
-      const totalPasses = anim.pingPong ? videoState.cycles * 2 : videoState.cycles;
-      const durPreviewSec = ((anim.durationMs * totalPasses) / 1000).toFixed(1);
+      const bitrateField = el('div', { className: 'anim-bitrate-row' }, [
+        el('div', { className: 'anim-bitrate-head' }, [
+          el('span', {}, `Bitragem (${MIN_BITRATE_MBPS}–${MAX_BITRATE_MBPS} Mbps)`),
+          bitrateReadoutEl,
+        ]),
+        el('div', { className: 'anim-bitrate-control' }, [bitrateSlider, bitrateNumInput]),
+      ]);
 
       const form = el('div', { className: 'anim-video-form' }, [
         el('div', { className: 'anim-video-summary' }, [
-          el('span', {}, `${dims.width} × ${dims.height} px`),
-          el('span', {}, `${videoState.fps} fps · ~${durPreviewSec}s`),
+          el('span', {}, `${dims.width} × ${dims.height} px · ${resBadge}`),
+          summarySizeEl,
         ]),
         el('label', { className: 'anim-video-field' }, [el('span', {}, 'Formato'), fmtSelect]),
         el('div', { className: 'anim-video-grid' }, [
@@ -1461,6 +1837,7 @@ export function openAnimationEditorPage({
           el('label', { className: 'anim-video-field' }, [el('span', {}, 'Qualidade'), qualSelect]),
           el('label', { className: 'anim-video-field' }, [el('span', {}, 'Repetição'), cyclesSelect]),
         ]),
+        bitrateField,
         chosenFormat?.supportsAlpha
           ? el('label', { className: 'anim-video-check' }, [alphaInput, el('span', {}, 'Fundo transparente (WebM)')])
           : null,
@@ -1512,9 +1889,10 @@ export function openAnimationEditorPage({
             artboard: art,
             anim,
             lgRenderMode,
-            scale: videoState.scale,
+            resolution: videoState.resolution,
             fps: videoState.fps,
             quality: videoState.quality,
+            bitrateMbps: videoState.bitrateMbps,
             formatId: videoState.formatId,
             cycles: anim.pingPong ? videoState.cycles * 2 : videoState.cycles,
             transparent: Boolean(videoState.transparent && chosenFormat?.supportsAlpha),
@@ -1588,8 +1966,9 @@ export function openAnimationEditorPage({
                     type: 'button',
                     className: 'anim-action-btn is-primary',
                     onClick: () => {
-                      downloadBlobFile(`${baseSlug}-animacao.${videoState.result.ext}`, videoState.result.blob);
-                      onNotify?.(`Download iniciado: ${baseSlug}-animacao.${videoState.result.ext}`, 'success');
+                      const resTag = resOpt?.tag || getResolutionBadge(videoState.result.width, videoState.result.height).toLowerCase().replace(/\s+/g, '-');
+                      downloadBlobFile(`${baseSlug}-${resTag}.${videoState.result.ext}`, videoState.result.blob);
+                      onNotify?.(`Download iniciado: ${baseSlug}-${resTag}.${videoState.result.ext}`, 'success');
                     },
                   },
                   [icon('download', 16), el('span', {}, `Baixar .${videoState.result.ext}`)]
@@ -1613,7 +1992,7 @@ export function openAnimationEditorPage({
           el('div', { className: 'anim-video-result' }, [
             videoEl,
             el('div', { className: 'anim-video-result-meta' }, [
-              `${res.ext.toUpperCase()} · ${res.width}×${res.height} · ${res.fps} fps · ${(res.durationMs / 1000).toFixed(1)}s · ${formatBytesCompact(res.sizeBytes)}`,
+              `${res.ext.toUpperCase()} · ${res.width}×${res.height} (${res.resolutionLabel || getResolutionBadge(res.width, res.height)}) · ${res.fps} fps · ${(res.bitrate / 1_000_000).toFixed(1)} Mbps · ${(res.durationMs / 1000).toFixed(1)}s · ${formatBytesCompact(res.sizeBytes)}`,
             ]),
           ])
         );
@@ -1621,11 +2000,154 @@ export function openAnimationEditorPage({
       return;
     }
 
+    if (exportFormat === 'json') {
+      const code = exportAnimationToJson(workingDoc, art, anim, {
+        includeObjects: jsonState.includeObjects,
+      });
+      const parsedPreview = parseAndValidateAnimationJson(code);
+      const summary = parsedPreview.ok
+        ? parsedPreview.bundle.stats
+        : summarizeAnimationBundle({ animation: anim });
+      const sizeKb = (new Blob([code]).size / 1024).toFixed(1);
+      const baseName = (art.name || 'animacao')
+        .toLowerCase()
+        .normalize('NFD')
+        .replace(/[\u0300-\u036f]/g, '')
+        .replace(/[^a-z0-9]+/g, '-')
+        .replace(/^-+|-+$/g, '') || 'animacao';
+
+      const includeObjectsInput = el('input', {
+        type: 'checkbox',
+        checked: Boolean(jsonState.includeObjects),
+        onChange: () => {
+          jsonState.includeObjects = includeObjectsInput.checked;
+          renderExportPanel();
+        },
+      });
+
+      const modeSelect = el(
+        'select',
+        {
+          className: 'anim-select',
+          'aria-label': 'Modo de importação do JSON',
+          onChange: () => {
+            jsonState.importMode = modeSelect.value === 'replace' ? 'replace' : 'merge';
+          },
+        },
+        [
+          el('option', { value: 'merge', selected: jsonState.importMode === 'merge' }, 'Adicionar à prancheta (mantém atuais)'),
+          el('option', { value: 'replace', selected: jsonState.importMode === 'replace' }, 'Substituir prancheta atual'),
+        ]
+      );
+      modeSelect.value = jsonState.importMode;
+
+      const codeArea = el('textarea', {
+        className: 'anim-export-code',
+        value: code,
+        spellcheck: false,
+        'aria-label': 'JSON de animação exportado ou para importação',
+      });
+
+      const summaryBar = el('div', { className: 'anim-video-summary' }, [
+        el(
+          'span',
+          {},
+          jsonState.includeObjects
+            ? `${summary.objectCount} obj · ${summary.layerCount} cam · ${summary.keyframeCount} kf`
+            : `${summary.animatedObjectCount} obj anim. · ${summary.keyframeCount} kf`
+        ),
+        el('span', {}, `${(anim.durationMs / 1000).toFixed(1)}s · ${sizeKb} KB`),
+      ]);
+
+      const exportActions = el('div', { className: 'anim-export-actions' }, [
+        el(
+          'button',
+          {
+            type: 'button',
+            className: 'anim-action-btn',
+            onClick: async () => {
+              try {
+                await navigator.clipboard.writeText(code);
+                onNotify?.('JSON copiado para a área de transferência!', 'success');
+              } catch {
+                codeArea.select();
+                onNotify?.('Selecione e copie o JSON manualmente.', 'info');
+              }
+            },
+          },
+          [icon('copy', 16), el('span', {}, 'Copiar')]
+        ),
+        el(
+          'button',
+          {
+            type: 'button',
+            className: 'anim-action-btn is-primary',
+            onClick: () => {
+              const suffix = jsonState.includeObjects ? 'animacao-completa' : 'animacao';
+              const filename = `${baseName}-${suffix}.json`;
+              downloadTextFile(filename, code, 'application/json;charset=utf-8');
+              onNotify?.(`Arquivo ${filename} baixado!`, 'success');
+            },
+          },
+          [icon('download', 16), el('span', {}, 'Baixar .json')]
+        ),
+      ]);
+
+      const importCard = el('div', { className: 'anim-json-import-box' }, [
+        el('div', { className: 'anim-json-import-head' }, [
+          el('span', { className: 'anim-json-import-title' }, 'Importar JSON de Animação'),
+          el('span', { className: 'anim-json-import-sub' }, 'Aceita arquivos completos (objetos + animação) ou somente keyframes.'),
+        ]),
+        el('label', { className: 'anim-video-field' }, [el('span', {}, 'Ao importar'), modeSelect]),
+        el('div', { className: 'anim-export-actions' }, [
+          el(
+            'button',
+            {
+              type: 'button',
+              className: 'anim-action-btn is-primary',
+              onClick: () => triggerJsonFilePicker(jsonState.importMode),
+            },
+            [icon('upload', 16), el('span', {}, 'Importar .json')]
+          ),
+          el(
+            'button',
+            {
+              type: 'button',
+              className: 'anim-action-btn',
+              onClick: () => {
+                importAnimationFromJsonText(codeArea.value, jsonState.importMode);
+              },
+            },
+            [icon('check', 16), el('span', {}, 'Aplicar texto')]
+          ),
+        ]),
+        jsonState.status
+          ? el(
+              'p',
+              {
+                className: `anim-json-status${jsonState.statusKind === 'error' ? ' is-error' : ' is-success'}`,
+              },
+              jsonState.status
+            )
+          : null,
+      ]);
+
+      exportPanelEl.append(
+        summaryBar,
+        el('label', { className: 'anim-video-check' }, [
+          includeObjectsInput,
+          el('span', {}, 'Incluir objetos, camadas e recursos no JSON'),
+        ]),
+        exportActions,
+        codeArea,
+        importCard
+      );
+      return;
+    }
+
     const code =
       exportFormat === 'css'
         ? exportAnimationToCss(workingDoc, art, anim)
-        : exportFormat === 'json'
-        ? exportAnimationToJson(workingDoc, art, anim)
         : exportAnimationToSmilSnippet(workingDoc, art, anim);
 
     const codeArea = el('textarea', {
@@ -1659,7 +2181,7 @@ export function openAnimationEditorPage({
           type: 'button',
           className: 'anim-action-btn is-primary',
           onClick: () => {
-            const ext = exportFormat === 'css' ? 'css' : exportFormat === 'json' ? 'json' : 'svg';
+            const ext = exportFormat === 'css' ? 'css' : 'svg';
             const baseName = (art.name || 'animacao').toLowerCase().replace(/[^a-z0-9]+/g, '-');
             downloadTextFile(`${baseName}-animacao.${ext}`, code);
             onNotify?.(`Arquivo ${baseName}-animacao.${ext} baixado!`, 'success');
@@ -1807,6 +2329,7 @@ export function openAnimationEditorPage({
   document.body.appendChild(overlay);
   window.addEventListener('keydown', onKeyDown);
 
+  applyFocusSplit(focusTimelinePct, false);
   syncTimelineCardState();
   syncMobileTab();
   renderBottomNav();

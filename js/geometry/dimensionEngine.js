@@ -560,7 +560,7 @@ function computeAncestorChainSignature(doc, obj) {
   let guard = 0;
   while (curr && guard++ < 16) {
     const tr = curr.transform || {};
-    parts.push(`${curr.id}:${tr.x ?? 0},${tr.y ?? 0},${tr.width ?? 0},${tr.height ?? 0},${tr.rotation ?? 0},${tr.skewX ?? 0},${tr.skewY ?? 0},${tr.flipX ? 1 : 0},${tr.flipY ? 1 : 0}`);
+    parts.push(`${curr.id}:${tr.x ?? 0},${tr.y ?? 0},${tr.width ?? 0},${tr.height ?? 0},${tr.rotation ?? 0},${tr.skewX ?? 0},${tr.skewY ?? 0},${tr.scaleX ?? 1},${tr.scaleY ?? 1},${tr.flipX ? 1 : 0},${tr.flipY ? 1 : 0}`);
     curr = curr.parentId ? doc.objects?.[curr.parentId] : null;
   }
   return parts.join('^');

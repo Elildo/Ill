@@ -1098,17 +1098,26 @@ export function formatSvgMatrix(m, precision = 5) {
 
 export function buildObjectLocalMatrix(obj, offsetX = 0, offsetY = 0) {
   const tr = obj?.transform || {};
-  const relX = (tr.x || 0) - offsetX;
-  const relY = (tr.y || 0) - offsetY;
-  const width = tr.width || 0;
-  const height = tr.height || 0;
-  const px = width * (tr.pivotX ?? 0.5);
-  const py = height * (tr.pivotY ?? 0.5);
+  const relX = (Number(tr.x) || 0) - offsetX;
+  const relY = (Number(tr.y) || 0) - offsetY;
+  const width = Number(tr.width) || 0;
+  const height = Number(tr.height) || 0;
+  const pivotX = Number.isFinite(Number(tr.pivotX)) ? Number(tr.pivotX) : 0.5;
+  const pivotY = Number.isFinite(Number(tr.pivotY)) ? Number(tr.pivotY) : 0.5;
+  const px = width * pivotX;
+  const py = height * pivotY;
+  const rotation = Number(tr.rotation) || 0;
+  const skewX = Number(tr.skewX) || 0;
+  const skewY = Number(tr.skewY) || 0;
+  const sx = Number.isFinite(Number(tr.scaleX)) ? Number(tr.scaleX) : 1;
+  const sy = Number.isFinite(Number(tr.scaleY)) ? Number(tr.scaleY) : 1;
+  const hasSkew = Math.abs(skewX) > 1e-4 || Math.abs(skewY) > 1e-4;
+  const hasScale = Math.abs(sx - 1) > 1e-4 || Math.abs(sy - 1) > 1e-4;
 
   let m = [1, 0, 0, 1, relX, relY];
 
-  if (tr.rotation) {
-    const rad = (tr.rotation * Math.PI) / 180;
+  if (Math.abs(rotation) > 1e-4) {
+    const rad = (rotation * Math.PI) / 180;
     const cos = Math.cos(rad);
     const sin = Math.sin(rad);
     m = multiplyAffine(m, [1, 0, 0, 1, px, py]);
@@ -1116,25 +1125,28 @@ export function buildObjectLocalMatrix(obj, offsetX = 0, offsetY = 0) {
     m = multiplyAffine(m, [1, 0, 0, 1, -px, -py]);
   }
 
-  if (tr.skewX || tr.skewY) {
+  if (hasSkew || hasScale) {
     m = multiplyAffine(m, [1, 0, 0, 1, px, py]);
-    if (tr.skewX) {
-      const tx = Math.tan((tr.skewX * Math.PI) / 180);
+    if (Math.abs(skewX) > 1e-4) {
+      const tx = Math.tan((skewX * Math.PI) / 180);
       m = multiplyAffine(m, [1, 0, tx, 1, 0, 0]);
     }
-    if (tr.skewY) {
-      const ty = Math.tan((tr.skewY * Math.PI) / 180);
+    if (Math.abs(skewY) > 1e-4) {
+      const ty = Math.tan((skewY * Math.PI) / 180);
       m = multiplyAffine(m, [1, ty, 0, 1, 0, 0]);
+    }
+    if (hasScale) {
+      m = multiplyAffine(m, [sx, 0, 0, sy, 0, 0]);
     }
     m = multiplyAffine(m, [1, 0, 0, 1, -px, -py]);
   }
 
   if (tr.flipX || tr.flipY) {
-    const sx = tr.flipX ? -1 : 1;
-    const sy = tr.flipY ? -1 : 1;
+    const fxScale = tr.flipX ? -1 : 1;
+    const fyScale = tr.flipY ? -1 : 1;
     const fx = tr.flipX ? width : 0;
     const fy = tr.flipY ? height : 0;
-    m = multiplyAffine(m, [sx, 0, 0, sy, fx, fy]);
+    m = multiplyAffine(m, [fxScale, 0, 0, fyScale, fx, fy]);
   }
 
   return m;
