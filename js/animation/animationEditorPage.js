@@ -897,6 +897,7 @@ export function openAnimationEditorPage({
     const visiblePresets = ANIMATION_PRESETS.filter((pr) => {
       if (!pr.onlyFor) return true;
       if (pr.onlyFor === 'objectsOnPath') return Boolean(selObj.objectsOnPathMeta?.live);
+      if (pr.onlyFor === 'text') return selObj.kind === 'text';
       return true;
     });
     visiblePresets.forEach((pr) => {

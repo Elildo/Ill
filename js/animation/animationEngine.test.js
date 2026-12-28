@@ -18,6 +18,7 @@ import {
 } from './animationSchema.js';
 import {
   applyPresetToObject,
+  applyTextReveal,
   clearObjectAnimation,
   clearTrack,
   deleteKeyframe,
@@ -756,4 +757,92 @@ test('objectsOnPath exposes Caminho controls/presets and animates instances immu
   // Base document stays strictly untouched
   assert.equal(doc.objects[oopId].childIds.length, origChildCount);
   assert.equal(doc.objects[origFirstId].transform.x, origFirstX);
+});
+
+test('expanded text animation controls support typewriter/word/line reveal, glow, skew, gradient, and highlight immutably', () => {
+  const doc = createSampleDoc();
+  doc.objects.title_1 = {
+    id: 'title_1',
+    artboardId: 'ab_1',
+    name: 'Título Hero',
+    kind: 'text',
+    visible: true,
+    opacity: 1,
+    transform: { x: 80, y: 120, width: 520, height: 180, rotation: 0, skewX: 0, skewY: 0, flipX: false, flipY: false, pivotX: 0.5, pivotY: 0.5 },
+    text: {
+      content: 'Olá Mundo\nIllustra Studio',
+      fontFamily: 'Inter',
+      fontSize: 48,
+      fontWeight: 700,
+      color: '#111827',
+      runs: [
+        { id: 'r1', text: 'Olá ', style: { color: '#EF4444' } },
+        { id: 'r2', text: 'Mundo\nIllustra Studio', style: { color: '#2563EB' } },
+      ],
+    },
+  };
+
+  // All new text descriptors exist
+  [
+    'text.revealMode',
+    'text.revealProgress',
+    'text.revealCursor',
+    'text.italic',
+    'text.skewX',
+    'text.caseTransform',
+    'text.smallCaps',
+    'text.underline',
+    'text.strikethrough',
+    'text.decorationStyle',
+    'text.fillType',
+    'text.gradientFrom',
+    'text.gradientTo',
+    'text.glowColor',
+    'text.glowBlur',
+    'text.backgroundEnabled',
+    'text.backgroundColor',
+    'text.backgroundPadding',
+    'text.backgroundRadius',
+    'text.firstLineIndent',
+    'text.columns',
+    'text.columnGap',
+    'text.shadowColor',
+  ].forEach((propPath) => {
+    assert.ok(findParamDescriptor(doc.objects.title_1, propPath), `missing descriptor: ${propPath}`);
+  });
+
+  // applyTextReveal slices words, lines, and chars while preserving multi-run colors
+  const wordSample = { content: '', runs: doc.objects.title_1.text.runs.map((r) => ({ ...r })) };
+  applyTextReveal(wordSample, 'words', 0.5, false, 0);
+  assert.equal(wordSample.content, 'Olá Mundo');
+  assert.equal(wordSample.runs[0].style.color, '#EF4444');
+  assert.equal(wordSample.runs[1].style.color, '#2563EB');
+
+  const lineSample = { content: 'Linha 1\nLinha 2' };
+  applyTextReveal(lineSample, 'lines', 0.5, false, 0);
+  assert.equal(lineSample.content, 'Linha 1');
+
+  const charSample = { content: 'ABCDE' };
+  applyTextReveal(charSample, 'chars', 0.4, true, 0);
+  assert.equal(charSample.content, 'AB|');
+
+  // textTypewriter preset + glow/italic/backgroundEnabled evaluate immutably
+  let anim = applyPresetToObject(createEmptyArtboardAnimation('ab_1'), doc.objects.title_1, 'textTypewriter');
+  anim = upsertKeyframe(anim, 'title_1', 'text.italic', 0, true, 'step');
+  anim = upsertKeyframe(anim, 'title_1', 'text.backgroundEnabled', 0, true, 'step');
+  anim = upsertKeyframe(anim, 'title_1', 'text.glowBlur', 0, 0, 'linear');
+  anim = upsertKeyframe(anim, 'title_1', 'text.glowBlur', 4000, 16, 'linear');
+
+  const midDoc = evaluateArtboardAtTime(doc, 'ab_1', anim, 1560);
+  assert.ok(midDoc.objects.title_1.text.content.length < doc.objects.title_1.text.content.length);
+  assert.equal(midDoc.objects.title_1.text.fontStyle, 'italic');
+  assert.equal(midDoc.objects.title_1.text.backgroundColor, '#2563EB');
+  assert.ok(midDoc.objects.title_1.text.glowBlur > 5);
+
+  const endDoc = evaluateArtboardAtTime(doc, 'ab_1', anim, 4000);
+  assert.equal(endDoc.objects.title_1.text.content, 'Olá Mundo\nIllustra Studio');
+
+  // Original document text remains untouched
+  assert.equal(doc.objects.title_1.text.content, 'Olá Mundo\nIllustra Studio');
+  assert.equal(doc.objects.title_1.text.runs.length, 2);
 });

@@ -66,6 +66,29 @@ const TEXT_ALIGN_OPTIONS = [
   { value: 'right', label: 'Direita' },
   { value: 'justify', label: 'Justificado' },
 ];
+const TEXT_CASE_OPTIONS = [
+  { value: 'none', label: 'Normal' },
+  { value: 'uppercase', label: 'MAIÚSCULAS' },
+  { value: 'lowercase', label: 'minúsculas' },
+  { value: 'capitalize', label: 'Iniciais Maiúsculas' },
+];
+const TEXT_FILL_TYPE_OPTIONS = [
+  { value: 'solid', label: 'Cor Sólida' },
+  { value: 'gradient', label: 'Gradiente Linear' },
+];
+const TEXT_REVEAL_MODE_OPTIONS = [
+  { value: 'none', label: 'Desativado' },
+  { value: 'chars', label: 'Letra por Letra' },
+  { value: 'words', label: 'Palavra por Palavra' },
+  { value: 'lines', label: 'Linha por Linha' },
+];
+const TEXT_DECO_STYLE_OPTIONS = [
+  { value: 'solid', label: 'Contínuo' },
+  { value: 'double', label: 'Duplo' },
+  { value: 'dotted', label: 'Pontilhado' },
+  { value: 'dashed', label: 'Tracejado' },
+  { value: 'wavy', label: 'Ondulado' },
+];
 const SNELL_MODE_OPTIONS = [
   { value: 'snell', label: 'Snell Exato' },
   { value: 'paraxial', label: 'Paraxial' },
@@ -214,24 +237,54 @@ const STROKE_PARAMS = [
 ];
 
 const TEXT_PARAMS = [
+  // Revelação / Typewriter (não destrutiva no palco e vídeo)
+  p('text.revealMode', 'Modo de Revelação', 'select', { options: TEXT_REVEAL_MODE_OPTIONS, defaultVal: 'none' }),
+  p('text.revealProgress', 'Progresso da Revelação', 'number', { min: 0, max: 1, step: 0.01, unit: '%', scaleDisplay: 100, defaultVal: 1 }),
+  p('text.revealCursor', 'Cursor na Revelação (|)', 'boolean', { defaultVal: false }),
+  // Tipografia e estilo
   p('text.fontSize', 'Tamanho da Fonte', 'number', { min: 4, max: 10000, step: 1, unit: 'px', defaultVal: 36 }),
   p('text.fontWeight', 'Peso da Fonte', 'number', { min: 100, max: 900, step: 100, unit: '', defaultVal: 600 }),
+  p('text.italic', 'Itálico', 'boolean', { defaultVal: false }),
+  p('text.skewX', 'Inclinação (Skew X)', 'number', { min: -35, max: 35, step: 0.5, unit: '°', defaultVal: 0 }),
+  p('text.caseTransform', 'Caixa do Texto', 'select', { options: TEXT_CASE_OPTIONS, defaultVal: 'none' }),
+  p('text.smallCaps', 'Versalete (Small Caps)', 'boolean', { defaultVal: false }),
+  p('text.underline', 'Sublinhado', 'boolean', { defaultVal: false }),
+  p('text.strikethrough', 'Tachado', 'boolean', { defaultVal: false }),
+  p('text.decorationStyle', 'Estilo da Linha', 'select', { options: TEXT_DECO_STYLE_OPTIONS, defaultVal: 'solid' }),
+  // Cor, gradiente e brilho
+  p('text.fillType', 'Tipo de Cor', 'select', { options: TEXT_FILL_TYPE_OPTIONS, defaultVal: 'solid' }),
   p('text.color', 'Cor do Texto', 'color', { defaultVal: '#F8FAFC' }),
+  p('text.gradientFrom', 'Gradiente Início', 'color', { defaultVal: '#A78BFA' }),
+  p('text.gradientTo', 'Gradiente Fim', 'color', { defaultVal: '#38BDF8' }),
+  p('text.gradientAngle', 'Ângulo Gradiente', 'number', { min: -360, max: 360, step: 1, unit: '°', defaultVal: 45 }),
   p('text.opacity', 'Opacidade do Texto', 'number', { min: 0, max: 1, step: 0.01, unit: '%', scaleDisplay: 100, defaultVal: 1 }),
+  p('text.glowColor', 'Cor do Brilho (Glow)', 'color', { defaultVal: '#38BDF8' }),
+  p('text.glowBlur', 'Raio do Brilho (Glow)', 'number', { min: 0, max: 24, step: 0.5, unit: 'px', defaultVal: 0 }),
+  // Fundo / Destaque
+  p('text.backgroundEnabled', 'Destaque (Fundo)', 'boolean', { defaultVal: false }),
+  p('text.backgroundColor', 'Cor do Destaque', 'color', { defaultVal: '#2563EB' }),
+  p('text.backgroundPadding', 'Margem do Destaque', 'number', { min: 0, max: 16, step: 0.5, unit: 'px', defaultVal: 3 }),
+  p('text.backgroundRadius', 'Raio do Destaque', 'number', { min: 0, max: 20, step: 0.5, unit: 'px', defaultVal: 3 }),
+  // Espaçamento e layout
   p('text.align', 'Alinhamento', 'select', { options: TEXT_ALIGN_OPTIONS, defaultVal: 'left' }),
   p('text.letterSpacing', 'Espaçamento Letras', 'number', { min: -20, max: 120, step: 0.5, unit: 'px', defaultVal: 0 }),
   p('text.wordSpacing', 'Espaçamento Palavras', 'number', { min: -20, max: 120, step: 0.5, unit: 'px', defaultVal: 0 }),
   p('text.lineHeight', 'Altura da Linha', 'number', { min: 0.6, max: 4, step: 0.05, unit: '×', defaultVal: 1.3 }),
   p('text.paragraphSpacing', 'Espaço Parágrafo', 'number', { min: 0, max: 200, step: 1, unit: 'px', defaultVal: 8 }),
+  p('text.firstLineIndent', 'Recuo 1ª Linha', 'number', { min: 0, max: 200, step: 1, unit: 'px', defaultVal: 0 }),
+  p('text.columns', 'Colunas', 'number', { min: 1, max: 4, step: 1, unit: '', defaultVal: 1 }),
+  p('text.columnGap', 'Espaço entre Colunas', 'number', { min: 0, max: 120, step: 1, unit: 'px', defaultVal: 20 }),
+  // Escala e deformação
   p('text.scaleX', 'Escala Texto X', 'number', { min: 20, max: 300, step: 1, unit: '%', defaultVal: 100 }),
   p('text.scaleY', 'Escala Texto Y', 'number', { min: 20, max: 300, step: 1, unit: '%', defaultVal: 100 }),
   p('text.baselineShift', 'Linha de Base', 'number', { min: -200, max: 200, step: 1, unit: 'px', defaultVal: 0 }),
   p('text.arcAmount', 'Curvatura (Arco)', 'number', { min: -100, max: 100, step: 1, unit: '%', defaultVal: 0 }),
   p('text.textPathOffset', 'Posição no Caminho', 'number', { min: 0, max: 100, step: 1, unit: '%', defaultVal: 0 }),
-  p('text.gradientAngle', 'Ângulo Gradiente', 'number', { min: -360, max: 360, step: 1, unit: '°', defaultVal: 45 }),
+  // Contorno e sombra
   p('text.strokeColor', 'Cor Contorno Texto', 'color', { defaultVal: '#000000' }),
   p('text.strokeWidth', 'Espessura Contorno', 'number', { min: 0, max: 40, step: 0.5, unit: 'px', defaultVal: 0 }),
   p('text.shadowEnabled', 'Sombra Ativa', 'boolean', { defaultVal: false }),
+  p('text.shadowColor', 'Cor da Sombra', 'color', { defaultVal: '#000000' }),
   p('text.shadowBlur', 'Sombra Desfoque', 'number', { min: 0, max: 80, step: 1, unit: 'px', defaultVal: 8 }),
   p('text.shadowOffsetX', 'Sombra Offset X', 'number', { min: -120, max: 120, step: 1, unit: 'px', defaultVal: 2 }),
   p('text.shadowOffsetY', 'Sombra Offset Y', 'number', { min: -120, max: 120, step: 1, unit: 'px', defaultVal: 4 }),
@@ -922,6 +975,100 @@ export const ANIMATION_PRESETS = [
           { t: 0, v: norm, e: 'easeInOut' },
           { t: Math.round(durationMs * 0.5), v: norm + 28, e: 'easeInOut' },
           { t: durationMs, v: norm, e: 'easeInOut' },
+        ],
+      };
+    },
+  },
+  {
+    id: 'textTypewriter',
+    name: 'Máquina de Escrever',
+    description: 'Revela o texto letra por letra com cursor.',
+    onlyFor: 'text',
+    build(_obj, durationMs) {
+      return {
+        'text.revealMode': [{ t: 0, v: 'chars', e: 'step' }],
+        'text.revealCursor': [{ t: 0, v: true, e: 'step' }],
+        'text.revealProgress': [
+          { t: 0, v: 0, e: 'linear' },
+          { t: Math.round(durationMs * 0.78), v: 1, e: 'linear' },
+          { t: durationMs, v: 1, e: 'linear' },
+        ],
+      };
+    },
+  },
+  {
+    id: 'textWordsReveal',
+    name: 'Revelar Palavras',
+    description: 'Aparece palavra por palavra com fade suave.',
+    onlyFor: 'text',
+    build(_obj, durationMs) {
+      return {
+        'text.revealMode': [{ t: 0, v: 'words', e: 'step' }],
+        'text.revealCursor': [{ t: 0, v: false, e: 'step' }],
+        'text.revealProgress': [
+          { t: 0, v: 0, e: 'easeOut' },
+          { t: Math.round(durationMs * 0.75), v: 1, e: 'linear' },
+        ],
+        opacity: [
+          { t: 0, v: 0.15, e: 'easeOut' },
+          { t: Math.round(durationMs * 0.3), v: 1, e: 'linear' },
+        ],
+      };
+    },
+  },
+  {
+    id: 'textTrackingExpand',
+    name: 'Abertura de Letras',
+    description: 'Expande o espaçamento entre letras ao surgir.',
+    onlyFor: 'text',
+    build(obj, durationMs) {
+      const endLs = Number(getValueAtPath(obj, 'text.letterSpacing', 0)) || 0;
+      return {
+        'text.letterSpacing': [
+          { t: 0, v: Math.max(-16, endLs - 8), e: 'easeOutCubic' },
+          { t: Math.round(durationMs * 0.55), v: Math.min(120, endLs + 14), e: 'easeInOut' },
+          { t: durationMs, v: endLs, e: 'linear' },
+        ],
+        opacity: [
+          { t: 0, v: 0, e: 'easeOut' },
+          { t: Math.round(durationMs * 0.25), v: 1, e: 'linear' },
+        ],
+      };
+    },
+  },
+  {
+    id: 'textNeonGlow',
+    name: 'Brilho Neon',
+    description: 'Pulsa o glow e inclina suavemente o texto.',
+    onlyFor: 'text',
+    build(obj, durationMs) {
+      const glowC = getValueAtPath(obj, 'text.glowColor', '#38BDF8') || '#38BDF8';
+      return {
+        'text.glowColor': [{ t: 0, v: glowC, e: 'step' }],
+        'text.glowBlur': [
+          { t: 0, v: 2, e: 'easeInOut' },
+          { t: Math.round(durationMs * 0.5), v: 20, e: 'easeInOut' },
+          { t: durationMs, v: 2, e: 'easeInOut' },
+        ],
+        'text.skewX': [
+          { t: 0, v: 0, e: 'easeInOut' },
+          { t: Math.round(durationMs * 0.5), v: 8, e: 'easeInOut' },
+          { t: durationMs, v: 0, e: 'easeInOut' },
+        ],
+      };
+    },
+  },
+  {
+    id: 'textArcWave',
+    name: 'Onda em Arco',
+    description: 'Curva o texto em arco de cima para baixo.',
+    onlyFor: 'text',
+    build(_obj, durationMs) {
+      return {
+        'text.arcAmount': [
+          { t: 0, v: -45, e: 'easeInOut' },
+          { t: Math.round(durationMs * 0.5), v: 45, e: 'easeInOut' },
+          { t: durationMs, v: -45, e: 'easeInOut' },
         ],
       };
     },

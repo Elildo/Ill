@@ -295,6 +295,77 @@ export function interpolateWidthProfile(profA, profB, t, baseHalf = 2) {
   });
 }
 
+/**
+ * Non-destructively slices plain or multi-run rich text for typewriter/word/line reveals
+ * while preserving every revealed run's inline styling.
+ */
+export function applyTextReveal(textObj, mode = 'none', progress = 1, showCursor = false, timeMs = 0) {
+  if (!textObj || !mode || mode === 'none') return textObj;
+  const p = clamp(Number.isFinite(Number(progress)) ? Number(progress) : 1, 0, 1);
+  const hasRuns = Array.isArray(textObj.runs) && textObj.runs.length > 0;
+  const fullText = hasRuns
+    ? textObj.runs.map((r) => String(r?.text ?? '')).join('')
+    : String(textObj.content ?? '');
+
+  if (p >= 1) {
+    textObj.content = fullText;
+    return textObj;
+  }
+
+  let cutoff = fullText.length;
+  if (mode === 'chars') {
+    cutoff = Math.round(fullText.length * p);
+  } else if (mode === 'words') {
+    const wordEnds = [];
+    const re = /\S+/g;
+    let m;
+    while ((m = re.exec(fullText)) !== null) {
+      wordEnds.push(m.index + m[0].length);
+    }
+    const targetCount = Math.round(wordEnds.length * p);
+    cutoff = targetCount <= 0 ? 0 : wordEnds[Math.min(wordEnds.length - 1, targetCount - 1)];
+  } else if (mode === 'lines') {
+    const lines = fullText.split('\n');
+    const targetLines = Math.round(lines.length * p);
+    if (targetLines <= 0) {
+      cutoff = 0;
+    } else {
+      cutoff = lines.slice(0, targetLines).join('\n').length;
+    }
+  }
+
+  const cursorVisible = Boolean(showCursor && p < 1 && Math.floor((Number(timeMs) || 0) / 500) % 2 === 0);
+  if (hasRuns) {
+    let remaining = cutoff;
+    const slicedRuns = [];
+    for (let i = 0; i < textObj.runs.length && remaining > 0; i++) {
+      const r = textObj.runs[i];
+      const txt = String(r?.text ?? '');
+      if (!txt) continue;
+      if (txt.length <= remaining) {
+        slicedRuns.push({ ...r, text: txt });
+        remaining -= txt.length;
+      } else {
+        slicedRuns.push({ ...r, text: txt.slice(0, remaining) });
+        remaining = 0;
+      }
+    }
+    if (cursorVisible) {
+      const lastStyle = slicedRuns.length > 0 ? slicedRuns[slicedRuns.length - 1].style : (textObj.runs[0]?.style || {});
+      slicedRuns.push({ id: `${textObj.runs[0]?.id || 'run'}_cur`, text: '|', style: { ...(lastStyle || {}) } });
+    }
+    if (slicedRuns.length === 0) {
+      slicedRuns.push({ id: `${textObj.runs[0]?.id || 'run'}_empty`, text: '', style: {} });
+    }
+    textObj.runs = slicedRuns;
+    textObj.content = slicedRuns.map((r) => r.text).join('');
+  } else {
+    const baseSlice = fullText.slice(0, cutoff);
+    textObj.content = cursorVisible ? `${baseSlice}|` : baseSlice;
+  }
+  return textObj;
+}
+
 export function interpolateTrackValue(desc, valA, valB, easedT, context = null) {
   if (easedT <= 0) return valA;
   if (easedT >= 1) return valB;
@@ -652,7 +723,32 @@ export function evaluateArtboardAtTime(baseDoc, artboardId, anim, timeMs) {
           clonedObj.fill.gradientStops
         );
       }
+
+      // Keep text.italic and text.fontStyle synchronized
+      if (propPath === 'text.italic' && clonedObj.kind === 'text' && clonedObj.text) {
+        clonedObj.text.fontStyle = coerced ? 'italic' : 'normal';
+      }
+
+      // Keep text.backgroundEnabled gating text.backgroundColor cleanly
+      if (propPath === 'text.backgroundEnabled' && clonedObj.kind === 'text' && clonedObj.text) {
+        if (!coerced) {
+          clonedObj.text.backgroundColor = null;
+        } else if (!clonedObj.text.backgroundColor) {
+          clonedObj.text.backgroundColor = '#2563EB';
+        }
+      }
     });
+
+    if (clonedObj?.kind === 'text' && clonedObj.text) {
+      if (clonedObj.text.backgroundEnabled === false) {
+        clonedObj.text.backgroundColor = null;
+      }
+      const rMode = clonedObj.text.revealMode || 'none';
+      if (rMode !== 'none') {
+        const rProg = clonedObj.text.revealProgress !== undefined ? clonedObj.text.revealProgress : 1;
+        applyTextReveal(clonedObj.text, rMode, rProg, Boolean(clonedObj.text.revealCursor), t);
+      }
+    }
 
     if (pendingCornerStyle && clonedObj?.kind === 'path') {
       clonedObj = applyCornerStyle(clonedObj, null, {
