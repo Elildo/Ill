@@ -553,6 +553,212 @@ export function clearObjectAnimation(anim, objId) {
   return next;
 }
 
+export function isTextAnimationObject(obj) {
+  return obj?.kind === 'text';
+}
+
+export function getAnimationClipboardSlot(obj) {
+  return isTextAnimationObject(obj) ? 'text' : 'object';
+}
+
+/**
+ * Extracts a deep-cloned, portable animation payload from a single object.
+ * Classifies the clip strictly as 'text' or 'object' (non-text) so text-specific
+ * animations never mix with vector/image/shape/group animations.
+ */
+export function copyObjectAnimation(anim, sourceObj) {
+  if (!sourceObj?.id) return null;
+  const norm = normalizeArtboardAnimation(anim, anim?.artboardId);
+  const rawTracks = norm.tracks?.[sourceObj.id];
+  if (!rawTracks || typeof rawTracks !== 'object') return null;
+
+  const tracks = {};
+  let trackCount = 0;
+  let keyframeCount = 0;
+
+  Object.entries(rawTracks).forEach(([propPath, trk]) => {
+    if (!trk || !Array.isArray(trk.keyframes) || trk.keyframes.length === 0) return;
+    tracks[propPath] = {
+      enabled: trk.enabled !== false,
+      keyframes: trk.keyframes
+        .map((kf) => ({
+          timeMs: Number(kf.timeMs) || 0,
+          value: cloneDeep(kf.value),
+          easing: kf.easing || 'easeInOut',
+          bezier: Array.isArray(kf.bezier) ? [...kf.bezier] : null,
+        }))
+        .sort((a, b) => a.timeMs - b.timeMs),
+    };
+    trackCount++;
+    keyframeCount += tracks[propPath].keyframes.length;
+  });
+
+  if (trackCount === 0 || keyframeCount === 0) return null;
+
+  const isText = isTextAnimationObject(sourceObj);
+  return {
+    version: 1,
+    slot: isText ? 'text' : 'object',
+    isText,
+    sourceObjectId: sourceObj.id,
+    sourceName: sourceObj.name || (isText ? 'Texto' : 'Objeto'),
+    sourceKind: sourceObj.kind || 'shape',
+    sourceDurationMs: norm.durationMs,
+    sourceTransform: sourceObj.transform
+      ? {
+          x: Number(sourceObj.transform.x) || 0,
+          y: Number(sourceObj.transform.y) || 0,
+          width: Number(sourceObj.transform.width) || 0,
+          height: Number(sourceObj.transform.height) || 0,
+        }
+      : null,
+    trackCount,
+    keyframeCount,
+    tracks,
+  };
+}
+
+/**
+ * Checks whether a copied animation payload can be pasted onto `targetObj`.
+ * Strictly separates text objects from all other object types.
+ */
+export function checkPasteAnimationCompatibility(clip, targetObj) {
+  if (!clip || !clip.tracks || typeof clip.tracks !== 'object') {
+    return { ok: false, reason: 'Nenhuma animação copiada.' };
+  }
+  if (!targetObj?.id) {
+    return { ok: false, reason: 'Selecione um objeto de destino.' };
+  }
+  const clipIsText = Boolean(clip.isText ?? clip.slot === 'text');
+  const targetIsText = isTextAnimationObject(targetObj);
+  if (clipIsText && !targetIsText) {
+    return {
+      ok: false,
+      reason: 'Animação copiada de Texto só pode ser colada em outro objeto de Texto.',
+    };
+  }
+  if (!clipIsText && targetIsText) {
+    return {
+      ok: false,
+      reason: 'Animação copiada de um objeto comum não pode ser colada em um objeto de Texto.',
+    };
+  }
+  return { ok: true, reason: '' };
+}
+
+/**
+ * Pastes all compatible tracks from a copied animation payload onto `targetObj`.
+ * Generates fresh keyframe IDs, validates every track against `targetObj`'s descriptor
+ * registry, optionally preserves the target's base position (relative X/Y delta),
+ * and strictly enforces text vs. non-text separation.
+ */
+export function pasteObjectAnimation(
+  anim,
+  targetObj,
+  clip,
+  { replace = true, relativePosition = true } = {}
+) {
+  const next = normalizeArtboardAnimation(anim, anim?.artboardId);
+  const compat = checkPasteAnimationCompatibility(clip, targetObj);
+  if (!compat.ok) {
+    return {
+      ok: false,
+      anim: next,
+      appliedTracks: 0,
+      skippedTracks: [],
+      keyframeCount: 0,
+      error: compat.reason,
+    };
+  }
+
+  // Probe target with fill.type if the clip switches fill to 'deformable' so ADGS params resolve
+  const fillTypeTrack = clip.tracks['fill.type'];
+  const switchesToDeformable =
+    !isTextAnimationObject(targetObj) &&
+    fillTypeTrack?.keyframes?.some((kf) => kf?.value === 'deformable');
+  const probeObj = switchesToDeformable
+    ? { ...targetObj, fill: { ...(targetObj.fill || {}), type: 'deformable' } }
+    : targetObj;
+
+  const targetTracks = replace ? {} : cloneDeep(next.tracks[targetObj.id] || {});
+  const skippedTracks = [];
+  let appliedTracks = 0;
+  let keyframeCount = 0;
+
+  const hasSrcPos =
+    relativePosition &&
+    clip.sourceTransform &&
+    Number.isFinite(Number(clip.sourceTransform.x)) &&
+    Number.isFinite(Number(clip.sourceTransform.y)) &&
+    targetObj.transform &&
+    Number.isFinite(Number(targetObj.transform.x)) &&
+    Number.isFinite(Number(targetObj.transform.y));
+  const deltaX = hasSrcPos ? Number(targetObj.transform.x) - Number(clip.sourceTransform.x) : 0;
+  const deltaY = hasSrcPos ? Number(targetObj.transform.y) - Number(clip.sourceTransform.y) : 0;
+
+  Object.entries(clip.tracks).forEach(([propPath, trk]) => {
+    if (!trk || !Array.isArray(trk.keyframes) || trk.keyframes.length === 0) return;
+    if (isTextAnimationObject(targetObj) && (propPath === 'pathD' || propPath === 'widthProfile' || propPath.startsWith('fill.') || propPath.startsWith('stroke.'))) {
+      skippedTracks.push(propPath);
+      return;
+    }
+    if (!isTextAnimationObject(targetObj) && propPath.startsWith('text.')) {
+      skippedTracks.push(propPath);
+      return;
+    }
+    const desc = findParamDescriptor(probeObj, propPath);
+    if (!desc) {
+      skippedTracks.push(propPath);
+      return;
+    }
+    const kfs = trk.keyframes
+      .map((kf) => {
+        let rawVal = cloneDeep(kf.value);
+        if (hasSrcPos && propPath === 'transform.x' && Number.isFinite(Number(rawVal))) {
+          rawVal = Math.round((Number(rawVal) + deltaX) * 100) / 100;
+        } else if (hasSrcPos && propPath === 'transform.y' && Number.isFinite(Number(rawVal))) {
+          rawVal = Math.round((Number(rawVal) + deltaY) * 100) / 100;
+        }
+        return {
+          id: createId('kf'),
+          timeMs: clamp(Math.round(Number(kf.timeMs) || 0), 0, next.durationMs),
+          value: coerceParamValue(desc, rawVal),
+          easing: kf.easing || 'easeInOut',
+          bezier: Array.isArray(kf.bezier) ? [...kf.bezier] : null,
+        };
+      })
+      .sort((a, b) => a.timeMs - b.timeMs);
+
+    targetTracks[propPath] = {
+      enabled: trk.enabled !== false,
+      keyframes: kfs,
+    };
+    appliedTracks++;
+    keyframeCount += kfs.length;
+  });
+
+  if (appliedTracks === 0) {
+    return {
+      ok: false,
+      anim: next,
+      appliedTracks: 0,
+      skippedTracks,
+      keyframeCount: 0,
+      error: 'Nenhuma trilha compatível encontrada para este objeto.',
+    };
+  }
+
+  next.tracks[targetObj.id] = targetTracks;
+  return {
+    ok: true,
+    anim: next,
+    appliedTracks,
+    skippedTracks,
+    keyframeCount,
+    error: '',
+  };
+}
+
 export function applyPresetToObject(anim, obj, presetId) {
   if (!obj) return normalizeArtboardAnimation(anim, anim?.artboardId);
   const preset = ANIMATION_PRESETS.find((pr) => pr.id === presetId);

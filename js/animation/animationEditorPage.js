@@ -14,14 +14,18 @@ import {
   clearObjectAnimation,
   clearTrack,
   computePivotShiftCompensation,
+  copyObjectAnimation,
   deleteKeyframe,
   deleteKeyframeGroup,
   evaluateArtboardAtTime,
+  getAnimationClipboardSlot,
   getAnimationStats,
   getEffectivePropertyValue,
   getKeyframeAtTime,
+  isTextAnimationObject,
   moveKeyframe,
   moveKeyframeGroup,
+  pasteObjectAnimation,
   stepPlayheadTime,
   updateKeyframeEasing,
   upsertKeyframe,
@@ -903,12 +907,123 @@ export function openAnimationEditorPage({
     onNotify?.('Keyframe removido.', 'info');
   }
 
+  // Separate clipboard slots so Text animations never mix with non-text object animations
+  const animClipboard = {
+    text: null,
+    object: null,
+  };
+
+  function getPasteDisabledMessage(obj) {
+    const isText = isTextAnimationObject(obj);
+    if (isText) {
+      return animClipboard.object
+        ? 'Nenhuma animação de Texto copiada (a cópia atual é de Objeto comum).'
+        : 'Copie a animação de um objeto de Texto primeiro.';
+    }
+    return animClipboard.text
+      ? 'Nenhuma animação de Objeto copiada (a cópia atual é de Texto).'
+      : 'Copie a animação de um objeto (não-texto) primeiro.';
+  }
+
+  function copyAnimationForObject(obj) {
+    if (!obj) return false;
+    const clip = copyObjectAnimation(getAnim(), obj);
+    if (!clip) {
+      onNotify?.('Este objeto ainda não possui animações para copiar.', 'info');
+      return false;
+    }
+    animClipboard[clip.slot] = clip;
+    renderMetaAndObjects();
+    refreshParamsOnly();
+    const kindTag = clip.isText
+      ? 'Texto'
+      : `Objeto (${OBJECT_KIND_LABELS[clip.sourceKind] || clip.sourceKind})`;
+    onNotify?.(
+      `Animação de ${kindTag} copiada de "${clip.sourceName}" (${clip.trackCount} ${clip.trackCount === 1 ? 'trilha' : 'trilhas'} · ${clip.keyframeCount} kf).`,
+      'success'
+    );
+    return true;
+  }
+
+  function pasteAnimationToObject(obj) {
+    if (!obj) return false;
+    const slot = getAnimationClipboardSlot(obj);
+    const clip = animClipboard[slot];
+    if (!clip) {
+      onNotify?.(getPasteDisabledMessage(obj), 'warning');
+      return false;
+    }
+    stopPlayback();
+    const res = pasteObjectAnimation(getAnim(), obj, clip, {
+      replace: true,
+      relativePosition: true,
+    });
+    if (!res.ok) {
+      onNotify?.(res.error || 'Não foi possível colar a animação neste objeto.', 'warning');
+      return false;
+    }
+    selectedObjectId = obj.id;
+    selectedKeyframe = null;
+    setAnim(res.anim);
+    refreshAll();
+    const skippedNote = res.skippedTracks.length > 0
+      ? ` · ${res.skippedTracks.length} incompat.`
+      : '';
+    const slotLabel = slot === 'text' ? 'Texto' : 'Objeto';
+    onNotify?.(
+      `Animação de ${slotLabel} colada em "${obj.name || slotLabel}" (${res.appliedTracks} ${res.appliedTracks === 1 ? 'trilha' : 'trilhas'} · ${res.keyframeCount} kf${skippedNote}).`,
+      'success'
+    );
+    return true;
+  }
+
   // Panels
   const metaLine = el('div', { className: 'anim-meta-line' });
+  const clipBarEl = el('div', { className: 'anim-clip-bar' });
   const objectsListEl = el('div', { className: 'anim-objects-list' });
   const presetsListEl = el('div', { className: 'anim-presets-list' });
   const paramsPanelEl = el('div', { className: 'anim-params-panel' });
   const exportPanelEl = el('div', { className: 'anim-export-panel' });
+
+  function renderClipboardBar() {
+    clipBarEl.innerHTML = '';
+    const slots = [
+      { key: 'text', label: 'Texto', ic: 'text', cls: 'is-text' },
+      { key: 'object', label: 'Objeto', ic: 'diamondFilled', cls: 'is-object' },
+    ];
+    let hasAny = false;
+    slots.forEach(({ key, label, ic, cls }) => {
+      const clip = animClipboard[key];
+      if (!clip) return;
+      hasAny = true;
+      clipBarEl.appendChild(
+        el('div', { className: `anim-clip-pill ${cls}` }, [
+          icon(ic, 12),
+          el(
+            'span',
+            { className: 'anim-clip-pill-text', title: `${label}: ${clip.sourceName} (${clip.trackCount} trilhas · ${clip.keyframeCount} kf)` },
+            `${label}: ${clip.sourceName} (${clip.keyframeCount} kf)`
+          ),
+          el(
+            'button',
+            {
+              type: 'button',
+              className: 'anim-clip-clear-btn',
+              title: `Limpar cópia de ${label}`,
+              'aria-label': `Limpar cópia de ${label}`,
+              onClick: () => {
+                animClipboard[key] = null;
+                renderMetaAndObjects();
+                refreshParamsOnly();
+              },
+            },
+            icon('close', 11)
+          ),
+        ])
+      );
+    });
+    clipBarEl.style.display = hasAny ? 'flex' : 'none';
+  }
 
   const leftLayersSection = el('section', { className: 'anim-left-section anim-left-layers' }, [
     el('div', { className: 'anim-section-head' }, [
@@ -933,6 +1048,7 @@ export function openAnimationEditorPage({
         ),
       ]),
     ]),
+    clipBarEl,
     objectsListEl,
   ]);
 
@@ -1180,6 +1296,7 @@ export function openAnimationEditorPage({
 
     metaLine.textContent = `${objs.length} obj · ${stats.keyframeCount} kf · ${(anim.durationMs / 1000).toFixed(1)}s`;
     artSelect.value = art.id;
+    renderClipboardBar();
 
     objectsListEl.innerHTML = '';
     if (objs.length === 0) {
@@ -1193,9 +1310,49 @@ export function openAnimationEditorPage({
         0
       );
       const isSel = obj.id === selectedObjectId;
+      const isText = isTextAnimationObject(obj);
+      const slot = getAnimationClipboardSlot(obj);
+      const compatClip = animClipboard[slot];
+      const slotCls = isText ? 'is-text-clip' : 'is-obj-clip';
       const canUp = Boolean(resolveReorderTarget(workingDoc, obj, 'up'));
       const canDown = Boolean(resolveReorderTarget(workingDoc, obj, 'down'));
       const isNested = Boolean(obj.parentId);
+
+      const copyAnimBtn = el(
+        'button',
+        {
+          type: 'button',
+          className: `anim-obj-move-btn anim-obj-clip-btn ${slotCls}`,
+          title: kCount > 0
+            ? `Copiar todas as animações de ${isText ? 'Texto' : 'Objeto'} (${kCount} kf)`
+            : 'Este objeto não tem animações para copiar',
+          'aria-label': `Copiar animação de ${obj.name || 'objeto'}`,
+          disabled: kCount === 0,
+          onClick: (e) => {
+            e.stopPropagation();
+            copyAnimationForObject(obj);
+          },
+        },
+        icon('copy', 13)
+      );
+
+      const pasteAnimBtn = el(
+        'button',
+        {
+          type: 'button',
+          className: `anim-obj-move-btn anim-obj-clip-btn ${slotCls}${compatClip ? ' is-paste-ready' : ''}`,
+          title: compatClip
+            ? `Colar animação de ${isText ? 'Texto' : 'Objeto'} ("${compatClip.sourceName}" · ${compatClip.keyframeCount} kf)`
+            : getPasteDisabledMessage(obj),
+          'aria-label': `Colar animação em ${obj.name || 'objeto'}`,
+          disabled: !compatClip,
+          onClick: (e) => {
+            e.stopPropagation();
+            pasteAnimationToObject(obj);
+          },
+        },
+        icon('clipboard', 13)
+      );
 
       const moveUpBtn = el(
         'button',
@@ -1232,7 +1389,7 @@ export function openAnimationEditorPage({
       const row = el(
         'div',
         {
-          className: `anim-obj-item${isSel ? ' is-selected' : ''}${isNested ? ' is-nested' : ''}`,
+          className: `anim-obj-item${isSel ? ' is-selected' : ''}${isNested ? ' is-nested' : ''}${isText ? ' is-text-obj' : ''}`,
         },
         [
           el(
@@ -1256,7 +1413,7 @@ export function openAnimationEditorPage({
               kCount > 0 ? icon('diamondFilled', 12) : null,
             ]
           ),
-          el('div', { className: 'anim-obj-actions' }, [moveUpBtn, moveDownBtn]),
+          el('div', { className: 'anim-obj-actions' }, [copyAnimBtn, pasteAnimBtn, moveUpBtn, moveDownBtn]),
         ]
       );
 
@@ -1346,27 +1503,66 @@ export function openAnimationEditorPage({
       activeCategoryId = groups[0]?.id || 'transform';
     }
 
-    // Object quick header + export shortcut
+    // Object quick header + copy/paste animation & export shortcuts
+    const selIsText = isTextAnimationObject(selObj);
+    const selSlot = getAnimationClipboardSlot(selObj);
+    const selCompatClip = animClipboard[selSlot];
+    const selKfCount = Object.values(anim.tracks?.[selObj.id] || {}).reduce(
+      (sum, tr) => sum + (tr?.keyframes?.length || 0),
+      0
+    );
+    const selSlotCls = selIsText ? 'is-text-clip' : 'is-obj-clip';
+
     const head = el('div', { className: 'anim-params-head' }, [
       el('div', { className: 'anim-params-title-wrap' }, [
         el('h2', { className: 'anim-section-title' }, selObj.name || 'Objeto'),
         el('span', { className: 'anim-meta-line' }, `${OBJECT_KIND_LABELS[selObj.kind] || selObj.kind} · ${(playheadMs / 1000).toFixed(2)}s`),
       ]),
-      el(
-        'button',
-        {
-          type: 'button',
-          className: 'anim-icon-btn',
-          title: 'Exportar código da animação',
-          'aria-label': 'Exportar animação',
-          onClick: () => {
-            activeTab = 'export';
-            syncMobileTab();
-            renderBottomNav();
+      el('div', { className: 'anim-params-head-actions' }, [
+        el(
+          'button',
+          {
+            type: 'button',
+            className: `anim-icon-btn anim-obj-clip-btn ${selSlotCls}`,
+            title: selKfCount > 0
+              ? `Copiar todas as animações de ${selIsText ? 'Texto' : 'Objeto'} (Ctrl+Shift+C)`
+              : 'Este objeto não possui animações para copiar',
+            'aria-label': `Copiar animação de ${selObj.name || 'objeto'}`,
+            disabled: selKfCount === 0,
+            onClick: () => copyAnimationForObject(selObj),
           },
-        },
-        icon('download', 16)
-      ),
+          icon('copy', 15)
+        ),
+        el(
+          'button',
+          {
+            type: 'button',
+            className: `anim-icon-btn anim-obj-clip-btn ${selSlotCls}${selCompatClip ? ' is-paste-ready' : ''}`,
+            title: selCompatClip
+              ? `Colar animação de ${selIsText ? 'Texto' : 'Objeto'} ("${selCompatClip.sourceName}" · ${selCompatClip.keyframeCount} kf) (Ctrl+Shift+V)`
+              : getPasteDisabledMessage(selObj),
+            'aria-label': `Colar animação em ${selObj.name || 'objeto'}`,
+            disabled: !selCompatClip,
+            onClick: () => pasteAnimationToObject(selObj),
+          },
+          icon('clipboard', 15)
+        ),
+        el(
+          'button',
+          {
+            type: 'button',
+            className: 'anim-icon-btn',
+            title: 'Exportar código da animação',
+            'aria-label': 'Exportar animação',
+            onClick: () => {
+              activeTab = 'export';
+              syncMobileTab();
+              renderBottomNav();
+            },
+          },
+          icon('download', 16)
+        ),
+      ]),
     ]);
 
     // Search filter
@@ -2286,6 +2482,18 @@ export function openAnimationEditorPage({
     } else if (isMod && (e.key.toLowerCase() === 'y' || (e.key.toLowerCase() === 'z' && e.shiftKey))) {
       e.preventDefault();
       redo();
+    } else if (isMod && e.shiftKey && e.key.toLowerCase() === 'c') {
+      const selObj = getSelectedObject();
+      if (selObj) {
+        e.preventDefault();
+        copyAnimationForObject(selObj);
+      }
+    } else if (isMod && e.shiftKey && e.key.toLowerCase() === 'v') {
+      const selObj = getSelectedObject();
+      if (selObj) {
+        e.preventDefault();
+        pasteAnimationToObject(selObj);
+      }
     } else if (e.key === 'Escape') {
       e.preventDefault();
       closePage();

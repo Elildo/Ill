@@ -19,12 +19,15 @@ import {
 import {
   applyPresetToObject,
   applyTextReveal,
+  checkPasteAnimationCompatibility,
   clearObjectAnimation,
   clearTrack,
   computeAnimatedTransformString,
   computePivotShiftCompensation,
+  copyObjectAnimation,
   deleteKeyframe,
   evaluateArtboardAtTime,
+  getAnimationClipboardSlot,
   getAnimationStats,
   getEffectivePropertyValue,
   getKeyframeAtTime,
@@ -32,8 +35,10 @@ import {
   interpolateColor,
   interpolatePathD,
   interpolateWidthProfile,
+  isTextAnimationObject,
   moveKeyframe,
   objectLocalToWorld,
+  pasteObjectAnimation,
   resampleSubpathToCount,
   stepPlayheadTime,
   updateKeyframeEasing,
@@ -1403,5 +1408,120 @@ test('mp4Muxer preserves 256-511 byte AVCC frames (0x00 00 01 XX), handles B-fra
   assert.equal(dv.getUint32(stco.dataStart + 8, false), mdat.dataStart);
   assert.equal(dv.getUint32(stco.dataStart + 12, false), mdat.dataStart + idrFrame.length + trickyAvccPFrame.length * 3);
 });
+
+test('copy/paste object animations strictly differentiates text objects from non-text objects and preserves relative positions', () => {
+  const txtSrc = {
+    id: 'txt_1',
+    artboardId: 'ab_1',
+    kind: 'text',
+    name: 'Título',
+    transform: { x: 100, y: 80, width: 320, height: 60, rotation: 0, scaleX: 1, scaleY: 1 },
+    text: { content: 'Olá', fontSize: 40, color: '#ffffff', revealMode: 'chars', revealProgress: 1 },
+  };
+  const txtDst = {
+    id: 'txt_2',
+    artboardId: 'ab_1',
+    kind: 'text',
+    name: 'Subtítulo',
+    transform: { x: 100, y: 260, width: 280, height: 48, rotation: 0, scaleX: 1, scaleY: 1 },
+    text: { content: 'Mundo', fontSize: 28, color: '#cbd5e1', revealMode: 'none', revealProgress: 1 },
+  };
+  const rectSrc = {
+    id: 'rect_1',
+    artboardId: 'ab_1',
+    kind: 'shape',
+    shapeKind: 'roundedRect',
+    name: 'Cartão',
+    cornerRadius: 16,
+    transform: { x: 50, y: 50, width: 200, height: 120, rotation: 0, scaleX: 1, scaleY: 1 },
+    fill: { type: 'solid', color: '#2563eb', opacity: 1 },
+    stroke: { color: '#ffffff', width: 2, opacity: 1 },
+  };
+  const imgDst = {
+    id: 'img_1',
+    artboardId: 'ab_1',
+    kind: 'image',
+    name: 'Foto',
+    transform: { x: 350, y: 150, width: 240, height: 160, rotation: 0, scaleX: 1, scaleY: 1 },
+  };
+
+  assert.equal(isTextAnimationObject(txtSrc), true);
+  assert.equal(getAnimationClipboardSlot(txtSrc), 'text');
+  assert.equal(isTextAnimationObject(rectSrc), false);
+  assert.equal(getAnimationClipboardSlot(rectSrc), 'object');
+  assert.equal(getAnimationClipboardSlot(imgDst), 'object');
+
+  let anim = createEmptyArtboardAnimation('ab_1');
+  anim = upsertKeyframe(anim, 'txt_1', 'text.revealProgress', 0, 0, 'cubicBezier', [0.2, 0.8, 0.2, 1]);
+  anim = upsertKeyframe(anim, 'txt_1', 'text.revealProgress', 1000, 1, 'linear');
+  anim = upsertKeyframe(anim, 'txt_1', 'transform.x', 0, 100, 'easeOut');
+  anim = upsertKeyframe(anim, 'txt_1', 'transform.x', 1000, 220, 'easeOut');
+  anim = upsertKeyframe(anim, 'txt_1', 'transform.y', 0, 80, 'linear');
+  anim = upsertKeyframe(anim, 'txt_1', 'transform.y', 1000, 110, 'linear');
+
+  anim = upsertKeyframe(anim, 'rect_1', 'cornerRadius', 0, 8, 'linear');
+  anim = upsertKeyframe(anim, 'rect_1', 'cornerRadius', 1000, 48, 'linear');
+  anim = upsertKeyframe(anim, 'rect_1', 'opacity', 0, 0.2, 'easeIn');
+  anim = upsertKeyframe(anim, 'rect_1', 'opacity', 1000, 1, 'easeIn');
+  anim = upsertKeyframe(anim, 'rect_1', 'transform.x', 0, 50, 'linear');
+  anim = upsertKeyframe(anim, 'rect_1', 'transform.x', 1000, 150, 'linear');
+
+  // Empty object returns null
+  assert.equal(copyObjectAnimation(anim, imgDst), null);
+
+  // Copy text animation
+  const textClip = copyObjectAnimation(anim, txtSrc);
+  assert.ok(textClip);
+  assert.equal(textClip.slot, 'text');
+  assert.equal(textClip.isText, true);
+  assert.equal(textClip.trackCount, 3);
+  assert.equal(textClip.keyframeCount, 6);
+
+  // Cannot paste text clip into non-text object
+  assert.equal(checkPasteAnimationCompatibility(textClip, rectSrc).ok, false);
+  const badTextToRect = pasteObjectAnimation(anim, rectSrc, textClip);
+  assert.equal(badTextToRect.ok, false);
+  assert.equal(badTextToRect.anim.tracks.rect_1.cornerRadius.keyframes.length, 2);
+
+  // Paste text clip into another text object -> succeeds with fresh IDs & relative Y offset
+  const okTextToText = pasteObjectAnimation(anim, txtDst, textClip);
+  assert.equal(okTextToText.ok, true);
+  assert.equal(okTextToText.appliedTracks, 3);
+  assert.equal(okTextToText.skippedTracks.length, 0);
+  assert.equal(okTextToText.keyframeCount, 6);
+  const srcKf0 = anim.tracks.txt_1['text.revealProgress'].keyframes[0];
+  const dstKf0 = okTextToText.anim.tracks.txt_2['text.revealProgress'].keyframes[0];
+  assert.notEqual(dstKf0.id, srcKf0.id);
+  assert.deepEqual(dstKf0.bezier, [0.2, 0.8, 0.2, 1]);
+  // Relative Y: src started at 80 -> 110 (+30); dst starts at 260 -> 290 (+30)
+  assert.equal(okTextToText.anim.tracks.txt_2['transform.y'].keyframes[0].value, 260);
+  assert.equal(okTextToText.anim.tracks.txt_2['transform.y'].keyframes[1].value, 290);
+
+  // Mutating dst bezier must not leak back to source or clipboard
+  dstKf0.bezier[0] = 0.99;
+  assert.equal(textClip.tracks['text.revealProgress'].keyframes[0].bezier[0], 0.2);
+  assert.equal(anim.tracks.txt_1['text.revealProgress'].keyframes[0].bezier[0], 0.2);
+
+  // Copy non-text animation (shape)
+  const objClip = copyObjectAnimation(anim, rectSrc);
+  assert.ok(objClip);
+  assert.equal(objClip.slot, 'object');
+  assert.equal(objClip.isText, false);
+  assert.equal(objClip.trackCount, 3);
+
+  // Cannot paste non-text clip into text object
+  assert.equal(checkPasteAnimationCompatibility(objClip, txtDst).ok, false);
+  const badObjToText = pasteObjectAnimation(okTextToText.anim, txtDst, objClip);
+  assert.equal(badObjToText.ok, false);
+
+  // Paste shape clip into image -> pastes opacity & transform.x (+100 relative), skips cornerRadius
+  const okShapeToImg = pasteObjectAnimation(anim, imgDst, objClip);
+  assert.equal(okShapeToImg.ok, true);
+  assert.equal(okShapeToImg.appliedTracks, 2);
+  assert.deepEqual(okShapeToImg.skippedTracks, ['cornerRadius']);
+  assert.equal(okShapeToImg.anim.tracks.img_1['transform.x'].keyframes[0].value, 350);
+  assert.equal(okShapeToImg.anim.tracks.img_1['transform.x'].keyframes[1].value, 450);
+});
+
 
 

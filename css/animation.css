@@ -1222,6 +1222,65 @@
   white-space: nowrap;
 }
 
+.anim-clip-bar {
+  display: none;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-bottom: 10px;
+}
+
+.anim-clip-pill {
+  max-width: 100%;
+  min-height: 28px;
+  padding: 2px 4px 2px 9px;
+  border-radius: 999px;
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  font-size: 11px;
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+  border: 1px solid transparent;
+}
+
+.anim-clip-pill.is-text {
+  background: rgba(124, 58, 237, 0.11);
+  border-color: rgba(124, 58, 237, 0.28);
+  color: #6d28d9;
+}
+
+.anim-clip-pill.is-object {
+  background: var(--al-accent-soft);
+  border-color: rgba(37, 99, 235, 0.28);
+  color: var(--al-accent);
+}
+
+.anim-clip-pill-text {
+  max-width: 185px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.anim-clip-clear-btn {
+  width: 20px;
+  height: 20px;
+  padding: 0;
+  border: none;
+  border-radius: 999px;
+  background: rgba(255, 255, 255, 0.72);
+  color: inherit;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+  flex-shrink: 0;
+}
+
+.anim-clip-clear-btn:hover {
+  background: #ffffff;
+}
+
 .anim-objects-list {
   display: flex;
   flex-direction: column;
@@ -1305,6 +1364,37 @@
 .anim-obj-move-btn:disabled {
   opacity: 0.28;
   cursor: default;
+}
+
+.anim-obj-clip-btn.is-text-clip.is-paste-ready {
+  background: rgba(124, 58, 237, 0.12);
+  border-color: rgba(124, 58, 237, 0.35);
+  color: #6d28d9;
+}
+
+.anim-obj-clip-btn.is-text-clip:hover:not(:disabled) {
+  background: rgba(124, 58, 237, 0.14);
+  border-color: rgba(124, 58, 237, 0.38);
+  color: #6d28d9;
+}
+
+.anim-obj-clip-btn.is-obj-clip.is-paste-ready {
+  background: var(--al-accent-soft);
+  border-color: rgba(37, 99, 235, 0.35);
+  color: var(--al-accent);
+}
+
+.anim-obj-clip-btn:disabled {
+  opacity: 0.28;
+  cursor: default;
+}
+
+@media (max-width: 400px) {
+  .anim-obj-move-btn {
+    width: 26px;
+    height: 26px;
+    border-radius: 7px;
+  }
 }
 
 .anim-obj-item-main {
@@ -1416,9 +1506,16 @@
   min-width: 0;
 }
 
+.anim-params-head-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  flex-shrink: 0;
+}
+
 .anim-icon-btn {
-  width: 40px;
-  height: 40px;
+  width: 38px;
+  height: 38px;
   border-radius: 11px;
   border: 1px solid var(--al-hairline);
   background: rgba(255, 255, 255, 0.72);
@@ -1428,6 +1525,13 @@
   justify-content: center;
   cursor: pointer;
   flex-shrink: 0;
+  transition: background 120ms ease, border-color 120ms ease, color 120ms ease, opacity 120ms ease;
+}
+
+.anim-icon-btn:hover:not(:disabled) {
+  background: var(--al-accent-soft);
+  border-color: rgba(37, 99, 235, 0.3);
+  color: var(--al-accent);
 }
 
 .anim-icon-btn-sm {
