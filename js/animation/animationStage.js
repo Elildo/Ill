@@ -227,7 +227,9 @@ export function createAnimationStage({
   onSelectVertex,
   lgRenderMode = 'auto',
   qualityLevel = 'balanced',
+  strictWebGL2 = false,
   exportSize = null,
+  onBackendChange = null,
 }) {
   const root = el('div', { className: 'anim-stage-shell' });
   const stageFrame = el('div', { className: 'anim-stage-frame' });
@@ -308,6 +310,10 @@ export function createAnimationStage({
     for (let i = 0; i < list.length; i++) list[i]();
   };
 
+  let currentQualityLevel = qualityLevel || 'balanced';
+  let currentLgRenderMode = lgRenderMode || 'auto';
+  let lastRenderArgs = null;
+
   const initLgManager = () => {
     if (lgRendererManager || typeof document === 'undefined') return lgRendererManager;
     try {
@@ -315,8 +321,11 @@ export function createAnimationStage({
         drawGpuFrameNow(lastLowComplexity);
         flushBackdropWaiters();
       });
-      lgRendererManager.setMode(lgRenderMode || 'auto');
-      lgRendererManager.setQualityLevel(qualityLevel || 'balanced');
+      lgRendererManager.onBackendChange = (info) => {
+        onBackendChange?.(info);
+      };
+      lgRendererManager.setMode(currentLgRenderMode, { strict: Boolean(strictWebGL2) });
+      lgRendererManager.setQualityLevel(currentQualityLevel);
     } catch {
       lgRendererManager = null;
     }
@@ -350,7 +359,7 @@ export function createAnimationStage({
       viewportH: vpH,
       pan,
       zoom,
-      lowComplexity: qualityLevel === 'export' ? false : lowComplexity,
+      lowComplexity: currentQualityLevel === 'export' ? false : lowComplexity,
       canvasBgColor: lastArtboard.background || '#FFFFFF',
     });
   }
@@ -557,6 +566,15 @@ export function createAnimationStage({
     lastDoc = doc;
     lastArtboard = artboard;
     lastLowComplexity = Boolean(isPlaying);
+    lastRenderArgs = {
+      doc,
+      artboard,
+      selectedObjectId,
+      showSelectionOutline,
+      isPlaying,
+      vertexEditMode,
+      activeVertexRef,
+    };
 
     const artX = Number(artboard.x) || 0;
     const artY = Number(artboard.y) || 0;
@@ -1308,13 +1326,57 @@ export function createAnimationStage({
     lastHasGpuGlass = false;
   }
 
+  function setQualityLevel(nextLevel) {
+    const clean = nextLevel || 'balanced';
+    currentQualityLevel = clean;
+    if (lgRendererManager) {
+      const changed = lgRendererManager.setQualityLevel(clean);
+      if (changed && lastRenderArgs && lastDoc && lastArtboard) {
+        renderFrame({ ...lastRenderArgs, isPlaying: false });
+      }
+    }
+  }
+
+  function getWebGL2Status() {
+    if (!lgRendererManager) {
+      return { backend: 'idle', webgl2Active: false, contextLost: false };
+    }
+    return {
+      backend: lgRendererManager.getActiveBackend(),
+      webgl2Active: Boolean(lgRendererManager.isWebGL2Active?.()),
+      contextLost: Boolean(lgRendererManager.isWebGL2ContextLost?.()),
+    };
+  }
+
+  function reconnectWebGL2() {
+    const mgr = initLgManager();
+    if (!mgr) {
+      return { ok: false, backend: 'svg', contextLost: false, message: 'Não foi possível inicializar o WebGL2.' };
+    }
+    const preferred = currentLgRenderMode === 'svg' || currentLgRenderMode === 'canvas2d' ? 'webgl2' : currentLgRenderMode;
+    const res = mgr.reconnectWebGL2({ preferredMode: preferred });
+    mgr.setQualityLevel(currentQualityLevel);
+    if (res.ok) {
+      currentLgRenderMode = preferred;
+    }
+    if (lastRenderArgs && lastDoc && lastArtboard) {
+      renderFrame({ ...lastRenderArgs, isPlaying: false });
+    }
+    onBackendChange?.({ backend: res.backend, contextLost: res.contextLost });
+    return res;
+  }
+
   return {
     el: root,
     renderFrame,
     getExportSnapshot,
     destroy,
+    setQualityLevel,
+    getQualityLevel: () => currentQualityLevel,
     getOrderedRootObjectIds,
     getOrderedArtboardObjects,
     getActiveBackend: () => (lastHasGpuGlass ? lgRendererManager?.getActiveBackend?.() || 'svg' : 'svg'),
+    getWebGL2Status,
+    reconnectWebGL2,
   };
 }

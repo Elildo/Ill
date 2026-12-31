@@ -10,6 +10,7 @@
 
 import { evaluateArtboardAtTime } from './animationEngine.js';
 import { createAnimationStage } from './animationStage.js';
+import { detectWebGL2Support } from '../renderer/liquidGlassRendererManager.js';
 import { muxWebmVideo, patchWebmDurationInPlace } from './webmMuxer.js';
 import { muxMp4Video } from './mp4Muxer.js';
 
@@ -1068,8 +1069,11 @@ export async function exportAnimationToVideo({
   const host = document.createElement('div');
   host.setAttribute('aria-hidden', 'true');
   host.style.cssText = `position:fixed;left:-10000px;top:0;width:${width}px;height:${height}px;overflow:hidden;pointer-events:none;opacity:0;z-index:-1;`;
+  const webgl2Supported = detectWebGL2Support();
+  const exportLgMode = webgl2Supported ? 'webgl2' : (lgRenderMode || 'auto');
   const offscreenStage = createAnimationStage({
-    lgRenderMode: lgRenderMode || 'auto',
+    lgRenderMode: exportLgMode,
+    strictWebGL2: webgl2Supported,
     qualityLevel: 'export',
     exportSize: { width, height },
     onSelectObject: () => {},
@@ -1100,7 +1104,7 @@ export async function exportAnimationToVideo({
     let hasGpuSnapshot = false;
 
     if (snap.hasGpuGlass && snap.gpuCanvas && gpuSnapCtx) {
-      await snap.awaitBackdropReady(3000);
+      await snap.awaitBackdropReady(10000);
       snap.redrawGpu?.();
       try {
         gpuSnapCtx.clearRect(0, 0, width, height);
@@ -1192,12 +1196,19 @@ export async function exportAnimationToVideo({
       elapsedMs: Math.round(performance.now() - startWall),
     });
 
+    const activeBackend = offscreenStage.getActiveBackend?.() || 'svg';
+    const webgl2Warning = !webgl2Supported
+      ? 'WebGL2 indisponível neste dispositivo: efeitos com muitas linhas espectrais podem ser simplificados.'
+      : '';
+
     return {
       blob: encoded.blob,
       mimeType: encoded.mimeType,
       ext: encoded.ext,
       codec: encoded.codec || '',
       engine: encoded.engine || '',
+      renderBackend: activeBackend,
+      webgl2Warning,
       width,
       height,
       resolutionLabel,

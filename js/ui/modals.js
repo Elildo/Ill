@@ -328,7 +328,7 @@ export function openDocumentsModal({ currentDoc, onOpenDoc, onNotify }) {
             'button',
             {
               className: 'studio-btn',
-              onClick: () => triggerDownload(serializeIllustraFile(currentDoc), `${currentDoc.name}.illustra`),
+              onClick: () => triggerDownload(serializeIllustraFile(currentDoc), `${currentDoc.name}.illustra`, 'application/octet-stream'),
             },
             'Exportar Backup JSON/.illustra'
           ),
@@ -1646,7 +1646,7 @@ export function openExportModal({ doc, selectedIds = [], onNotify, onOpenPixelSt
           className: 'studio-btn outline',
           disabled: exporting,
           onClick: () => {
-            triggerDownload(serializeIllustraFile(doc), `${doc.name}.illustra`);
+            triggerDownload(serializeIllustraFile(doc), `${doc.name}.illustra`, 'application/octet-stream');
             onNotify('Projeto .illustra exportado!', 'success');
           },
         },
@@ -2007,7 +2007,7 @@ export function openGuidesSnapModal({ getDoc, onCommitDoc }) {
   render();
 }
 
-export function openPreferencesModal({ getPrefs, onUpdatePrefs, onClearColorHistory, getRenderDiagnostics }) {
+export function openPreferencesModal({ getPrefs, onUpdatePrefs, onClearColorHistory, getRenderDiagnostics, onReconnectWebGL2 }) {
   const backdrop = el('div', { className: 'modal-backdrop' });
   const dialog = el('div', { className: 'modal-dialog sm studio-card' });
   const body = el('div', { className: 'modal-body' });
@@ -2188,6 +2188,21 @@ export function openPreferencesModal({ getPrefs, onUpdatePrefs, onClearColorHist
       ),
       diag?.contextLost
         ? el('div', { style: { fontSize: '11px', color: 'var(--danger, #f87171)' } }, 'Contexto WebGL2 perdido — fallback automático ativo.')
+        : null,
+      typeof onReconnectWebGL2 === 'function'
+        ? el(
+            'button',
+            {
+              type: 'button',
+              className: 'btn btn-ghost btn-sm',
+              style: { alignSelf: 'flex-start', marginTop: '2px', display: 'inline-flex', alignItems: 'center', gap: '6px' },
+              onClick: () => {
+                onReconnectWebGL2();
+                render();
+              },
+            },
+            [icon('rotateCcw', 13), el('span', {}, 'Reconectar WebGL2')]
+          )
         : null,
     ].filter(Boolean));
 

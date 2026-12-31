@@ -97,6 +97,7 @@ export class LiquidGlassRendererManager {
     this.suspended = false;
     this.lastGraph = null;
     this._gpuCaps = null;
+    this.onBackendChange = null;
     this._frameStats = {
       lastFrameMs: 0,
       avgFrameMs: 0,
@@ -126,11 +127,16 @@ export class LiquidGlassRendererManager {
         this.canvas2dRenderer?.destroy?.();
         this.canvas2dRenderer = null;
         this.webglRenderer = new LiquidGlassWebGLRenderer(this.canvas);
+        this.webglRenderer._onContextLost = () => {
+          this._frameStats.contextLossCount++;
+          this.onBackendChange?.({ backend: this.activeBackend, contextLost: true });
+        };
         this._activeCanvasKind = 'webgl2';
       }
       if (this.webglRenderer?.isAvailable()) {
         this.activeBackend = 'webgl2';
         this.canvas.style.display = 'block';
+        this.onBackendChange?.({ backend: 'webgl2', contextLost: false });
         return 'webgl2';
       }
     }
@@ -146,11 +152,13 @@ export class LiquidGlassRendererManager {
     if (this.canvas2dRenderer?.isAvailable()) {
       this.activeBackend = 'canvas2d';
       this.canvas.style.display = 'block';
+      this.onBackendChange?.({ backend: 'canvas2d', contextLost: Boolean(this.webglRenderer?.contextLost) });
       return 'canvas2d';
     }
 
     this.activeBackend = 'svg';
     this.canvas.style.display = 'none';
+    this.onBackendChange?.({ backend: 'svg', contextLost: false });
     return 'svg';
   }
 
@@ -163,8 +171,9 @@ export class LiquidGlassRendererManager {
     this.canvas = next;
   }
 
-  setMode(mode) {
+  setMode(mode, { strict = false } = {}) {
     const normalized = ['auto', 'webgl2', 'canvas2d', 'svg'].includes(mode) ? mode : 'auto';
+    this._strictWebGL2 = Boolean(strict && normalized === 'webgl2');
     if (normalized === this.requestedMode) return false;
     const prevBackend = this.activeBackend;
     this._initPreferredCanvasBackend(normalized);
@@ -247,8 +256,59 @@ export class LiquidGlassRendererManager {
     return this.activeBackend;
   }
 
+  isWebGL2Active() {
+    return (
+      this.activeBackend === 'webgl2' &&
+      Boolean(this.webglRenderer?.isAvailable?.()) &&
+      !this.webglRenderer?.contextLost
+    );
+  }
+
+  isWebGL2ContextLost() {
+    return Boolean(this.webglRenderer?.contextLost);
+  }
+
   isGpuOrCanvasActive() {
     return this.activeBackend === 'webgl2' || this.activeBackend === 'canvas2d';
+  }
+
+  /**
+   * Tears down the current GPU/2D canvas context, mounts a fresh <canvas>, re-probes
+   * WebGL2 capabilities, and attempts to re-establish a live WebGL2 GPU context.
+   */
+  reconnectWebGL2({ preferredMode = 'webgl2' } = {}) {
+    this._gpuCaps = null;
+    this.maskCache.clear();
+    const targetMode = preferredMode === 'auto' ? 'auto' : 'webgl2';
+    this.requestedMode = targetMode;
+
+    if (!this.canvas) {
+      return {
+        ok: false,
+        backend: this.activeBackend,
+        contextLost: false,
+        message: 'Canvas gráfico indisponível.',
+      };
+    }
+
+    // Always replace the <canvas> element so browsers/WebViews allocate a brand-new context
+    this._replaceCanvasElement();
+    this.webglRenderer?.destroy?.();
+    this.webglRenderer = null;
+    this.canvas2dRenderer?.destroy?.();
+    this.canvas2dRenderer = null;
+    this._activeCanvasKind = null;
+
+    const nextBackend = this._initPreferredCanvasBackend(targetMode);
+    const ok = nextBackend === 'webgl2' && this.isWebGL2Active();
+    return {
+      ok,
+      backend: nextBackend,
+      contextLost: this.isWebGL2ContextLost(),
+      message: ok
+        ? 'WebGL2 reconectado com sucesso.'
+        : `WebGL2 indisponível no momento — usando ${nextBackend.toUpperCase()}.`,
+    };
   }
 
   getCanvasElement() {
@@ -259,11 +319,32 @@ export class LiquidGlassRendererManager {
    * Synchronizes the Z-ordered scene partition and triggers async backdrop/band rasterization
    * ONLY when non-glass backdrop content or artboards change (never on pan, zoom, or glass drag).
    */
-  syncScene({ doc, artboards, layersG, lightingG, lightSig = '', canvasBgColor = null }) {
+  _resolveFocusArtboardId(doc, artboards, explicitFocusId = undefined) {
+    if (this.qualityLevel === 'export') return null;
+    const list = Array.isArray(artboards) ? artboards : [];
+    if (list.length <= 1) return null;
+    const candidate = explicitFocusId !== undefined ? explicitFocusId : doc?.activeArtboardId;
+    return candidate && list.some((a) => a && a.id === candidate) ? candidate : null;
+  }
+
+  _resolveBackdropOptions(caps, focusArtboardId) {
+    const maxTex = Math.max(512, caps?.webgl2?.maxTextureSize || 4096);
+    if (this.qualityLevel === 'export') {
+      return { maxDim: Math.min(4096, maxTex), maxScale: 4, focusArtboardId: null };
+    }
+    const qCfg = resolveRenderQualityConfig(this.qualityLevel, { maxTextureSize: maxTex });
+    const dimCap = Math.min(maxTex, qCfg.backdropMaxDim || 2048);
+    const maxScale = this.qualityLevel === 'high' ? 2.5 : (this.qualityLevel === 'performance' ? 1.25 : 2.0);
+    return { maxDim: dimCap, maxScale, focusArtboardId };
+  }
+
+  syncScene({ doc, artboards, layersG, lightingG, lightSig = '', canvasBgColor = null, focusArtboardId = undefined }) {
+    const focusId = this._resolveFocusArtboardId(doc, artboards, focusArtboardId);
     const graph = buildSceneDependencyGraph(doc, artboards);
-    const plan = graph.plan;
+    const plan = focusId ? buildSceneGlassPlan(doc, artboards, { focusArtboardId: focusId }) : graph.plan;
     this.lastGraph = graph;
     this.lastPlan = plan;
+    this.lastFocusArtboardId = focusId;
     this.lastLightSig = lightSig;
 
     if (!this.isGpuOrCanvasActive() || !plan.hasGlass) {
@@ -276,21 +357,20 @@ export class LiquidGlassRendererManager {
     const nonGlassBottomObjs = [];
     plan.bottomIds.forEach((id) => {
       const o = doc?.objects?.[id];
-      if (o) nonGlassBottomObjs.push(o);
+      if (o && (!focusId || !o.artboardId || o.artboardId === focusId)) nonGlassBottomObjs.push(o);
     });
     const allMiddleObjs = [];
     plan.middleNonGlassIds.forEach((id) => {
       const o = doc?.objects?.[id];
-      if (o) allMiddleObjs.push(o);
+      if (o && (!focusId || !o.artboardId || o.artboardId === focusId)) allMiddleObjs.push(o);
     });
 
     const caps = this.getGpuCapabilities();
     const isExportMode = this.qualityLevel === 'export';
-    const backdropOpts = isExportMode
-      ? { maxDim: Math.min(4096, caps.webgl2.maxTextureSize || 4096), maxScale: 4 }
-      : undefined;
+    const backdropOpts = this._resolveBackdropOptions(caps, focusId);
     const backdropRect = computeWorldBackdropRect(doc, artboards, [...nonGlassBottomObjs, ...allMiddleObjs], 160, backdropOpts);
-    const artMarkup = this.backdropCache.serializeArtboards(artboards);
+    const backdropArtboards = focusId ? (artboards || []).filter((a) => a && a.id === focusId) : artboards;
+    const artMarkup = this.backdropCache.serializeArtboards(backdropArtboards);
     const lightMarkup = this.backdropCache.serializeLighting(lightingG);
     const bottomMarkup = this.backdropCache.collectNodesMarkup(layersG, plan.bottomIds, artMarkup, lightMarkup);
 
@@ -400,9 +480,10 @@ export class LiquidGlassRendererManager {
       bandEntries: this._bandEntries,
       maskCache: this.maskCache,
       canvasBgColor,
-      lowComplexity: lowComplexity || this.qualityLevel === 'performance',
+      lowComplexity: this.qualityLevel === 'export' ? false : (lowComplexity || this.qualityLevel === 'performance'),
       lightSig: this.lastLightSig,
       qualityLevel: this.qualityLevel,
+      exportPrecision: this.qualityLevel === 'export',
     };
 
     let drawn = false;
@@ -410,7 +491,7 @@ export class LiquidGlassRendererManager {
       const ok = this.webglRenderer.render(args);
       if (ok) {
         drawn = true;
-      } else {
+      } else if (!this._strictWebGL2) {
         // Runtime context loss fallback -> Canvas 2D
         this._frameStats.contextLossCount++;
         this._initPreferredCanvasBackend('canvas2d');
@@ -447,34 +528,35 @@ export class LiquidGlassRendererManager {
    */
   updateLivePlan(docProxy, artboards) {
     if (!this.isGpuOrCanvasActive()) return;
-    this.lastPlan = buildSceneGlassPlan(docProxy, artboards);
+    const focusId = this._resolveFocusArtboardId(docProxy, artboards, this.lastFocusArtboardId);
+    this.lastPlan = buildSceneGlassPlan(docProxy, artboards, { focusArtboardId: focusId });
   }
 
   /**
    * Selectively refreshes the live backdrop or affected non-glass bands while dragging
    * non-glass objects/lights behind Liquid Glass so refraction tracks in real time.
    */
-  refreshBackdropLive({ doc, artboards, layersG, lightingG, lightSig, touchedRootIds = null, includeBottom = true, includeBands = true }) {
+  refreshBackdropLive({ doc, artboards, layersG, lightingG, lightSig, touchedRootIds = null, includeBottom = true, includeBands = true, focusArtboardId = undefined }) {
     if (!this.isGpuOrCanvasActive() || !this.lastPlan?.hasGlass) return;
-    const plan = buildSceneGlassPlan(doc, artboards);
+    const focusId = this._resolveFocusArtboardId(doc, artboards, focusArtboardId);
+    const plan = buildSceneGlassPlan(doc, artboards, { focusArtboardId: focusId });
     this.lastPlan = plan;
+    this.lastFocusArtboardId = focusId;
     if (lightSig !== undefined) this.lastLightSig = lightSig;
     if (!plan.hasGlass) return;
 
     const nonGlassBottomObjs = [];
     plan.bottomIds.forEach((id) => {
       const o = doc?.objects?.[id];
-      if (o) nonGlassBottomObjs.push(o);
+      if (o && (!focusId || !o.artboardId || o.artboardId === focusId)) nonGlassBottomObjs.push(o);
     });
     const allMiddleObjs = [];
     plan.middleNonGlassIds.forEach((id) => {
       const o = doc?.objects?.[id];
-      if (o) allMiddleObjs.push(o);
+      if (o && (!focusId || !o.artboardId || o.artboardId === focusId)) allMiddleObjs.push(o);
     });
     const caps = this.getGpuCapabilities();
-    const backdropOpts = this.qualityLevel === 'export'
-      ? { maxDim: Math.min(4096, caps.webgl2.maxTextureSize || 4096), maxScale: 4 }
-      : undefined;
+    const backdropOpts = this._resolveBackdropOptions(caps, focusId);
     const backdropRect = computeWorldBackdropRect(doc, artboards, [...nonGlassBottomObjs, ...allMiddleObjs], 160, backdropOpts);
 
     const scheduleRedraw = () => {
@@ -487,7 +569,8 @@ export class LiquidGlassRendererManager {
     };
 
     if (includeBottom) {
-      const artMarkup = this.backdropCache.serializeArtboards(artboards);
+      const backdropArtboards = focusId ? (artboards || []).filter((a) => a && a.id === focusId) : artboards;
+      const artMarkup = this.backdropCache.serializeArtboards(backdropArtboards);
       const lightMarkup = this.backdropCache.serializeLighting(lightingG);
       const bottomMarkup = this.backdropCache.collectNodesMarkup(layersG, plan.bottomIds, artMarkup, lightMarkup);
       this._backdropEntry = this.backdropCache.requestSnapshot(

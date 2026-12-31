@@ -17,6 +17,7 @@ import {
   copyObjectAnimation,
   deleteKeyframe,
   deleteKeyframeGroup,
+  duplicateKeyframes,
   evaluateArtboardAtTime,
   getAnimationClipboardSlot,
   getAnimationStats,
@@ -26,6 +27,8 @@ import {
   moveKeyframe,
   moveKeyframeGroup,
   pasteObjectAnimation,
+  reverseKeyframes,
+  scaleKeyframeTimes,
   stepPlayheadTime,
   updateKeyframeEasing,
   upsertKeyframe,
@@ -67,9 +70,12 @@ import {
   pickVideoFormat,
   recommendedBitrateMbps,
 } from './animationVideoExporter.js';
+import { RENDER_QUALITY_LEVELS, normalizeRenderQualityLevel } from '../renderer/renderCore.js';
+import { detectWebGL2Support } from '../renderer/liquidGlassRendererManager.js';
 
 const MAX_HISTORY = 60;
 const TIMELINE_PREF_KEY = 'ill_anim_timeline_open';
+const QUALITY_PREF_KEY = 'ill_anim_quality_level';
 const FOCUS_TL_PCT_PREF_KEY = 'ill_anim_focus_tl_pct';
 const DEFAULT_FOCUS_TL_PCT = 30;
 const MIN_FOCUS_TL_PCT = 15;
@@ -94,16 +100,27 @@ const OBJECT_KIND_LABELS = {
   dimension: 'Cota',
 };
 
-function downloadTextFile(filename, content, mime = 'text/plain;charset=utf-8') {
-  const blob = new Blob([content], { type: mime });
+function downloadTextFile(filename, content, mime = null) {
+  const lower = String(filename || '').toLowerCase();
+  const resolvedMime = mime || (
+    lower.endsWith('.json') ? 'application/json;charset=utf-8'
+      : lower.endsWith('.xml') ? 'application/xml;charset=utf-8'
+        : lower.endsWith('.svg') ? 'image/svg+xml;charset=utf-8'
+          : lower.endsWith('.html') || lower.endsWith('.htm') ? 'text/html;charset=utf-8'
+            : lower.endsWith('.css') ? 'text/css;charset=utf-8'
+              : lower.endsWith('.js') ? 'application/javascript;charset=utf-8'
+                : 'application/octet-stream'
+  );
+  const blob = new Blob([content], { type: resolvedMime });
   const url = URL.createObjectURL(blob);
   const a = document.createElement('a');
   a.href = url;
   a.download = filename;
+  a.setAttribute('download', filename);
   document.body.appendChild(a);
   a.click();
   a.remove();
-  window.setTimeout(() => URL.revokeObjectURL(url), 1000);
+  window.setTimeout(() => URL.revokeObjectURL(url), 10000);
 }
 
 /**
@@ -428,6 +445,13 @@ export function openAnimationEditorPage({
   let vertexEditMode = false;
   let activeVertexRef = null;
   let keepVisualPivotPosition = true;
+  let stageQualityLevel = 'balanced';
+  try {
+    const savedQ = window.localStorage?.getItem(QUALITY_PREF_KEY);
+    if (savedQ) stageQualityLevel = normalizeRenderQualityLevel(savedQ);
+  } catch {
+    // ignore storage errors
+  }
 
   // Seed initial history baseline
   history = [takeSnapshot()];
@@ -585,6 +609,45 @@ export function openAnimationEditorPage({
     icon('panelBottom', 18)
   );
 
+  const qualitySelect = el(
+    'select',
+    {
+      className: 'anim-quality-select',
+      'aria-label': 'Qualidade da prévia em tempo real',
+      title: 'Qualidade de renderização do palco em tempo real',
+      onChange: () => {
+        const nextQ = normalizeRenderQualityLevel(qualitySelect.value);
+        stageQualityLevel = nextQ;
+        try {
+          window.localStorage?.setItem(QUALITY_PREF_KEY, nextQ);
+        } catch {
+          // ignore storage errors
+        }
+        stage.setQualityLevel?.(nextQ);
+        const meta = RENDER_QUALITY_LEVELS.find((q) => q.id === nextQ);
+        onNotify?.(`Prévia do palco: ${meta?.label || nextQ}.`, 'info');
+      },
+    },
+    RENDER_QUALITY_LEVELS.map((q) =>
+      el('option', { value: q.id, selected: q.id === stageQualityLevel, title: q.description }, q.shortLabel)
+    )
+  );
+  qualitySelect.value = stageQualityLevel;
+
+  const reconnectWebGL2Dot = el('span', { className: 'anim-webgl2-dot', 'aria-hidden': 'true' });
+  const reconnectWebGL2Label = el('span', { className: 'anim-webgl2-btn-label' }, 'WebGL2');
+  const reconnectWebGL2Btn = el(
+    'button',
+    {
+      type: 'button',
+      className: 'anim-header-btn anim-webgl2-btn',
+      title: 'Reconectar contexto GPU WebGL2',
+      'aria-label': 'Reconectar WebGL2',
+      onClick: () => handleReconnectWebGL2(),
+    },
+    [reconnectWebGL2Dot, icon('rotateCcw', 14), reconnectWebGL2Label]
+  );
+
   const topbar = el('header', { className: 'anim-topbar' }, [
     el('div', { className: 'anim-topbar-left' }, [
       backBtn,
@@ -592,6 +655,8 @@ export function openAnimationEditorPage({
     ]),
     el('div', { className: 'anim-topbar-center' }, [artSelect]),
     el('div', { className: 'anim-topbar-right' }, [
+      reconnectWebGL2Btn,
+      qualitySelect,
       focusToggleBtn,
       undoBtn,
       redoBtn,
@@ -709,6 +774,11 @@ export function openAnimationEditorPage({
 
   const stage = createAnimationStage({
     lgRenderMode,
+    qualityLevel: stageQualityLevel,
+    onBackendChange: () => {
+      syncWebGL2BtnState();
+      if (activeTab === 'export') renderExportPanel();
+    },
     onSelectObject: (oid) => {
       if (selectedObjectId !== oid) {
         activeVertexRef = null;
@@ -728,6 +798,38 @@ export function openAnimationEditorPage({
       renderStageOnly();
     },
   });
+
+  function syncWebGL2BtnState() {
+    const status = stage.getWebGL2Status?.() || { backend: 'idle', webgl2Active: false, contextLost: false };
+    const isWarn = Boolean(status.contextLost) || (status.backend !== 'webgl2' && status.backend !== 'idle');
+    const isOk = Boolean(status.webgl2Active);
+    reconnectWebGL2Btn.classList.toggle('is-warn', isWarn);
+    reconnectWebGL2Btn.classList.toggle('is-ok', isOk);
+    reconnectWebGL2Btn.title = status.contextLost
+      ? 'Contexto WebGL2 perdido — toque para reconectar'
+      : isOk
+      ? 'WebGL2 ativo — toque para reconectar GPU'
+      : `Usando ${String(status.backend || 'SVG').toUpperCase()} — toque para reconectar WebGL2`;
+  }
+
+  function handleReconnectWebGL2() {
+    reconnectWebGL2Btn.classList.add('is-spinning');
+    reconnectWebGL2Btn.disabled = true;
+    const res = stage.reconnectWebGL2?.();
+    syncWebGL2BtnState();
+    if (activeTab === 'export') renderExportPanel();
+    window.setTimeout(() => {
+      reconnectWebGL2Btn.classList.remove('is-spinning');
+      reconnectWebGL2Btn.disabled = false;
+    }, 380);
+    if (res?.ok) {
+      onNotify?.(res.message || 'WebGL2 reconectado com sucesso.', 'success');
+    } else {
+      onNotify?.(res?.message || 'WebGL2 indisponível no momento.', 'warning');
+    }
+  }
+
+  syncWebGL2BtnState();
 
   const timeline = createAnimationTimeline({
     onTogglePlay: togglePlayback,
@@ -763,6 +865,27 @@ export function openAnimationEditorPage({
       const a = getAnim();
       setAnim({ ...a, pingPong: !a.pingPong });
       refreshTimelineOnly();
+    },
+    onToggleWorkArea: () => {
+      const a = getAnim();
+      const nextEnabled = !a.workAreaEnabled;
+      const startMs = nextEnabled && a.workAreaEndMs <= a.workAreaStartMs ? 0 : a.workAreaStartMs;
+      const endMs = nextEnabled && a.workAreaEndMs <= startMs ? a.durationMs : a.workAreaEndMs;
+      setAnim({ ...a, workAreaEnabled: nextEnabled, workAreaStartMs: startMs, workAreaEndMs: endMs });
+      if (nextEnabled) {
+        playheadMs = Math.max(startMs, Math.min(endMs, playheadMs));
+        renderStageOnly();
+      }
+      refreshTimelineOnly();
+    },
+    onChangeWorkArea: (startMs, endMs, committed) => {
+      if (!committed) beginGestureEdit();
+      const a = getAnim();
+      setAnim({ ...a, workAreaEnabled: true, workAreaStartMs: startMs, workAreaEndMs: endMs }, { recordHistory: false });
+      if (committed) {
+        endGestureEdit();
+        refreshTimelineOnly();
+      }
     },
     onChangeDuration: (durMs) => {
       const a = getAnim();
@@ -835,8 +958,114 @@ export function openAnimationEditorPage({
       if (selectedKeyframe?.kfId === kfId) selectedKeyframe = null;
       refreshAll();
     },
+    onDuplicateKeyframes: () => {
+      const target = resolveBatchTarget();
+      if (!target) return;
+      stopPlayback();
+      const res = duplicateKeyframes(getAnim(), target.objId, target);
+      if (res.count === 0) return;
+      setAnim(res.anim);
+      if (res.createdEntries.length > 0) {
+        const first = res.createdEntries[0];
+        selectedKeyframe = res.createdEntries.length === 1
+          ? { objId: target.objId, propPath: first.propPath, kfId: first.kfId, timeMs: first.timeMs }
+          : { objId: target.objId, propPath: null, entries: res.createdEntries.map((e) => ({ propPath: e.propPath, kfId: e.kfId })), timeMs: first.timeMs };
+        playheadMs = first.timeMs;
+      }
+      refreshAll();
+      onNotify?.(`${res.count} ${res.count === 1 ? 'keyframe duplicado' : 'keyframes duplicados'}.`, 'success');
+    },
+    onReverseKeyframes: () => {
+      const target = resolveBatchTarget();
+      if (!target) return;
+      stopPlayback();
+      const res = reverseKeyframes(getAnim(), target.objId, target);
+      if (!res.reversed) {
+        onNotify?.('São necessários ao menos 2 keyframes em tempos diferentes para inverter.', 'info');
+        return;
+      }
+      setAnim(res.anim);
+      refreshAll();
+      onNotify?.(`Ordem temporal invertida (${res.count} keyframes).`, 'success');
+    },
+    onScaleKeyframes: (factor) => {
+      const target = resolveBatchTarget();
+      if (!target) return;
+      stopPlayback();
+      const res = scaleKeyframeTimes(getAnim(), target.objId, factor, target);
+      if (!res.scaled) return;
+      setAnim(res.anim);
+      refreshAll();
+      onNotify?.(`Tempo dos keyframes escalado em ${factor}× (${res.count} kf).`, 'success');
+    },
+    onUpdateKeyframeEasing: (easingId, bezier, committed) => {
+      const kfMeta = resolveActiveKeyframeForBezier();
+      if (!kfMeta) return;
+      if (!committed) beginGestureEdit();
+      setAnim(
+        updateKeyframeEasing(getAnim(), kfMeta.objId, kfMeta.propPath, kfMeta.kfId, easingId, bezier),
+        { recordHistory: false }
+      );
+      renderStageOnly();
+      if (committed) {
+        endGestureEdit();
+        refreshTimelineOnly();
+        refreshParamsOnly();
+      }
+    },
     onToggleExpanded: toggleTimelineOpen,
   });
+
+  function resolveBatchTarget() {
+    const selObj = getSelectedObject();
+    const anim = getAnim();
+    const validSel = resolveValidSelectedKeyframe();
+    if (validSel && !validSel.propPath && Array.isArray(validSel.entries) && validSel.entries.length > 0) {
+      return { objId: validSel.objId, propPath: null, entries: validSel.entries };
+    }
+    if (selObj && focusedParamPath && anim.tracks?.[selObj.id]?.[focusedParamPath]?.keyframes?.length > 0) {
+      return { objId: selObj.id, propPath: focusedParamPath };
+    }
+    if (selObj && anim.tracks?.[selObj.id] && Object.keys(anim.tracks[selObj.id]).length > 0) {
+      return { objId: selObj.id, propPath: null };
+    }
+    return null;
+  }
+
+  function resolveActiveKeyframeForBezier() {
+    const anim = getAnim();
+    const selObj = getSelectedObject();
+    const validSel = resolveValidSelectedKeyframe();
+    if (validSel?.propPath && validSel?.kfId) {
+      const kf = anim.tracks?.[validSel.objId]?.[validSel.propPath]?.keyframes?.find((k) => k.id === validSel.kfId);
+      const targetObj = workingDoc.objects?.[validSel.objId];
+      if (kf) {
+        return {
+          objId: validSel.objId,
+          propPath: validSel.propPath,
+          kfId: kf.id,
+          easing: kf.easing || 'easeInOut',
+          bezier: kf.bezier || null,
+          label: findParamLabel(targetObj, validSel.propPath),
+        };
+      }
+    }
+    if (selObj && focusedParamPath) {
+      const kf = getKeyframeAtTime(anim, selObj.id, focusedParamPath, playheadMs, 60)
+        || anim.tracks?.[selObj.id]?.[focusedParamPath]?.keyframes?.[0];
+      if (kf) {
+        return {
+          objId: selObj.id,
+          propPath: focusedParamPath,
+          kfId: kf.id,
+          easing: kf.easing || 'easeInOut',
+          bezier: kf.bezier || null,
+          label: findParamLabel(selObj, focusedParamPath),
+        };
+      }
+    }
+    return null;
+  }
 
   function resolveValidSelectedKeyframe() {
     const anim = getAnim();
@@ -2021,11 +2250,42 @@ export function openAnimationEditorPage({
         el('div', { className: 'anim-bitrate-control' }, [bitrateSlider, bitrateNumInput]),
       ]);
 
+      const stageGlStatus = stage.getWebGL2Status?.() || { backend: 'idle', webgl2Active: false, contextLost: false };
+      const hasWebGL2 = detectWebGL2Support() && !stageGlStatus.contextLost;
+      const inlineReconnectBtn = el(
+        'button',
+        {
+          type: 'button',
+          className: 'anim-webgl2-retry-btn',
+          title: 'Recriar e reconectar contexto GPU WebGL2',
+          onClick: () => handleReconnectWebGL2(),
+        },
+        [icon('rotateCcw', 12), el('span', {}, 'Reconectar')]
+      );
+      const webgl2Badge = hasWebGL2
+        ? el('div', { className: 'anim-webgl2-status is-ok' }, [
+            icon('sparkles', 13),
+            el('span', { className: 'anim-webgl2-status-text' }, 'WebGL2 ativo · nitidez máxima e até 256 linhas espectrais preservadas'),
+            inlineReconnectBtn,
+          ])
+        : el('div', { className: 'anim-webgl2-status is-warn' }, [
+            icon('alertTriangle', 13),
+            el(
+              'span',
+              { className: 'anim-webgl2-status-text' },
+              stageGlStatus.contextLost
+                ? 'Contexto WebGL2 perdido. Reconecte para restaurar a nitidez máxima.'
+                : 'WebGL2 indisponível neste dispositivo — efeitos com 200+ linhas espectrais podem ser simplificados.'
+            ),
+            inlineReconnectBtn,
+          ]);
+
       const form = el('div', { className: 'anim-video-form' }, [
         el('div', { className: 'anim-video-summary' }, [
           el('span', {}, `${dims.width} × ${dims.height} px · ${resBadge}`),
           summarySizeEl,
         ]),
+        webgl2Badge,
         el('label', { className: 'anim-video-field' }, [el('span', {}, 'Formato'), fmtSelect]),
         el('div', { className: 'anim-video-grid' }, [
           el('label', { className: 'anim-video-field' }, [el('span', {}, 'Resolução'), scaleSelect]),
@@ -2115,7 +2375,11 @@ export function openAnimationEditorPage({
 
           videoState.result = res;
           videoState.objectUrl = URL.createObjectURL(res.blob);
-          onNotify?.(`Vídeo exportado (${res.ext.toUpperCase()} · ${formatBytesCompact(res.sizeBytes)})!`, 'success');
+          if (res.webgl2Warning) {
+            onNotify?.(res.webgl2Warning, 'warning');
+          } else {
+            onNotify?.(`Vídeo exportado (${res.ext.toUpperCase()} · ${formatBytesCompact(res.sizeBytes)})!`, 'success');
+          }
         } catch (err) {
           if (err?.name === 'AbortError') {
             onNotify?.('Exportação de vídeo cancelada.', 'info');
@@ -2392,16 +2656,22 @@ export function openAnimationEditorPage({
 
   function refreshTimelineOnly() {
     const validSelKf = resolveValidSelectedKeyframe();
+    const activeKfMeta = resolveActiveKeyframeForBezier();
+    const selObj = getSelectedObject();
+    const anim = getAnim();
+    const hasBatch = Boolean(selObj && anim.tracks?.[selObj.id] && Object.keys(anim.tracks[selObj.id]).length > 0);
     timeline.render({
       doc: workingDoc,
-      anim: getAnim(),
+      anim,
       playheadMs,
       isPlaying,
       speed: playSpeed,
       selectedObjectId,
       selectedKeyframe,
-      canAddKeyframe: Boolean(getSelectedObject()),
+      activeKeyframeMeta: activeKfMeta,
+      canAddKeyframe: Boolean(selObj),
       canDeleteKeyframe: Boolean(validSelKf),
+      canBatchKeyframes: hasBatch,
       focusedParamPath,
       artboardObjects: getObjectsForActiveArtboard(),
       findParamLabel,
@@ -2426,10 +2696,15 @@ export function openAnimationEditorPage({
     const rawDelta = Math.min(100, ts - lastTickTs);
     lastTickTs = ts;
     const anim = getAnim();
+    const useWork = Boolean(anim.workAreaEnabled);
+    const minMs = useWork ? anim.workAreaStartMs : 0;
+    const maxMs = useWork ? anim.workAreaEndMs : anim.durationMs;
     const res = stepPlayheadTime(playheadMs, rawDelta * playSpeed, anim.durationMs, {
-      loop: anim.loop,
+      loop: useWork ? true : anim.loop,
       pingPong: anim.pingPong,
       direction: playDirection,
+      minMs,
+      maxMs,
     });
     playheadMs = res.timeMs;
     playDirection = res.direction;
@@ -2453,7 +2728,14 @@ export function openAnimationEditorPage({
       refreshParamsOnly();
     } else {
       const anim = getAnim();
-      if (playheadMs >= anim.durationMs && !anim.pingPong) playheadMs = 0;
+      const useWork = Boolean(anim.workAreaEnabled);
+      const startBound = useWork ? anim.workAreaStartMs : 0;
+      const endBound = useWork ? anim.workAreaEndMs : anim.durationMs;
+      if (useWork && (playheadMs < startBound || playheadMs >= endBound)) {
+        playheadMs = startBound;
+      } else if (!useWork && playheadMs >= anim.durationMs && !anim.pingPong) {
+        playheadMs = 0;
+      }
       isPlaying = true;
       lastTickTs = 0;
       refreshTimelineOnly();

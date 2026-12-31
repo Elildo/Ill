@@ -1040,44 +1040,211 @@ export function evaluateArtboardAtTime(baseDoc, artboardId, anim, timeMs) {
 }
 
 /**
- * Advances playhead time respecting loop and ping-pong playback modes.
+ * Resolves targeted keyframes for batch timeline operations (explicit entries > single propPath > all tracks of object).
  */
-export function stepPlayheadTime(currentMs, deltaMs, durationMs, { loop = true, pingPong = false, direction = 1 } = {}) {
+function resolveTargetKeyframeRefs(objTracks, { propPath = null, entries = null } = {}) {
+  const refs = [];
+  if (!objTracks || typeof objTracks !== 'object') return refs;
+  if (Array.isArray(entries) && entries.length > 0) {
+    entries.forEach((e) => {
+      if (!e?.propPath || !e?.kfId) return;
+      const trk = objTracks[e.propPath];
+      const kf = trk?.keyframes?.find((k) => k.id === e.kfId);
+      if (kf) refs.push({ propPath: e.propPath, kfId: kf.id, timeMs: kf.timeMs });
+    });
+    return refs;
+  }
+  if (propPath) {
+    const trk = objTracks[propPath];
+    (trk?.keyframes || []).forEach((kf) => {
+      refs.push({ propPath, kfId: kf.id, timeMs: kf.timeMs });
+    });
+    return refs;
+  }
+  Object.entries(objTracks).forEach(([pp, trk]) => {
+    (trk?.keyframes || []).forEach((kf) => {
+      refs.push({ propPath: pp, kfId: kf.id, timeMs: kf.timeMs });
+    });
+  });
+  return refs;
+}
+
+/**
+ * Duplicates targeted keyframes with fresh IDs and a time offset clamped to [0, durationMs].
+ */
+export function duplicateKeyframes(anim, objId, { propPath = null, entries = null, offsetMs = null } = {}) {
+  const next = normalizeArtboardAnimation(cloneDeep(anim), anim?.artboardId);
+  const objTracks = next.tracks?.[objId];
+  const refs = resolveTargetKeyframeRefs(objTracks, { propPath, entries });
+  if (refs.length === 0) return { anim: next, createdEntries: [], count: 0 };
+
+  const dur = next.durationMs;
+  const times = refs.map((r) => r.timeMs);
+  const minT = Math.min(...times);
+  const maxT = Math.max(...times);
+  let delta = Number.isFinite(Number(offsetMs))
+    ? Math.round(Number(offsetMs))
+    : Math.max(200, Math.round((maxT - minT) * 0.25) || 350);
+
+  // If duplicating forward pushes past the end of the timeline, nudge back so copies stay distinct
+  if (maxT + delta > dur) {
+    const spaceRight = dur - maxT;
+    if (spaceRight >= 50) {
+      delta = spaceRight;
+    } else {
+      delta = -Math.min(minT, Math.max(200, Math.round((maxT - minT) * 0.25) || 350));
+    }
+  }
+  if (delta === 0) delta = minT >= 100 ? -100 : Math.min(100, dur - maxT);
+
+  const createdEntries = [];
+  const refsByProp = new Map();
+  refs.forEach((r) => {
+    if (!refsByProp.has(r.propPath)) refsByProp.set(r.propPath, new Set());
+    refsByProp.get(r.propPath).add(r.kfId);
+  });
+
+  refsByProp.forEach((idSet, pp) => {
+    const trk = objTracks[pp];
+    if (!trk) return;
+    const additions = [];
+    trk.keyframes.forEach((kf) => {
+      if (!idSet.has(kf.id)) return;
+      const newId = createId('kf');
+      const newTime = clamp(Math.round(kf.timeMs + delta), 0, dur);
+      additions.push({
+        id: newId,
+        timeMs: newTime,
+        value: cloneDeep(kf.value),
+        easing: kf.easing || 'easeInOut',
+        bezier: Array.isArray(kf.bezier) ? [...kf.bezier] : null,
+      });
+      createdEntries.push({ propPath: pp, kfId: newId, timeMs: newTime });
+    });
+    trk.keyframes.push(...additions);
+    trk.keyframes.sort((a, b) => a.timeMs - b.timeMs);
+  });
+
+  return { anim: next, createdEntries, count: createdEntries.length };
+}
+
+/**
+ * Mirrors targeted keyframe timestamps around their [minT, maxT] span so the animation plays backwards.
+ */
+export function reverseKeyframes(anim, objId, { propPath = null, entries = null } = {}) {
+  const next = normalizeArtboardAnimation(cloneDeep(anim), anim?.artboardId);
+  const objTracks = next.tracks?.[objId];
+  const refs = resolveTargetKeyframeRefs(objTracks, { propPath, entries });
+  if (refs.length < 2) return { anim: next, reversed: false, count: refs.length };
+
+  const times = refs.map((r) => r.timeMs);
+  const minT = Math.min(...times);
+  const maxT = Math.max(...times);
+  if (maxT <= minT) return { anim: next, reversed: false, count: refs.length };
+
+  const refsByProp = new Map();
+  refs.forEach((r) => {
+    if (!refsByProp.has(r.propPath)) refsByProp.set(r.propPath, new Set());
+    refsByProp.get(r.propPath).add(r.kfId);
+  });
+
+  const dur = next.durationMs;
+  refsByProp.forEach((idSet, pp) => {
+    const trk = objTracks[pp];
+    if (!trk) return;
+    trk.keyframes.forEach((kf) => {
+      if (!idSet.has(kf.id)) return;
+      kf.timeMs = clamp(Math.round(minT + maxT - kf.timeMs), 0, dur);
+    });
+    trk.keyframes.sort((a, b) => a.timeMs - b.timeMs);
+  });
+
+  return { anim: next, reversed: true, count: refs.length };
+}
+
+/**
+ * Scales targeted keyframe timestamps proportionally around anchorMs (default: earliest target keyframe).
+ */
+export function scaleKeyframeTimes(anim, objId, factor, { propPath = null, entries = null, anchorMs = null } = {}) {
+  const next = normalizeArtboardAnimation(cloneDeep(anim), anim?.artboardId);
+  const safeFactor = clamp(Number(factor) || 1, 0.1, 10);
+  const objTracks = next.tracks?.[objId];
+  const refs = resolveTargetKeyframeRefs(objTracks, { propPath, entries });
+  if (refs.length === 0 || Math.abs(safeFactor - 1) < 1e-4) {
+    return { anim: next, scaled: false, count: refs.length };
+  }
+
+  const minT = Math.min(...refs.map((r) => r.timeMs));
+  const anchor = anchorMs !== null && Number.isFinite(Number(anchorMs)) ? Number(anchorMs) : minT;
+  const dur = next.durationMs;
+
+  const refsByProp = new Map();
+  refs.forEach((r) => {
+    if (!refsByProp.has(r.propPath)) refsByProp.set(r.propPath, new Set());
+    refsByProp.get(r.propPath).add(r.kfId);
+  });
+
+  refsByProp.forEach((idSet, pp) => {
+    const trk = objTracks[pp];
+    if (!trk) return;
+    trk.keyframes.forEach((kf) => {
+      if (!idSet.has(kf.id)) return;
+      kf.timeMs = clamp(Math.round(anchor + (kf.timeMs - anchor) * safeFactor), 0, dur);
+    });
+    trk.keyframes.sort((a, b) => a.timeMs - b.timeMs);
+  });
+
+  return { anim: next, scaled: true, count: refs.length, factor: safeFactor };
+}
+
+/**
+ * Advances playhead time respecting loop, ping-pong, and optional [minMs, maxMs] work-area bounds.
+ */
+export function stepPlayheadTime(
+  currentMs,
+  deltaMs,
+  durationMs,
+  { loop = true, pingPong = false, direction = 1, minMs = 0, maxMs = null } = {}
+) {
   const dur = Math.max(100, Number(durationMs) || 4000);
+  const lo = clamp(Number.isFinite(Number(minMs)) ? Number(minMs) : 0, 0, Math.max(0, dur - 1));
+  const rawHi = maxMs !== null && Number.isFinite(Number(maxMs)) ? Number(maxMs) : dur;
+  const hi = clamp(rawHi, Math.min(dur, lo + 100), dur);
+  const span = Math.max(1, hi - lo);
   let dir = direction >= 0 ? 1 : -1;
   let next = currentMs + deltaMs * dir;
   let ended = false;
 
   if (pingPong) {
-    if (next >= dur) {
+    if (next >= hi) {
       if (loop) {
-        next = dur - (next - dur);
+        next = hi - (next - hi);
         dir = -1;
       } else {
-        next = dur;
+        next = hi;
         ended = true;
       }
-    } else if (next <= 0) {
+    } else if (next <= lo) {
       if (loop) {
-        next = -next;
+        next = lo + (lo - next);
         dir = 1;
       } else {
-        next = 0;
+        next = lo;
         ended = true;
       }
     }
-  } else if (next >= dur) {
+  } else if (next >= hi) {
     if (loop) {
-      next = next % dur;
+      next = lo + ((next - lo) % span);
     } else {
-      next = dur;
+      next = hi;
       ended = true;
     }
-  } else if (next < 0) {
-    next = loop ? ((next % dur) + dur) % dur : 0;
+  } else if (next < lo) {
+    next = loop ? lo + ((((next - lo) % span) + span) % span) : lo;
   }
 
-  return { timeMs: clamp(next, 0, dur), direction: dir, ended };
+  return { timeMs: clamp(next, lo, hi), direction: dir, ended };
 }
 
 /**

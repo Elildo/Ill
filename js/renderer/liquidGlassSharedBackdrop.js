@@ -32,11 +32,17 @@ function hasGlassInSubtree(obj, doc) {
  * - topNonGlass: objects strictly above the last glass object (rendered crisp in upper overlay SVG)
  * - glassEntries: ordered array of all visible Liquid Glass items with world AABBs & matrices
  */
-export function buildSceneGlassPlan(doc, artboardsOverride = null) {
+export function buildSceneGlassPlan(doc, artboardsOverride = null, options = {}) {
   const artboards = artboardsOverride || doc?.artboards || [];
+  const rawFocusId = options?.focusArtboardId || null;
+  const focusArtboardId =
+    rawFocusId && artboards.length > 1 && artboards.some((a) => a && a.id === rawFocusId)
+      ? rawFocusId
+      : null;
   if (!doc) {
     return {
       artboards,
+      focusArtboardId,
       hasGlass: false,
       orderedRoots: [],
       bottomIds: new Set(),
@@ -62,8 +68,9 @@ export function buildSceneGlassPlan(doc, artboardsOverride = null) {
       const oid = oids[i];
       const obj = doc.objects?.[oid];
       if (!obj || obj.parentId !== null || !obj.visible || obj.kind === 'light') continue;
-      const isGlass = hasActiveLiquidGlass(obj);
-      const hasSubGlass = !isGlass && hasGlassInSubtree(obj, doc);
+      const inFocusedScope = !focusArtboardId || !obj.artboardId || obj.artboardId === focusArtboardId;
+      const isGlass = inFocusedScope && hasActiveLiquidGlass(obj);
+      const hasSubGlass = inFocusedScope && !isGlass && hasGlassInSubtree(obj, doc);
       orderedRoots.push({
         id: oid,
         obj,
@@ -172,6 +179,7 @@ export function buildSceneGlassPlan(doc, artboardsOverride = null) {
 
   return {
     artboards,
+    focusArtboardId,
     hasGlass: glassEntries.length > 0,
     orderedRoots,
     bottomIds,
@@ -302,12 +310,22 @@ export function computeWorldBackdropRect(doc, artboards, extraObjects = [], pad 
     if (y1 > maxY) maxY = y1;
   };
 
-  (artboards || []).forEach((a) => {
+  const allArts = Array.isArray(artboards) ? artboards : [];
+  const rawFocusId = options?.focusArtboardId || null;
+  const focusedArt =
+    rawFocusId && allArts.length > 1
+      ? allArts.find((a) => a && a.id === rawFocusId) || null
+      : null;
+  const targetArts = focusedArt ? [focusedArt] : allArts;
+
+  targetArts.forEach((a) => {
+    if (!a) return;
     expand(a.x || 0, a.y || 0, (a.x || 0) + (a.width || 800), (a.y || 0) + (a.height || 600));
   });
 
   extraObjects.forEach((o) => {
     if (!o) return;
+    if (focusedArt && o.artboardId && o.artboardId !== focusedArt.id) return;
     const bb = getObjectBBox(o);
     if (bb) expand(bb.x, bb.y, bb.x + bb.width, bb.y + bb.height);
   });

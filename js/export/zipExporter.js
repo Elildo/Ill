@@ -91,14 +91,87 @@ export function createZipBlob(entries) {
   return new Blob(blobParts, { type: 'application/zip' });
 }
 
-export function triggerDownload(blob, filename, mimeType = 'text/plain;charset=utf-8') {
-  const realBlob = typeof blob === 'string' ? new Blob([blob], { type: mimeType }) : blob;
+const CUSTOM_BINARY_EXTENSIONS = new Set(['.illustra', '.illayer', '.ilpat']);
+
+const EXTENSION_MIME_MAP = {
+  '.illustra': 'application/octet-stream',
+  '.illayer': 'application/octet-stream',
+  '.ilpat': 'application/octet-stream',
+  '.json': 'application/json;charset=utf-8',
+  '.illg': 'application/json;charset=utf-8',
+  '.xml': 'application/xml;charset=utf-8',
+  '.svg': 'image/svg+xml;charset=utf-8',
+  '.pdf': 'application/pdf',
+  '.zip': 'application/zip',
+  '.png': 'image/png',
+  '.jpg': 'image/jpeg',
+  '.jpeg': 'image/jpeg',
+  '.webp': 'image/webp',
+  '.html': 'text/html;charset=utf-8',
+  '.htm': 'text/html;charset=utf-8',
+  '.css': 'text/css;charset=utf-8',
+  '.js': 'application/javascript;charset=utf-8',
+  '.mjs': 'application/javascript;charset=utf-8',
+  '.txt': 'text/plain;charset=utf-8',
+};
+
+function getLowerExtension(filename) {
+  const str = String(filename || '');
+  const dot = str.lastIndexOf('.');
+  if (dot < 0 || dot === str.length - 1) return '';
+  return str.slice(dot).toLowerCase();
+}
+
+export function sanitizeDownloadFilename(filename, fallback = 'arquivo') {
+  const raw = String(filename || '').trim();
+  if (!raw) return fallback;
+  const dot = raw.lastIndexOf('.');
+  const hasExt = dot > 0 && dot < raw.length - 1;
+  const baseRaw = hasExt ? raw.slice(0, dot) : raw;
+  const extRaw = hasExt ? raw.slice(dot).replace(/[^a-zA-Z0-9._-]/g, '') : '';
+  const cleanBase = baseRaw
+    .replace(/[\\/:*?"<>|\u0000-\u001f]/g, '_')
+    .replace(/\s+/g, ' ')
+    .replace(/[. ]+$/g, '')
+    .trim();
+  return `${cleanBase || fallback}${extRaw}`;
+}
+
+export function inferMimeTypeFromFilename(filename) {
+  const ext = getLowerExtension(filename);
+  return EXTENSION_MIME_MAP[ext] || 'application/octet-stream';
+}
+
+export function triggerDownload(blob, filename, mimeType = null) {
+  const safeName = sanitizeDownloadFilename(filename);
+  const ext = getLowerExtension(safeName);
+  const isCustomBinary = CUSTOM_BINARY_EXTENSIONS.has(ext);
+  const resolvedMime = isCustomBinary
+    ? 'application/octet-stream'
+    : (mimeType || inferMimeTypeFromFilename(safeName));
+
+  let realBlob;
+  if (typeof blob === 'string') {
+    realBlob = new Blob([blob], { type: resolvedMime });
+  } else if (blob instanceof Blob) {
+    // Re-wrap custom extensions when a Blob was created with text/plain or application/json
+    // so Chromium/Android Download Manager never rewrites .illustra -> .txt or .ilpat -> .json.
+    realBlob = isCustomBinary && blob.type !== 'application/octet-stream'
+      ? new Blob([blob], { type: 'application/octet-stream' })
+      : blob;
+  } else {
+    realBlob = new Blob([blob], { type: resolvedMime });
+  }
+
   const url = URL.createObjectURL(realBlob);
   const a = document.createElement('a');
   a.href = url;
-  a.download = filename;
+  a.download = safeName;
+  a.setAttribute('download', safeName);
+  a.rel = 'noopener';
+  a.style.display = 'none';
   document.body.appendChild(a);
   a.click();
   document.body.removeChild(a);
-  setTimeout(() => URL.revokeObjectURL(url), 1500);
+  setTimeout(() => URL.revokeObjectURL(url), 10000);
 }

@@ -92,12 +92,14 @@ import {
   deleteCustomLiquidGlassPreset,
   evaluateOpticalEquation,
   exportCustomLiquidGlassPresetsJson,
+  exportLiquidGlassConfigPresetJson,
   hasActiveLiquidGlass,
   importCustomLiquidGlassPresets,
   loadCustomLiquidGlassPresets,
   normalizeLiquidGlassConfig,
   saveCustomLiquidGlassPreset,
 } from '../geometry/liquidGlassEngine.js';
+import { triggerDownload } from '../export/zipExporter.js';
 import { hasActiveWaterDrop } from '../geometry/waterDropEngine.js';
 import { connectObjectsWithVertexSegments } from '../geometry/objectConnectNN.js';
 import { performStrokeAwareBooleanOperation, shouldCutWithStroke } from '../geometry/objectCutterEngine.js';
@@ -5092,8 +5094,12 @@ export function createPropertiesPanel(callbacks) {
                     }
                     updateSelected((o) => {
                       if (!canObjectUseLiquidGlass(o)) return;
-                      const keepPrev = Boolean(o.liquidGlass?.keepObjectFill);
-                      o.liquidGlass = createLiquidGlassFromPreset(p.id, { keepObjectFill: keepPrev });
+                      if (isCustom) {
+                        o.liquidGlass = createLiquidGlassFromPreset(p.id);
+                      } else {
+                        const keepPrev = Boolean(o.liquidGlass?.keepObjectFill);
+                        o.liquidGlass = createLiquidGlassFromPreset(p.id, { keepObjectFill: keepPrev });
+                      }
                     }, `Liquid Glass: ${p.name}`);
                   },
                 },
@@ -5138,7 +5144,23 @@ export function createPropertiesPanel(callbacks) {
             ])
           );
 
-          // Exportar / Importar presets salvos em JSON
+          // Exportar / Importar presets em JSON com todos os parâmetros editados
+          const exportCurrentLgPreset = () => {
+            const matched = allPresets.find((p) => p.id === lgCfg.presetId);
+            const presetName = (nameInput.value || '').trim()
+              || (matched ? `${matched.name}` : '')
+              || (primary?.name ? `Glass ${primary.name}` : 'Liquid Glass Preset');
+            const slug = presetName
+              .toLowerCase()
+              .normalize('NFD')
+              .replace(/[\u0300-\u036f]/g, '')
+              .replace(/[^a-z0-9]+/g, '-')
+              .replace(/^-+|-+$/g, '') || 'liquid-glass-preset';
+            const json = exportLiquidGlassConfigPresetJson(presetName, lgCfg);
+            triggerDownload(json, `${slug}.json`, 'application/json;charset=utf-8');
+            callbacks.onNotify?.(`Preset "${presetName}" exportado com todos os parâmetros (.json)!`, 'success');
+          };
+
           const lgPresetFileInput = el('input', {
             type: 'file',
             accept: '.json,.illg,application/json',
@@ -5153,10 +5175,18 @@ export function createPropertiesPanel(callbacks) {
                   callbacks.onNotify?.(res.error || 'Falha ao importar presets Liquid Glass.', 'error');
                   return;
                 }
+                const firstImported = res.importedPresets?.[0] || null;
+                if (firstImported) {
+                  updateSelected((o) => {
+                    if (!canObjectUseLiquidGlass(o)) return;
+                    o.liquidGlass = createLiquidGlassFromPreset(firstImported.id);
+                  }, `Liquid Glass: Importar ${firstImported.name}`);
+                }
                 const parts = [];
                 if (res.importedCount > 0) parts.push(`${res.importedCount} importado${res.importedCount > 1 ? 's' : ''}`);
                 if (res.updatedCount > 0) parts.push(`${res.updatedCount} atualizado${res.updatedCount > 1 ? 's' : ''}`);
-                callbacks.onNotify?.(`Presets Liquid Glass: ${parts.join(', ')}.`, 'success');
+                const appliedNote = firstImported ? ` • "${firstImported.name}" aplicado` : '';
+                callbacks.onNotify?.(`Presets Liquid Glass: ${parts.join(', ')}${appliedNote}.`, 'success');
                 render();
               };
               reader.onerror = () => {
@@ -5176,7 +5206,7 @@ export function createPropertiesPanel(callbacks) {
                   type: 'button',
                   className: 'studio-btn outline',
                   'data-lg-preset-action': 'import',
-                  title: 'Importar presets Liquid Glass salvos (.json)',
+                  title: 'Importar preset Liquid Glass (.json) e aplicar com todos os parâmetros',
                   onClick: () => lgPresetFileInput.click(),
                 },
                 [icon('upload', 12), 'Importar']
@@ -5186,29 +5216,30 @@ export function createPropertiesPanel(callbacks) {
                 {
                   type: 'button',
                   className: 'studio-btn outline',
-                  'data-lg-preset-action': 'export',
-                  title: customPresets.length > 0
-                    ? `Exportar ${customPresets.length} preset(s) salvo(s) em JSON`
-                    : 'Nenhum preset salvo para exportar',
-                  onClick: () => {
-                    if (customPresets.length === 0) {
-                      callbacks.onNotify?.('Nenhum preset personalizado salvo para exportar.', 'warning');
-                      return;
-                    }
-                    const json = exportCustomLiquidGlassPresetsJson();
-                    const blob = new Blob([json], { type: 'application/json' });
-                    const url = URL.createObjectURL(blob);
-                    const a = document.createElement('a');
-                    a.href = url;
-                    a.download = 'liquid-glass-presets.json';
-                    a.click();
-                    URL.revokeObjectURL(url);
-                    callbacks.onNotify?.(`${customPresets.length} preset${customPresets.length > 1 ? 's' : ''} Liquid Glass exportado${customPresets.length > 1 ? 's' : ''}!`, 'success');
-                  },
+                  'data-lg-preset-action': 'export-current',
+                  title: 'Exportar todos os parâmetros editados do objeto atual em JSON',
+                  onClick: exportCurrentLgPreset,
                 },
-                [icon('download', 12), customPresets.length > 0 ? `Exportar (${customPresets.length})` : 'Exportar']
+                [icon('download', 12), 'Exportar Preset']
               ),
-            ])
+              customPresets.length > 0
+                ? el(
+                    'button',
+                    {
+                      type: 'button',
+                      className: 'studio-btn outline',
+                      'data-lg-preset-action': 'export',
+                      title: `Exportar todos os ${customPresets.length} preset(s) salvo(s) em um único JSON`,
+                      onClick: () => {
+                        const json = exportCustomLiquidGlassPresetsJson();
+                        triggerDownload(json, 'liquid-glass-presets.json', 'application/json;charset=utf-8');
+                        callbacks.onNotify?.(`${customPresets.length} preset${customPresets.length > 1 ? 's' : ''} Liquid Glass exportado${customPresets.length > 1 ? 's' : ''}!`, 'success');
+                      },
+                    },
+                    [icon('download', 12), `Todos (${customPresets.length})`]
+                  )
+                : null,
+            ].filter(Boolean))
           );
 
           if (customPresets.length > 0) {
@@ -5896,6 +5927,26 @@ export function createPropertiesPanel(callbacks) {
                   }, 'Liquid Glass: Restaurar parâmetros');
                 },
               }, 'Restaurar'),
+              el('button', {
+                type: 'button',
+                className: 'studio-btn',
+                title: 'Exportar este preset Liquid Glass com todos os parâmetros em JSON',
+                'data-lg-preset-action': 'export-quick',
+                onClick: () => {
+                  const allLgPresets = [...LIQUID_GLASS_PRESETS, ...loadCustomLiquidGlassPresets()];
+                  const matched = allLgPresets.find((p) => p.id === lgCfg.presetId);
+                  const presetName = matched?.name || (primary?.name ? `Glass ${primary.name}` : 'Liquid Glass Preset');
+                  const slug = presetName
+                    .toLowerCase()
+                    .normalize('NFD')
+                    .replace(/[\u0300-\u036f]/g, '')
+                    .replace(/[^a-z0-9]+/g, '-')
+                    .replace(/^-+|-+$/g, '') || 'liquid-glass-preset';
+                  const json = exportLiquidGlassConfigPresetJson(presetName, lgCfg);
+                  triggerDownload(json, `${slug}.json`, 'application/json;charset=utf-8');
+                  callbacks.onNotify?.(`Preset "${presetName}" exportado com todos os parâmetros (.json)!`, 'success');
+                },
+              }, 'JSON'),
               el('button', {
                 type: 'button',
                 className: 'studio-btn',

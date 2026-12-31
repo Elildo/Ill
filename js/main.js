@@ -4305,6 +4305,10 @@ function bootstrapStudio() {
                 getPrefs: () => prefs,
                 onUpdatePrefs: handleUpdatePrefs,
                 getRenderDiagnostics: () => svgCanvas.getRenderDiagnostics(),
+                onReconnectWebGL2: () => {
+                  const res = svgCanvas.reconnectWebGL2?.();
+                  notify(res?.message || 'Tentativa de reconexão WebGL2 concluída.', res?.ok ? 'success' : 'warning');
+                },
                 onClearColorHistory: () => {
                   propertiesPanel.reloadColorStore();
                   mobileColorPicker.reloadColorStore();
@@ -4581,6 +4585,10 @@ function bootstrapStudio() {
                 getPrefs: () => prefs,
                 onUpdatePrefs: handleUpdatePrefs,
                 getRenderDiagnostics: () => svgCanvas.getRenderDiagnostics(),
+                onReconnectWebGL2: () => {
+                  const res = svgCanvas.reconnectWebGL2?.();
+                  notify(res?.message || 'Tentativa de reconexão WebGL2 concluída.', res?.ok ? 'success' : 'warning');
+                },
                 onClearColorHistory: () => {
                   propertiesPanel.reloadColorStore();
                   mobileColorPicker.reloadColorStore();
@@ -4938,6 +4946,10 @@ function bootstrapStudio() {
               getPrefs: () => prefs,
               onUpdatePrefs: handleUpdatePrefs,
               getRenderDiagnostics: () => svgCanvas.getRenderDiagnostics(),
+              onReconnectWebGL2: () => {
+                const res = svgCanvas.reconnectWebGL2?.();
+                notify(res?.message || 'Tentativa de reconexão WebGL2 concluída.', res?.ok ? 'success' : 'warning');
+              },
               onClearColorHistory: () => {
                 propertiesPanel.reloadColorStore();
                 mobileColorPicker.reloadColorStore();

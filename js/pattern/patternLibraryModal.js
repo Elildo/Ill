@@ -275,9 +275,9 @@ export function openPatternLibraryModal({
             onClick: (e) => {
               e.stopPropagation();
               const json = serializePatternFile(pat);
-              const blob = new Blob([json], { type: 'application/json;charset=utf-8' });
+              const blob = new Blob([json], { type: 'application/octet-stream' });
               const slug = (pat.name || 'pattern').toLowerCase().replace(/[^a-z0-9]+/g, '-');
-              triggerDownload(blob, `${slug}.ilpat`);
+              triggerDownload(blob, `${slug}.ilpat`, 'application/octet-stream');
               onNotify(`Arquivo ${slug}.ilpat exportado.`);
             },
           }, icon('download', 13));

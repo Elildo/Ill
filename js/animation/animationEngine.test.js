@@ -26,6 +26,7 @@ import {
   computePivotShiftCompensation,
   copyObjectAnimation,
   deleteKeyframe,
+  duplicateKeyframes,
   evaluateArtboardAtTime,
   getAnimationClipboardSlot,
   getAnimationStats,
@@ -40,6 +41,8 @@ import {
   objectLocalToWorld,
   pasteObjectAnimation,
   resampleSubpathToCount,
+  reverseKeyframes,
+  scaleKeyframeTimes,
   stepPlayheadTime,
   updateKeyframeEasing,
   upsertKeyframe,
@@ -1521,6 +1524,152 @@ test('copy/paste object animations strictly differentiates text objects from non
   assert.deepEqual(okShapeToImg.skippedTracks, ['cornerRadius']);
   assert.equal(okShapeToImg.anim.tracks.img_1['transform.x'].keyframes[0].value, 350);
   assert.equal(okShapeToImg.anim.tracks.img_1['transform.x'].keyframes[1].value, 450);
+});
+
+test('computeWorldBackdropRect keeps maximum pixel sharpness on focused artboard when multiple artboards exist', () => {
+  const doc = createSampleDoc();
+  const spacedArtboards = [
+    { id: 'ab_1', name: 'Principal', x: 0, y: 0, width: 1080, height: 1080 },
+    { id: 'ab_2', name: 'Distante', x: 4800, y: 0, width: 1080, height: 1080 },
+  ];
+  const extraObjects = [
+    {
+      id: 'txt_a',
+      artboardId: 'ab_1',
+      kind: 'text',
+      transform: { x: 100, y: 120, width: 200, height: 40, rotation: 0 },
+    },
+    {
+      id: 'txt_b',
+      artboardId: 'ab_2',
+      kind: 'text',
+      transform: { x: 5000, y: 120, width: 200, height: 40, rotation: 0 },
+    },
+  ];
+
+  const fullRect = computeWorldBackdropRect(doc, spacedArtboards, extraObjects, 120, { maxDim: 2048, maxScale: 2.0 });
+  const focusedRect = computeWorldBackdropRect(doc, spacedArtboards, extraObjects, 120, {
+    focusArtboardId: 'ab_1',
+    maxDim: 2048,
+    maxScale: 2.0,
+  });
+
+  assert.ok(fullRect.width > 5500, 'unfocused rect should span all spaced artboards');
+  assert.ok(focusedRect.width < 1400, 'focused rect should stay tight around selected artboard');
+  assert.ok(focusedRect.scale > fullRect.scale * 3, 'focused artboard should receive dramatically higher pixel density');
+  assert.ok(focusedRect.x <= 0 && focusedRect.x + focusedRect.width >= 1080);
+});
+
+test('duplicateKeyframes, reverseKeyframes, and scaleKeyframeTimes transform tracks cleanly', () => {
+  let anim = createEmptyArtboardAnimation('ab_1');
+  anim = normalizeArtboardAnimation({ ...anim, durationMs: 4000 }, 'ab_1');
+  anim = upsertKeyframe(anim, 'shape_1', 'opacity', 0, 0, 'linear');
+  anim = upsertKeyframe(anim, 'shape_1', 'opacity', 400, 0.5, 'easeIn');
+  anim = upsertKeyframe(anim, 'shape_1', 'opacity', 1000, 1, 'easeOut');
+
+  const origIds = anim.tracks.shape_1.opacity.keyframes.map((k) => k.id);
+
+  // Duplicate forward with explicit offset
+  const dup = duplicateKeyframes(anim, 'shape_1', { propPath: 'opacity', offsetMs: 1200 });
+  assert.equal(dup.count, 3);
+  assert.equal(dup.anim.tracks.shape_1.opacity.keyframes.length, 6);
+  dup.createdEntries.forEach((entry) => {
+    assert.ok(!origIds.includes(entry.kfId), 'duplicated keyframes must get fresh IDs');
+  });
+  assert.deepEqual(
+    dup.anim.tracks.shape_1.opacity.keyframes.map((k) => k.timeMs),
+    [0, 400, 1000, 1200, 1600, 2200]
+  );
+
+  // Duplicate near end clamps safely inside [0, durationMs]
+  const nearEnd = duplicateKeyframes(
+    upsertKeyframe(createEmptyArtboardAnimation('ab_1'), 'shape_1', 'opacity', 3900, 1, 'linear'),
+    'shape_1',
+    { propPath: 'opacity', offsetMs: 500 }
+  );
+  assert.equal(nearEnd.count, 1);
+  assert.ok(nearEnd.createdEntries[0].timeMs >= 0 && nearEnd.createdEntries[0].timeMs <= 4000);
+
+  // Reverse mirrors timestamps around [minT, maxT]
+  const rev = reverseKeyframes(anim, 'shape_1', { propPath: 'opacity' });
+  assert.equal(rev.reversed, true);
+  assert.deepEqual(
+    rev.anim.tracks.shape_1.opacity.keyframes.map((k) => [k.timeMs, k.value]),
+    [
+      [0, 1],
+      [600, 0.5],
+      [1000, 0],
+    ]
+  );
+
+  // Scale doubles spacing around anchor=0 and clamps to duration
+  const scaled = scaleKeyframeTimes(anim, 'shape_1', 2, { propPath: 'opacity' });
+  assert.equal(scaled.scaled, true);
+  assert.deepEqual(
+    scaled.anim.tracks.shape_1.opacity.keyframes.map((k) => k.timeMs),
+    [0, 800, 2000]
+  );
+
+  const clampedScale = scaleKeyframeTimes(anim, 'shape_1', 10, { propPath: 'opacity' });
+  assert.deepEqual(
+    clampedScale.anim.tracks.shape_1.opacity.keyframes.map((k) => k.timeMs),
+    [0, 4000, 4000]
+  );
+});
+
+test('stepPlayheadTime and normalizeArtboardAnimation enforce In/Out work-area bounds', () => {
+  const norm = normalizeArtboardAnimation(
+    { durationMs: 4000, workAreaEnabled: true, workAreaStartMs: 2500, workAreaEndMs: 2520 },
+    'ab_1'
+  );
+  assert.equal(norm.workAreaEnabled, true);
+  assert.ok(norm.workAreaEndMs - norm.workAreaStartMs >= 100, 'work area must preserve minimum 100ms span');
+
+  const normClamped = normalizeArtboardAnimation(
+    { durationMs: 2000, workAreaEnabled: true, workAreaStartMs: -50, workAreaEndMs: 9999 },
+    'ab_1'
+  );
+  assert.equal(normClamped.workAreaStartMs, 0);
+  assert.equal(normClamped.workAreaEndMs, 2000);
+
+  // Normal loop inside [500, 1500]
+  const loopWrap = stepPlayheadTime(1450, 120, 4000, {
+    loop: true,
+    pingPong: false,
+    direction: 1,
+    minMs: 500,
+    maxMs: 1500,
+  });
+  assert.deepEqual(loopWrap, { timeMs: 570, direction: 1, ended: false });
+
+  // Non-loop stops cleanly at Out handle
+  const stopOut = stepPlayheadTime(1450, 120, 4000, {
+    loop: false,
+    pingPong: false,
+    direction: 1,
+    minMs: 500,
+    maxMs: 1500,
+  });
+  assert.deepEqual(stopOut, { timeMs: 1500, direction: 1, ended: true });
+
+  // Ping-pong bounces at both In and Out handles
+  const bounceOut = stepPlayheadTime(1450, 100, 4000, {
+    loop: true,
+    pingPong: true,
+    direction: 1,
+    minMs: 500,
+    maxMs: 1500,
+  });
+  assert.deepEqual(bounceOut, { timeMs: 1450, direction: -1, ended: false });
+
+  const bounceIn = stepPlayheadTime(550, 100, 4000, {
+    loop: true,
+    pingPong: true,
+    direction: -1,
+    minMs: 500,
+    maxMs: 1500,
+  });
+  assert.deepEqual(bounceIn, { timeMs: 550, direction: 1, ended: false });
 });
 
 

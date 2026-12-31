@@ -382,7 +382,7 @@ export function createLayersPanel(callbacks) {
           const l = state.doc.layers.find((item) => item.id === lid);
           const content = serializeIllayerFile(state.doc, lid);
           if (content && l) {
-            triggerDownload(content, `${l.name}.illayer`);
+            triggerDownload(content, `${l.name}.illayer`, 'application/octet-stream');
             callbacks.onNotify?.(`Camada "${l.name}" exportada (.illayer)`, 'success');
           }
         },

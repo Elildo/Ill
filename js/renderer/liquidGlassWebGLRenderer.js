@@ -155,6 +155,7 @@ uniform float u_tirStrength;   // 0.0..1.0
 uniform float u_edgeRefract;   // 0.2..4.0
 uniform float u_dispersion;    // 0..2.5
 uniform int u_dispersionLines; // 3..256 distinct refracted spectral color lines
+uniform int u_exportPrecision; // 1=preserve exact filtered sampling for all 3..256 lines (no jitter smear)
 uniform int u_rainbowEnabled;  // 0=physical Cauchy, 1=rainbow LUT (3..100 colors)
 uniform float u_rainbowSpread; // 0.2..4.0 gradient width across refraction & bevels
 uniform sampler2D u_rainbowTex;// 1D LUT RGBA texture encoding exact 3..100 color stops
@@ -496,7 +497,7 @@ void main() {
 
     int lines = clamp(u_dispersionLines, 3, 256);
     float denom = float(max(1, lines - 1));
-    bool fastSingleTap = lines > 48;
+    bool fastSingleTap = (u_exportPrecision == 0) && (lines > 48);
     if (u_rainbowEnabled == 1) {
       // Wide multi-line physical spectral fan across the 3..100-color rainbow LUT (up to 256 refracted lines)
       float wideFactor = 1.35 + u_rainbowSpread * 1.45;
@@ -875,7 +876,7 @@ export class LiquidGlassWebGLRenderer {
         'u_viewportSize', 'u_pan', 'u_zoom', 'u_localRect', 'u_worldMat', 'u_isWorldRect', 'u_worldRect',
         'u_backdropTex', 'u_maskTex', 'u_normalTex', 'u_backdropRect', 'u_canvasBg', 'u_objOpacity',
         'u_blur', 'u_refraction', 'u_ior', 'u_iorIncident', 'u_snellThetaRad', 'u_snellGainScale', 'u_snellMode',
-        'u_cauchyB', 'u_fresnelPower', 'u_tirStrength', 'u_edgeRefract', 'u_dispersion', 'u_dispersionLines', 'u_rainbowEnabled', 'u_rainbowSpread', 'u_rainbowTex', 'u_saturation', 'u_brightness',
+        'u_cauchyB', 'u_fresnelPower', 'u_tirStrength', 'u_edgeRefract', 'u_dispersion', 'u_dispersionLines', 'u_exportPrecision', 'u_rainbowEnabled', 'u_rainbowSpread', 'u_rainbowTex', 'u_saturation', 'u_brightness',
         'u_lightRefract', 'u_frostGrain', 'u_pixelate', 'u_pixelateOpacity',
         'u_thickness', 'u_volume', 'u_distortion', 'u_absorption', 'u_fresnel',
         'u_secLightIntensity', 'u_secLightAngleRad', 'u_innerShadowOpacity', 'u_transparencyGradient',
@@ -933,6 +934,10 @@ export class LiquidGlassWebGLRenderer {
         e.preventDefault();
         this.contextLost = true;
         this.available = false;
+        this._onContextLost?.();
+      });
+      this.canvas.addEventListener('webglcontextrestored', () => {
+        this.contextLost = false;
       });
     } catch {
       this.available = false;
@@ -1123,6 +1128,7 @@ export class LiquidGlassWebGLRenderer {
     canvasBgColor = '#0C0E14',
     lowComplexity = false,
     lightSig = '',
+    exportPrecision = false,
   }) {
     if (!this.isAvailable()) return false;
     const gl = this.gl;
@@ -1409,10 +1415,11 @@ export class LiquidGlassWebGLRenderer {
       gl.uniform1f(this.glassLoc.u_tirStrength, cfg.tirStrength ?? 1.0);
       gl.uniform1f(this.glassLoc.u_edgeRefract, cfg.edgeRefraction ?? 1.6);
       gl.uniform1f(this.glassLoc.u_dispersion, lowComplexity ? cfg.dispersion * 0.35 : cfg.dispersion);
-      const dispLines = lowComplexity
+      const dispLines = (!exportPrecision && lowComplexity)
         ? Math.max(5, Math.min(9, Math.round(cfg.dispersionLines ?? 15)))
         : Math.max(3, Math.min(256, Math.round(cfg.dispersionLines ?? 15)));
       gl.uniform1i(this.glassLoc.u_dispersionLines, dispLines);
+      gl.uniform1i(this.glassLoc.u_exportPrecision, exportPrecision ? 1 : 0);
       gl.uniform1i(this.glassLoc.u_rainbowEnabled, cfg.rainbowEnabled ? 1 : 0);
       gl.uniform1f(this.glassLoc.u_rainbowSpread, cfg.rainbowSpread ?? 1.8);
       gl.uniform1f(this.glassLoc.u_saturation, cfg.saturation);
@@ -1592,26 +1599,29 @@ export class LiquidGlassWebGLRenderer {
   destroy() {
     if (!this.gl) return;
     const gl = this.gl;
-    this.normalTextures.forEach((t) => gl.deleteTexture(t));
+    const lost = this.contextLost || (typeof gl.isContextLost === 'function' && gl.isContextLost());
+    if (!lost) {
+      this.normalTextures.forEach((t) => gl.deleteTexture(t));
+      this.maskTextures.forEach((v) => v?.tex && gl.deleteTexture(v.tex));
+      this.bandTextures.forEach((v) => v?.tex && gl.deleteTexture(v.tex));
+      if (this.backdropTex) gl.deleteTexture(this.backdropTex);
+      if (this.neutralNormalTex) gl.deleteTexture(this.neutralNormalTex);
+      if (this.neutralRainbowTex) gl.deleteTexture(this.neutralRainbowTex);
+      this.rainbowTextures.forEach((t) => t && gl.deleteTexture(t));
+      if (this.accumFbo) gl.deleteFramebuffer(this.accumFbo);
+      if (this.accumTex) gl.deleteTexture(this.accumTex);
+      if (this.snapFbo) gl.deleteFramebuffer(this.snapFbo);
+      if (this.snapTex) gl.deleteTexture(this.snapTex);
+      if (this.glassProg) gl.deleteProgram(this.glassProg);
+      if (this.shadowProg) gl.deleteProgram(this.shadowProg);
+      if (this.blitProg) gl.deleteProgram(this.blitProg);
+      if (this.vbo) gl.deleteBuffer(this.vbo);
+      if (this.vao) gl.deleteVertexArray(this.vao);
+    }
     this.normalTextures.clear();
-    this.maskTextures.forEach((v) => v?.tex && gl.deleteTexture(v.tex));
     this.maskTextures.clear();
-    this.bandTextures.forEach((v) => v?.tex && gl.deleteTexture(v.tex));
     this.bandTextures.clear();
-    if (this.backdropTex) gl.deleteTexture(this.backdropTex);
-    if (this.neutralNormalTex) gl.deleteTexture(this.neutralNormalTex);
-    if (this.neutralRainbowTex) gl.deleteTexture(this.neutralRainbowTex);
-    this.rainbowTextures.forEach((t) => t && gl.deleteTexture(t));
     this.rainbowTextures.clear();
-    if (this.accumFbo) gl.deleteFramebuffer(this.accumFbo);
-    if (this.accumTex) gl.deleteTexture(this.accumTex);
-    if (this.snapFbo) gl.deleteFramebuffer(this.snapFbo);
-    if (this.snapTex) gl.deleteTexture(this.snapTex);
-    if (this.glassProg) gl.deleteProgram(this.glassProg);
-    if (this.shadowProg) gl.deleteProgram(this.shadowProg);
-    if (this.blitProg) gl.deleteProgram(this.blitProg);
-    if (this.vbo) gl.deleteBuffer(this.vbo);
-    if (this.vao) gl.deleteVertexArray(this.vao);
     this.available = false;
   }
 }

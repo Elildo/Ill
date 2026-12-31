@@ -11,7 +11,9 @@ import {
   computeExactFresnel,
   computeGlassWorldMargin,
   createLiquidGlassFromPreset,
+  DEFAULT_LIQUID_GLASS_CONFIG,
   exportCustomLiquidGlassPresetsJson,
+  exportLiquidGlassConfigPresetJson,
   generateRainbowSpectrumStops,
   getLiquidGlassCacheStats,
   importCustomLiquidGlassPresets,
@@ -21,6 +23,7 @@ import {
   saveCustomLiquidGlassPreset,
   traceTwoInterfaceSlabRefraction,
 } from '../geometry/liquidGlassEngine.js';
+import { inferMimeTypeFromFilename, sanitizeDownloadFilename } from '../export/zipExporter.js';
 import { computeEffectiveGlassDpr, resolveLiquidGlassBackend } from './liquidGlassRendererManager.js';
 import {
   boundsOverlap,
@@ -553,6 +556,121 @@ test('Export and import saved Liquid Glass presets round-trips cleanly with vali
     globalThis.localStorage = prevStorage;
   }
 });
+
+test('Single edited Liquid Glass preset JSON exports and imports ALL parameters with 100% accuracy', () => {
+  const store = new Map();
+  const prevStorage = globalThis.localStorage;
+  globalThis.localStorage = {
+    getItem: (k) => (store.has(k) ? store.get(k) : null),
+    setItem: (k, v) => { store.set(k, String(v)); },
+    removeItem: (k) => { store.delete(k); },
+  };
+  try {
+    const edited = {
+      enabled: true,
+      presetId: 'prism',
+      blur: 27,
+      refraction: 63,
+      ior: 2.34,
+      iorIncident: 1.33,
+      snellThetaDeg: 61,
+      snellMode: 'hyperbolic',
+      snellGainScale: 1.85,
+      cauchyB: 0.042,
+      fresnelPower: 7.5,
+      tirStrength: 0.68,
+      lightRefraction: 1.92,
+      dispersion: 1.77,
+      dispersionLines: 240,
+      saturation: 2.15,
+      brightness: 1.24,
+      tintColor: '#0EA5E9',
+      tintOpacity: 0.37,
+      specularIntensity: 0.91,
+      specularAngle: -127,
+      innerGlow: 0.83,
+      frostGrain: 0.14,
+      pixelate: 12,
+      pixelateOpacity: 0.72,
+      edgeThickness: 3.6,
+      edgeRefraction: 2.85,
+      edgeColor: '#F472B6',
+      edgeOpacity: 0.89,
+      shadowOpacity: 0.44,
+      shadowBlur: 33,
+      shadowOffsetY: -12,
+      keepObjectFill: true,
+      temperature: 1450,
+      heatZones: [
+        { nx: 0.25, ny: 0.75, radiusNorm: 0.32, temp: 0 },
+        { nx: 0.8, ny: 0.2, radiusNorm: 0.48, temp: 2200 },
+      ],
+      thickness: 2.75,
+      bevel: 0.64,
+      cornerRadius: 42,
+      volume: 1.45,
+      convexity: 0.88,
+      concavity: 0.12,
+      asymmetry: -0.75,
+      curvature: 1.35,
+      absorption: 0.29,
+      distortion: 1.62,
+      secondaryLightIntensity: 0.56,
+      secondaryLightAngle: 144,
+      fresnel: 1.48,
+      innerShadowOpacity: 0.31,
+      transparencyGradient: 0.77,
+      rainbowEnabled: true,
+      rainbowColorCount: 48,
+      rainbowPreset: 'custom',
+      rainbowPhase: 215,
+      rainbowSaturation: 1.45,
+      rainbowSpread: 2.65,
+      rainbowCustomColors: ['#FF004C', '#FFD500', '#00E5FF', '#8B5CF6'],
+      refractionMapProfile: 'ripple',
+      refractionMapRes: 128,
+      refractionMapStrength: 1.85,
+    };
+
+    const json = exportLiquidGlassConfigPresetJson('Meu Cristal Exacto', edited);
+    const parsed = JSON.parse(json);
+    assert.equal(parsed.format, 'illustra-liquid-glass-presets');
+    assert.equal(parsed.version, 2);
+    assert.equal(parsed.parameterCount, Object.keys(DEFAULT_LIQUID_GLASS_CONFIG).length);
+    assert.equal(parsed.presets.length, 1);
+
+    const imp = importCustomLiquidGlassPresets(json);
+    assert.equal(imp.ok, true);
+    assert.equal(imp.importedPresets.length, 1);
+    const restored = imp.importedPresets[0].config;
+
+    for (const key of Object.keys(DEFAULT_LIQUID_GLASS_CONFIG)) {
+      if (key === 'presetId') continue; // custom preset receives safe custom_* ID
+      assert.deepEqual(restored[key], edited[key], `Mismatch on Liquid Glass parameter "${key}"`);
+    }
+    // Verify 0 °C heatZone was preserved accurately (not defaulted to 20)
+    assert.equal(restored.heatZones[0].temp, 0);
+    // Verify applying custom preset keeps every parameter verbatim
+    const applied = createLiquidGlassFromPreset(imp.importedPresets[0].id);
+    assert.equal(applied.keepObjectFill, true);
+    assert.equal(applied.dispersionLines, 240);
+    assert.deepEqual(applied.rainbowCustomColors, edited.rainbowCustomColors);
+  } finally {
+    globalThis.localStorage = prevStorage;
+  }
+});
+
+test('Project export helpers keep .illustra/.illayer/.ilpat extensions and safe MIME types', () => {
+  assert.equal(inferMimeTypeFromFilename('Projeto.illustra'), 'application/octet-stream');
+  assert.equal(inferMimeTypeFromFilename('Camada.illayer'), 'application/octet-stream');
+  assert.equal(inferMimeTypeFromFilename('Padrao.ilpat'), 'application/octet-stream');
+  assert.equal(inferMimeTypeFromFilename('preset.json'), 'application/json;charset=utf-8');
+  assert.equal(inferMimeTypeFromFilename('arte.svg'), 'image/svg+xml;charset=utf-8');
+  assert.equal(inferMimeTypeFromFilename('icone.xml'), 'application/xml;charset=utf-8');
+  assert.equal(sanitizeDownloadFilename('Banner/v2: final .illustra'), 'Banner_v2_ final.illustra');
+  assert.equal(sanitizeDownloadFilename('Meu Projeto.illustra'), 'Meu Projeto.illustra');
+});
+
 
 
 

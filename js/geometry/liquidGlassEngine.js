@@ -694,21 +694,70 @@ export function deleteCustomLiquidGlassPreset(id) {
 
 export const LIQUID_GLASS_PRESETS_EXPORT_FORMAT = 'illustra-liquid-glass-presets';
 
+function cloneExactPresetConfig(rawCfg, presetId) {
+  const normalized = normalizeLiquidGlassConfig({ ...(rawCfg || {}), enabled: true, presetId });
+  return {
+    ...normalized,
+    heatZones: Array.isArray(normalized.heatZones) ? normalized.heatZones.map((z) => ({ ...z })) : [],
+    rainbowCustomColors: Array.isArray(normalized.rainbowCustomColors) ? [...normalized.rainbowCustomColors] : ['#FF004C', '#FFD500', '#00E5FF'],
+  };
+}
+
+function buildPresetExportEntry({ id, name, shortName, swatch, config }) {
+  const cleanName = String(name || 'Preset Liquid Glass').trim() || 'Preset Liquid Glass';
+  const entryId = typeof id === 'string' && id.startsWith('custom_')
+    ? id
+    : `custom_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 6)}`;
+  const fullConfig = cloneExactPresetConfig(config, entryId);
+  return {
+    id: entryId,
+    name: cleanName,
+    shortName: String(shortName || cleanName).trim().slice(0, 12) || cleanName.slice(0, 12),
+    swatch: typeof swatch === 'string' && swatch.trim()
+      ? swatch.trim()
+      : `linear-gradient(135deg, ${fullConfig.tintColor || '#8752FC'}, rgba(255,255,255,0.65))`,
+    config: fullConfig,
+  };
+}
+
+export function exportLiquidGlassConfigPreset(name, config, meta = {}) {
+  const entry = buildPresetExportEntry({
+    id: meta.id || (typeof config?.presetId === 'string' && config.presetId.startsWith('custom_') ? config.presetId : null),
+    name,
+    shortName: meta.shortName,
+    swatch: meta.swatch,
+    config,
+  });
+  return {
+    format: LIQUID_GLASS_PRESETS_EXPORT_FORMAT,
+    version: 2,
+    exportedAt: new Date().toISOString(),
+    parameterCount: Object.keys(entry.config).length,
+    presets: [entry],
+  };
+}
+
+export function exportLiquidGlassConfigPresetJson(name, config, meta = {}) {
+  return JSON.stringify(exportLiquidGlassConfigPreset(name, config, meta), null, 2);
+}
+
 export function exportCustomLiquidGlassPresets(presetIds = null) {
   const all = loadCustomLiquidGlassPresets();
   const filterSet = Array.isArray(presetIds) && presetIds.length > 0 ? new Set(presetIds) : null;
   const selected = filterSet ? all.filter((p) => filterSet.has(p.id)) : all;
+  const entries = selected.map((p) => buildPresetExportEntry({
+    id: p.id,
+    name: p.name,
+    shortName: p.shortName,
+    swatch: p.swatch,
+    config: p.config,
+  }));
   return {
     format: LIQUID_GLASS_PRESETS_EXPORT_FORMAT,
-    version: 1,
+    version: 2,
     exportedAt: new Date().toISOString(),
-    presets: selected.map((p) => ({
-      id: p.id,
-      name: p.name,
-      shortName: p.shortName || p.name.slice(0, 12),
-      swatch: p.swatch || `linear-gradient(135deg, ${p.config?.tintColor || '#8752FC'}, rgba(255,255,255,0.65))`,
-      config: normalizeLiquidGlassConfig({ ...(p.config || {}), enabled: true, presetId: p.id }),
-    })),
+    parameterCount: Object.keys(DEFAULT_LIQUID_GLASS_CONFIG).length,
+    presets: entries,
   };
 }
 
@@ -718,7 +767,7 @@ export function exportCustomLiquidGlassPresetsJson(presetIds = null) {
 
 function isLikelyRawLiquidGlassConfig(obj) {
   if (!obj || typeof obj !== 'object' || Array.isArray(obj)) return false;
-  const knownKeys = ['ior', 'blur', 'refraction', 'dispersion', 'dispersionLines', 'pixelate', 'pixelateOpacity', 'tintColor', 'specularIntensity', 'thickness'];
+  const knownKeys = ['ior', 'blur', 'refraction', 'dispersion', 'dispersionLines', 'pixelate', 'pixelateOpacity', 'tintColor', 'specularIntensity', 'thickness', 'snellMode', 'rainbowEnabled', 'refractionMapProfile'];
   return knownKeys.some((k) => k in obj);
 }
 
@@ -727,7 +776,7 @@ export function importCustomLiquidGlassPresets(rawInput, { mode = 'merge' } = {}
   try {
     parsed = typeof rawInput === 'string' ? JSON.parse(rawInput) : rawInput;
   } catch {
-    return { ok: false, importedCount: 0, updatedCount: 0, skippedCount: 0, presets: loadCustomLiquidGlassPresets(), error: 'Arquivo JSON inválido.' };
+    return { ok: false, importedCount: 0, updatedCount: 0, skippedCount: 0, presets: loadCustomLiquidGlassPresets(), importedPresets: [], error: 'Arquivo JSON inválido.' };
   }
 
   let candidateList = null;
@@ -736,6 +785,8 @@ export function importCustomLiquidGlassPresets(rawInput, { mode = 'merge' } = {}
   } else if (parsed && typeof parsed === 'object') {
     if (Array.isArray(parsed.presets)) {
       candidateList = parsed.presets;
+    } else if (parsed.preset && typeof parsed.preset === 'object') {
+      candidateList = [parsed.preset];
     } else if (parsed.config && typeof parsed.config === 'object') {
       candidateList = [parsed];
     } else if (isLikelyRawLiquidGlassConfig(parsed)) {
@@ -750,6 +801,7 @@ export function importCustomLiquidGlassPresets(rawInput, { mode = 'merge' } = {}
       updatedCount: 0,
       skippedCount: 0,
       presets: loadCustomLiquidGlassPresets(),
+      importedPresets: [],
       error: 'Formato não reconhecido. Selecione um arquivo JSON de presets Liquid Glass.',
     };
   }
@@ -759,6 +811,7 @@ export function importCustomLiquidGlassPresets(rawInput, { mode = 'merge' } = {}
   let importedCount = 0;
   let updatedCount = 0;
   let skippedCount = 0;
+  const importedPresets = [];
   const stamp = Date.now().toString(36);
 
   candidateList.forEach((raw, idx) => {
@@ -779,7 +832,7 @@ export function importCustomLiquidGlassPresets(rawInput, { mode = 'merge' } = {}
     const rawId = typeof raw.id === 'string' && raw.id.startsWith('custom_') ? raw.id : null;
     const existingIdx = rawId && existingIndexById.has(rawId) ? existingIndexById.get(rawId) : -1;
     const id = rawId || `custom_${stamp}_${idx}_${Math.random().toString(36).slice(2, 6)}`;
-    const normalizedCfg = normalizeLiquidGlassConfig({ ...rawCfg, enabled: true, presetId: id });
+    const normalizedCfg = cloneExactPresetConfig(rawCfg, id);
     const entry = {
       id,
       name: cleanName,
@@ -798,6 +851,7 @@ export function importCustomLiquidGlassPresets(rawInput, { mode = 'merge' } = {}
       baseList.push(entry);
       importedCount++;
     }
+    importedPresets.push(entry);
   });
 
   if (importedCount === 0 && updatedCount === 0) {
@@ -807,6 +861,7 @@ export function importCustomLiquidGlassPresets(rawInput, { mode = 'merge' } = {}
       updatedCount: 0,
       skippedCount,
       presets: loadCustomLiquidGlassPresets(),
+      importedPresets: [],
       error: 'Nenhum preset válido encontrado no arquivo.',
     };
   }
@@ -819,6 +874,7 @@ export function importCustomLiquidGlassPresets(rawInput, { mode = 'merge' } = {}
     updatedCount,
     skippedCount,
     presets: finalList,
+    importedPresets,
   };
 }
 
@@ -880,8 +936,8 @@ export function normalizeLiquidGlassConfig(raw) {
           .map((z) => ({
             nx: clamp(Number(z.nx), -0.1, 1.1),
             ny: clamp(Number(z.ny), -0.1, 1.1),
-            radiusNorm: clamp(Number(z.radiusNorm) || 0.25, 0.05, 1.25),
-            temp: clamp(Number(z.temp) || 20, GLASS_MIN_TEMP_C, GLASS_MAX_TEMP_C),
+            radiusNorm: clamp(Number.isFinite(Number(z.radiusNorm)) ? Number(z.radiusNorm) : 0.25, 0.05, 1.25),
+            temp: clamp(Number.isFinite(Number(z.temp)) ? Number(z.temp) : 20, GLASS_MIN_TEMP_C, GLASS_MAX_TEMP_C),
           }))
       : [],
     thickness: num(src.thickness, base.thickness, 0.1, 4.0),

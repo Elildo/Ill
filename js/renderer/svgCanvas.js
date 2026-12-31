@@ -1525,6 +1525,7 @@ export function createSvgCanvas(callbacks) {
           layersG,
           lightingG,
           lightSig: combinedLightSig,
+          focusArtboardId: artboardsList.length > 1 ? (docForLive.activeArtboardId || null) : null,
         });
         drawGlassLayerNow(false);
       } else {
@@ -7016,6 +7017,10 @@ export function createSvgCanvas(callbacks) {
 
     const useGpuLg = lgRendererManager.isGpuOrCanvasActive();
     const lgRenderMode = useGpuLg ? 'gpu' : 'svg';
+    const focusArtId =
+      useGpuLg && artboardsList.length > 1 && doc.activeArtboardId && artboardsList.some((a) => a && a.id === doc.activeArtboardId)
+        ? doc.activeArtboardId
+        : null;
     const useProceduralPipeline = hasVisibleGlassDoc && !lowComplexity && !useGpuLg;
     const proceduralTasks = [];
     const selectedIdSet = useProceduralPipeline ? new Set(state.selectedIds || []) : null;
@@ -7081,6 +7086,9 @@ export function createSvgCanvas(callbacks) {
                 : artboardsList.map((a) => lightsSigByArt.get(a.id) || '').join('||')
             ) + `|gz:${lgStageCtx.glassZ}|amb:${lgStageCtx.lightingStages.map((s) => `${s.ambientMaskId}:${s.ambientOpacity}`).join(',')}`
           : '';
+        const objUsesGpuLg = Boolean(useGpuLg && (!focusArtId || !obj.artboardId || obj.artboardId === focusArtId));
+        const objLgMode = usesLg ? (objUsesGpuLg ? 'gpu' : 'svg') : 'svg';
+        const objLowComplexity = Boolean(lowComplexity || (usesLg && useGpuLg && !objUsesGpuLg));
         const lgPriorCheckOk = !needsBackdrop
           ? (!cached?.usesLg && !cached?.usesWd)
           : Boolean(
@@ -7088,6 +7096,7 @@ export function createSvgCanvas(callbacks) {
               Boolean(cached?.usesWd) === usesWd &&
               cached.lgArtSig === artboardsSig &&
               cached.lgLightSig === lgLightSig &&
+              cached.lgObjMode === objLgMode &&
               Array.isArray(cached.lgPriorSnapshot) &&
               cached.lgPriorSnapshot.length === relevantPriors.length &&
               cached.lgPriorSnapshot.every((snap, idx) => {
@@ -7119,13 +7128,13 @@ export function createSvgCanvas(callbacks) {
           sameCoreRefs &&
           obj.kind !== 'dimension' &&
           lgPriorCheckOk &&
-          cached.lowComplexity === lowComplexity
+          cached.lowComplexity === objLowComplexity
         );
         let node;
         if (canFastHit) {
           node = cached.node;
         } else {
-          const lgBackdrop = (usesWd || (usesLg && !useGpuLg))
+          const lgBackdrop = (usesWd || (usesLg && !objUsesGpuLg))
             ? {
                 artboards: artboardsList,
                 priorEntries: relevantPriors.map((e) => ({
@@ -7141,15 +7150,15 @@ export function createSvgCanvas(callbacks) {
                 canvasBgColor: '#0C0E14',
               }
             : null;
-          const sig = computeObjectSignature(obj, doc, lowComplexity, objDimmed, childRefs);
+          const sig = computeObjectSignature(obj, doc, objLowComplexity, objDimmed, childRefs);
           const sigWithLg = needsBackdrop
-            ? `${sig}|lgr:${usesLg ? lgRenderMode : 'svg'}|wd:${usesWd ? 1 : 0}|lg:${artboardsSig}|lt:${lgLightSig}|${relevantPriors.map((e) => `${e.nodeId}:${e.layerOpacity}:${e.layerBlendMode}:${e.sigHash}`).join(',')}`
+            ? `${sig}|lgr:${objLgMode}|wd:${usesWd ? 1 : 0}|lg:${artboardsSig}|lt:${lgLightSig}|${relevantPriors.map((e) => `${e.nodeId}:${e.layerOpacity}:${e.layerBlendMode}:${e.sigHash}`).join(',')}`
             : sig;
 
           if (cached && cached.sig === sigWithLg) {
             node = cached.node;
             cached.objRef = obj;
-            cached.lowComplexity = lowComplexity;
+            cached.lowComplexity = objLowComplexity;
             cached.dimmed = objDimmed;
             cached.varsRef = varsRef;
             cached.symRef = symRef;
@@ -7157,6 +7166,7 @@ export function createSvgCanvas(callbacks) {
             cached.childRefs = childRefs;
             cached.usesLg = usesLg;
             cached.usesWd = usesWd;
+            cached.lgObjMode = objLgMode;
             cached.lgArtSig = artboardsSig;
             cached.lgLightSig = lgLightSig;
             cached.lgPriorSnapshot = relevantPriors;
@@ -7271,11 +7281,11 @@ export function createSvgCanvas(callbacks) {
               doc,
               { onPointerDown: onObjectPointerDown, onDoubleClick: onObjectDoubleClick },
               {
-                lowComplexity,
+                lowComplexity: objLowComplexity,
                 dimmed: objDimmed,
                 sceneNodeId,
                 lgBackdrop,
-                lgRenderMode,
+                lgRenderMode: objLgMode,
               }
             );
             if (node) {
@@ -7283,7 +7293,7 @@ export function createSvgCanvas(callbacks) {
                 sig: sigWithLg,
                 node,
                 objRef: obj,
-                lowComplexity,
+                lowComplexity: objLowComplexity,
                 dimmed: objDimmed,
                 varsRef,
                 symRef,
@@ -7291,6 +7301,7 @@ export function createSvgCanvas(callbacks) {
                 childRefs,
                 usesLg,
                 usesWd,
+                lgObjMode: objLgMode,
                 lgArtSig: artboardsSig,
                 lgLightSig,
                 lgPriorSnapshot: relevantPriors,
@@ -7347,6 +7358,7 @@ export function createSvgCanvas(callbacks) {
         layersG,
         lightingG,
         lightSig: combinedLightSig,
+        focusArtboardId: focusArtId,
       });
       syncUpperObjectsMirror(plan, doc);
       drawGlassLayerNow(lowComplexity);
@@ -11337,6 +11349,16 @@ export function createSvgCanvas(callbacks) {
     getRenderDiagnostics: () => {
       const vp = getViewportSize();
       return lgRendererManager.getDiagnostics(state.doc, vp.width, vp.height);
+    },
+    reconnectWebGL2: () => {
+      const res = lgRendererManager.reconnectWebGL2({ preferredMode: state.liquidGlassRenderer === 'auto' ? 'auto' : 'webgl2' });
+      const activeCanvas = lgRendererManager.getCanvasElement();
+      if (activeCanvas) {
+        applyLayerBoxToEl(activeCanvas, lastGpuLayerBox);
+      }
+      if (typeof objectCache?.clear === 'function') objectCache.clear();
+      renderPreviewAndOverlays();
+      return res;
     },
     setRenderSuspended: (flag) => lgRendererManager.setSuspended(flag),
     destroy: () => {

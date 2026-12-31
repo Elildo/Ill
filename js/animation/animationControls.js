@@ -227,6 +227,15 @@ export function buildParamControlRow({
       value: String(value || safeColor).toUpperCase(),
       maxLength: 9,
       'aria-label': `${desc.label} (hex)`,
+      onInput: (e) => {
+        e.stopPropagation();
+        const nextHex = hexInput.value.trim();
+        if (/^#[0-9a-fA-F]{3,8}$/.test(nextHex)) {
+          if (/^#[0-9a-fA-F]{6}$/.test(nextHex)) colorInput.value = nextHex;
+          readoutEl.textContent = nextHex.toUpperCase();
+          onChange?.(desc, nextHex, false);
+        }
+      },
       onChange: (e) => {
         e.stopPropagation();
         const nextHex = hexInput.value.trim();
@@ -297,7 +306,17 @@ export function buildParamControlRow({
       onPointerdown: (e) => e.stopPropagation(),
       onInput: (e) => {
         e.stopPropagation();
-        readoutEl.textContent = formatDisplayValue(desc, textarea.value);
+        const raw = textarea.value.trim();
+        readoutEl.textContent = formatDisplayValue(desc, raw);
+        if (!raw) return;
+        const res = applySvgPathDToObject(probeObj, raw, { worldCoords: false, normalizeBounds: false });
+        if (res.ok) {
+          const cleanD = formatPathDReadable(res.nextObj, { precision: 2, worldCoords: false, multiline: false });
+          setStatus(`${res.anchorCount} nós · prévia ao vivo.`, false);
+          onChange?.(desc, cleanD, false);
+        } else {
+          setStatus(res.error || 'Path SVG inválido.', true);
+        }
       },
       onKeydown: (e) => {
         e.stopPropagation();

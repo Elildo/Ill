@@ -646,6 +646,9 @@ export function createEmptyArtboardAnimation(artboardId) {
     fps: DEFAULT_ANIM_FPS,
     loop: true,
     pingPong: false,
+    workAreaEnabled: false,
+    workAreaStartMs: 0,
+    workAreaEndMs: DEFAULT_ANIM_DURATION_MS,
     tracks: {},
   };
 }
@@ -659,6 +662,15 @@ export function normalizeArtboardAnimation(raw, artboardId) {
   );
   const fpsRaw = Number(src.fps) || DEFAULT_ANIM_FPS;
   const fps = ANIM_FPS_OPTIONS.includes(fpsRaw) ? fpsRaw : DEFAULT_ANIM_FPS;
+  const rawWorkStart = Number(src.workAreaStartMs);
+  const rawWorkEnd = Number(src.workAreaEndMs);
+  const minSpan = Math.min(100, durationMs);
+  let workAreaStartMs = Number.isFinite(rawWorkStart) ? clamp(Math.round(rawWorkStart), 0, Math.max(0, durationMs - minSpan)) : 0;
+  let workAreaEndMs = Number.isFinite(rawWorkEnd) ? clamp(Math.round(rawWorkEnd), minSpan, durationMs) : durationMs;
+  if (workAreaEndMs - workAreaStartMs < minSpan) {
+    workAreaEndMs = Math.min(durationMs, workAreaStartMs + minSpan);
+    workAreaStartMs = Math.max(0, workAreaEndMs - minSpan);
+  }
   const tracks = {};
 
   if (src.tracks && typeof src.tracks === 'object') {
@@ -696,6 +708,9 @@ export function normalizeArtboardAnimation(raw, artboardId) {
     fps,
     loop: src.loop !== false,
     pingPong: Boolean(src.pingPong),
+    workAreaEnabled: Boolean(src.workAreaEnabled),
+    workAreaStartMs,
+    workAreaEndMs,
     tracks,
   };
 }
