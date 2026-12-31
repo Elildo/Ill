@@ -16,6 +16,7 @@ export const STUDIO_TOOLS = [
   { id: 'widthTool', label: 'Largura de Traço', shortcut: 'Shift+W', category: 'draw' },
   { id: 'livePattern', label: 'Pattern ao Vivo', shortcut: '', category: 'draw' },
   { id: 'objectsOnPath', label: 'Objetos no Caminho', shortcut: 'Shift+O', category: 'draw' },
+  { id: 'symmetry', label: 'Simetria / Espelho', shortcut: 'Shift+Y', category: 'draw' },
   { id: 'rect', label: 'Retângulo', shortcut: 'M', category: 'shapes' },
   { id: 'roundedRect', label: 'Retângulo Arredondado', shortcut: 'U', category: 'shapes' },
   { id: 'ellipse', label: 'Elipse', shortcut: 'L', category: 'shapes' },

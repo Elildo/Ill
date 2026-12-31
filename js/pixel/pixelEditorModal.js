@@ -64,7 +64,28 @@ function escapeHtml(str) {
   return String(str ?? '')
     .replace(/&/g, '&amp;')
     .replace(/</g, '&lt;')
-    .replace(/>/g, '&gt;');
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;')
+    .replace(/'/g, '&#39;');
+}
+
+function highlightAttributes(attrsPart) {
+  const attrRe = /(\s+)([a-zA-Z0-9:_-]+)(\s*=\s*)("[^"]*"|'[^']*')/g;
+  let result = '';
+  let lastIndex = 0;
+  let match;
+  while ((match = attrRe.exec(attrsPart)) !== null) {
+    if (match.index > lastIndex) {
+      result += escapeHtml(attrsPart.slice(lastIndex, match.index));
+    }
+    const [, sp, name, eq, val] = match;
+    result += `${escapeHtml(sp)}<span class="xml-tok-attr">${escapeHtml(name)}</span>${escapeHtml(eq)}<span class="xml-tok-val">${escapeHtml(val)}</span>`;
+    lastIndex = attrRe.lastIndex;
+  }
+  if (lastIndex < attrsPart.length) {
+    result += escapeHtml(attrsPart.slice(lastIndex));
+  }
+  return result;
 }
 
 function highlightXml(xml) {
@@ -76,11 +97,7 @@ function highlightXml(xml) {
         const m = part.match(/^(<\/?\s*[a-zA-Z0-9:_-]+)([\s\S]*?)(\/?>)$/);
         if (!m) return escapeHtml(part);
         const [, openTag, attrsPart, closeBracket] = m;
-        const attrs = attrsPart.replace(
-          /(\s+)([a-zA-Z0-9:_-]+)(\s*=\s*)("[^"]*"|'[^']*')/g,
-          (_, sp, name, eq, val) =>
-            `${sp}<span class="xml-tok-attr">${escapeHtml(name)}</span>${eq}<span class="xml-tok-val">${escapeHtml(val)}</span>`
-        );
+        const attrs = highlightAttributes(attrsPart);
         return `<span class="xml-tok-tag">${escapeHtml(openTag)}</span>${attrs}<span class="xml-tok-tag">${escapeHtml(closeBracket)}</span>`;
       }
       return escapeHtml(part);

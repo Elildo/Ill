@@ -170,6 +170,7 @@ const ICON_PATHS = {
   livePattern: '<rect x="3" y="3" width="7" height="7" rx="1"/><rect x="14" y="3" width="7" height="7" rx="1"/><rect x="3" y="14" width="7" height="7" rx="1"/><circle cx="17.5" cy="17.5" r="3.5"/>',
   dimension: '<line x1="3" y1="6" x2="3" y2="18"/><line x1="21" y1="6" x2="21" y2="18"/><line x1="3" y1="12" x2="21" y2="12"/><polyline points="7 9 3 12 7 15"/><polyline points="17 9 21 12 17 15"/><rect x="8.5" y="7" width="7" height="4" rx="1" fill="currentColor" fill-opacity="0.25" stroke="none"/>',
   objectsOnPath: '<path d="M3 17C7 8 17 8 21 17" stroke-dasharray="2.5 2"/><circle cx="5" cy="13.5" r="2" fill="currentColor" fill-opacity="0.25"/><rect x="10.2" y="6.2" width="3.6" height="3.6" rx="0.8" transform="rotate(0 12 8)" fill="currentColor" fill-opacity="0.25"/><polygon points="19 10.5 21.5 14.5 16.5 14.5" fill="currentColor" fill-opacity="0.25"/>',
+  symmetry: '<line x1="12" y1="2.5" x2="12" y2="21.5" stroke-dasharray="2.5 2"/><path d="M9.5 6.5 3.5 12l6 5.5Z" fill="currentColor" fill-opacity="0.82"/><path d="M14.5 6.5 20.5 12l-6 5.5Z" fill="currentColor" fill-opacity="0.22"/>',
   play: '<polygon points="6 4 20 12 6 20 6 4" fill="currentColor" fill-opacity="0.9"/>',
   pause: '<rect x="6" y="4" width="4" height="16" rx="1" fill="currentColor"/><rect x="14" y="4" width="4" height="16" rx="1" fill="currentColor"/>',
   skipBack: '<polygon points="19 20 9 12 19 4 19 20" fill="currentColor" fill-opacity="0.85"/><line x1="5" y1="19" x2="5" y2="5"/>',
@@ -177,6 +178,9 @@ const ICON_PATHS = {
   repeat: '<polyline points="17 1 21 5 17 9"/><path d="M3 11V9a4 4 0 0 1 4-4h14"/><polyline points="7 23 3 19 7 15"/><path d="M21 13v2a4 4 0 0 1-4 4H3"/>',
   diamond: '<polygon points="12 3 21 12 12 21 3 12 12 3"/>',
   diamondFilled: '<polygon points="12 3 21 12 12 21 3 12 12 3" fill="currentColor"/>',
+  openPath: '<circle cx="5" cy="12" r="2.2"/><circle cx="19" cy="12" r="2.2"/><path d="M7.2 12h3.1"/><path d="M13.7 12h3.1"/><path d="M12 6.5v3M12 14.5v3" stroke-dasharray="1.5 1.5"/>',
+  paste: '<path d="M16 4h2a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2h2"/><rect x="8" y="2" width="8" height="4" rx="1"/><path d="M9 12h6M9 16h6"/>',
+  rotateCw: '<path d="M21 12a9 9 0 1 1-9-9c2.52 0 4.93 1 6.74 2.74L21 8"/><polyline points="21 3 21 8 16 8"/>',
 };
 
 export function icon(name, size = 16, className = '') {

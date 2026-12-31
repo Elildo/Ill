@@ -1135,7 +1135,20 @@ function findMatchingDocumentStyleSheetFontUrl(family, weight, style) {
 
 async function fetchUrlAsArrayBuffer(url) {
   if (rawBufferCache.has(url)) return rawBufferCache.get(url);
-  const resp = await fetch(url, { mode: 'cors' });
+  const raw = String(url || '').trim();
+  const isDataFont = /^data:font\/(ttf|otf|woff)(?:;[^,]*)?,/i.test(raw);
+  if (!isDataFont) {
+    let parsed;
+    try {
+      parsed = new URL(raw);
+    } catch {
+      throw new Error('URL de fonte inválida.');
+    }
+    if (parsed.protocol !== 'https:') {
+      throw new Error('Somente URLs de fonte HTTPS são permitidas.');
+    }
+  }
+  const resp = await fetch(raw, { mode: 'cors' });
   if (!resp.ok) throw new Error(`HTTP ${resp.status} ao baixar fonte.`);
   const ab = await resp.arrayBuffer();
   rawBufferCache.set(url, ab);

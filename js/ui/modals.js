@@ -1,6 +1,7 @@
 import { el } from '../core/dom.js';
 import { createId } from '../core/id.js';
 import { cloneDeep, createEmptyDocument } from '../core/objectManager.js';
+import { mountSanitizedSvg } from '../core/safeSvg.js';
 import { parseAndValidateIllustraFile, serializeIllustraFile } from '../document/illustraFormat.js';
 import { DIMENSION_PRESETS } from '../document/presets.js';
 import { getBuiltInTemplates } from '../document/templates.js';
@@ -876,8 +877,7 @@ export function openExportModal({ doc, selectedIds = [], onNotify, onOpenPixelSt
             transform: `scale(${vdZoom})`,
           },
         });
-        canvas.innerHTML = svgMarkup;
-        const svgElNode = canvas.querySelector('svg');
+        const svgElNode = mountSanitizedSvg(canvas, svgMarkup);
         if (svgElNode) {
           svgElNode.removeAttribute('width');
           svgElNode.removeAttribute('height');

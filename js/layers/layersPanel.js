@@ -10,7 +10,7 @@ import {
 import { applyIllayerImport, parseAndValidateIllayerFile, serializeIllayerFile } from '../document/illustraFormat.js';
 import { triggerDownload } from '../export/zipExporter.js';
 import { icon } from '../ui/icons.js';
-import { getSavedPanelScroll, restoreElementScroll, savePanelScroll } from '../ui/scrollMemory.js';
+import { getSavedPanelScroll, savePanelScroll } from '../ui/scrollMemory.js';
 import {
   addItemsToMaskGroup,
   applyLockPreset,
@@ -94,8 +94,12 @@ export function createLayersPanel(callbacks) {
   let dropTarget = null; // { kind: 'layer'|'object', id: string, position: 'before'|'after'|'inside' }
   let visibilitySnapshot = null;
   let lastScrollTop = 0;
+  let lastScrollContextKey = '';
   let selectionAnchorId = null;
   let currentFlatObjectIds = [];
+  let virtualState = null; // { flatRows, rowHeight, selectedIdSet, start, end, inner, win }
+  let virtualScrollRaf = null;
+  let isRestoringScroll = false;
 
   const root = el('div', { className: 'layers-panel-root' });
   const isolationBanner = el('div', { className: 'layers-isolation-banner hidden' });
@@ -108,8 +112,54 @@ export function createLayersPanel(callbacks) {
   const propsStrip = el('div', { className: 'layers-props-strip' });
 
   function getLayerScrollKey() {
-    return `layers:${state.isMobile ? 'mobile' : (state.dockPosition || 'bottom')}`;
+    const docId = state.doc?.id || 'default';
+    const abId = state.doc?.activeArtboardId || 'ab';
+    return `layers:${state.isMobile ? 'mobile' : (state.dockPosition || 'bottom')}:${docId}:${abId}`;
   }
+
+  function paintVirtualSlice(force = false) {
+    const vs = virtualState;
+    if (!vs || !vs.inner || !vs.win) return;
+    const { flatRows, rowHeight, selectedIdSet } = vs;
+    const total = flatRows.length;
+    const viewH = Math.max(120, treeViewport.clientHeight || 300);
+    const maxScroll = Math.max(0, total * rowHeight + 12 - viewH);
+    const rawTop = treeViewport.scrollTop;
+    const clampedTop = Math.max(0, Math.min(maxScroll, rawTop));
+    const overscan = 14;
+    const start = Math.max(0, Math.floor(clampedTop / rowHeight) - overscan);
+    const visibleCount = Math.ceil(viewH / rowHeight) + overscan * 2;
+    const end = Math.min(total, start + visibleCount);
+
+    if (!force && start === vs.start && end === vs.end) return;
+    vs.start = start;
+    vs.end = end;
+
+    const frag = document.createDocumentFragment();
+    for (let i = start; i < end; i++) {
+      frag.appendChild(renderTreeRow(flatRows[i], selectedIdSet));
+    }
+    vs.win.style.transform = `translate3d(0, ${start * rowHeight}px, 0)`;
+    vs.win.replaceChildren(frag);
+  }
+
+  // Single passive scroll listener — NEVER wipes treeViewport.innerHTML during scroll
+  // so touch/wheel momentum and scrollbar position stay rock-solid all the way to the last item.
+  treeViewport.addEventListener(
+    'scroll',
+    () => {
+      if (isRestoringScroll) return;
+      lastScrollTop = treeViewport.scrollTop;
+      savePanelScroll(getLayerScrollKey(), lastScrollTop);
+      if (virtualState && virtualScrollRaf === null) {
+        virtualScrollRaf = requestAnimationFrame(() => {
+          virtualScrollRaf = null;
+          paintVirtualSlice(false);
+        });
+      }
+    },
+    { passive: true }
+  );
 
   let quickBarOpen = true;
 
@@ -1387,89 +1437,115 @@ export function createLayersPanel(callbacks) {
 
   function renderTree() {
     if (!state.doc) return;
+    if (virtualScrollRaf !== null) {
+      cancelAnimationFrame(virtualScrollRaf);
+      virtualScrollRaf = null;
+    }
+
+    const scrollKey = getLayerScrollKey();
+    const isContextSwitch = scrollKey !== lastScrollContextKey;
+    if (isContextSwitch) {
+      lastScrollContextKey = scrollKey;
+      lastScrollTop = getSavedPanelScroll(scrollKey).top || 0;
+    } else if (treeViewport.scrollHeight > treeViewport.clientHeight || treeViewport.scrollTop > 0) {
+      lastScrollTop = treeViewport.scrollTop;
+    }
+
     const flatRows = buildFlatRows();
     currentFlatObjectIds = flatRows.filter((r) => r.kind === 'object').map((r) => r.item.id);
     const selectedIdSet = new Set(state.selectedIds || []);
-    const useVirtual = flatRows.length > 100;
+    const useVirtual = flatRows.length > 500;
     const rowHeight = state.isMobile ? 46 : 32;
 
-    const paintVisibleWindow = () => {
+    treeViewport.classList.toggle('is-virtualized', useVirtual);
+    treeViewport.setAttribute('data-total-rows', String(flatRows.length));
+
+    if (flatRows.length === 0) {
+      virtualState = null;
       treeViewport.innerHTML = '';
-      if (flatRows.length === 0) {
-        const hasFilter = searchQuery.trim().length > 0 || quickFilter !== 'all';
-        treeViewport.appendChild(
-          el('div', { className: 'layers-empty-state' }, [
-            icon('layers', 24),
-            el('div', null, hasFilter ? 'Nenhum item encontrado com este filtro.' : 'Nenhuma camada nesta prancheta.'),
-            hasFilter
-              ? el(
-                  'button',
-                  {
-                    type: 'button',
-                    className: 'studio-btn',
-                    style: { height: '28px', padding: '0 12px', fontSize: '11px' },
-                    onClick: () => {
-                      searchQuery = '';
-                      quickFilter = 'all';
-                      searchInput.value = '';
-                      filterSelect.value = 'all';
-                      searchClearBtn.style.display = 'none';
-                      renderTree();
-                    },
+      const hasFilter = searchQuery.trim().length > 0 || quickFilter !== 'all';
+      treeViewport.appendChild(
+        el('div', { className: 'layers-empty-state' }, [
+          icon('layers', 24),
+          el('div', null, hasFilter ? 'Nenhum item encontrado com este filtro.' : 'Nenhuma camada nesta prancheta.'),
+          hasFilter
+            ? el(
+                'button',
+                {
+                  type: 'button',
+                  className: 'studio-btn',
+                  style: { height: '28px', padding: '0 12px', fontSize: '11px' },
+                  onClick: () => {
+                    searchQuery = '';
+                    quickFilter = 'all';
+                    searchInput.value = '';
+                    filterSelect.value = 'all';
+                    searchClearBtn.style.display = 'none';
+                    lastScrollTop = 0;
+                    renderTree();
                   },
-                  'Limpar filtro'
-                )
-              : null,
-          ].filter(Boolean))
-        );
-        return;
-      }
-
-      if (!useVirtual) {
-        const frag = document.createDocumentFragment();
-        flatRows.forEach((entry) => frag.appendChild(renderTreeRow(entry, selectedIdSet)));
-        treeViewport.appendChild(frag);
-        return;
-      }
-
-      const viewH = treeViewport.clientHeight || 260;
-      const scrollTop = treeViewport.scrollTop || lastScrollTop;
-      const start = Math.max(0, Math.floor(scrollTop / rowHeight) - 10);
-      const visibleCount = Math.ceil(viewH / rowHeight) + 20;
-      const end = Math.min(flatRows.length, start + visibleCount);
-
-      const topSpacer = el('div', { style: { height: `${start * rowHeight}px`, flexShrink: '0' } });
-      const bottomSpacer = el('div', { style: { height: `${(flatRows.length - end) * rowHeight}px`, flexShrink: '0' } });
-      const frag = document.createDocumentFragment();
-      frag.appendChild(topSpacer);
-      for (let i = start; i < end; i++) {
-        frag.appendChild(renderTreeRow(flatRows[i], selectedIdSet));
-      }
-      frag.appendChild(bottomSpacer);
-      treeViewport.appendChild(frag);
-    };
-
-    const scrollKey = getLayerScrollKey();
-    if (lastScrollTop === 0) {
-      lastScrollTop = getSavedPanelScroll(scrollKey).top;
+                },
+                'Limpar filtro'
+              )
+            : null,
+        ].filter(Boolean))
+      );
+      return;
     }
 
-    treeViewport.onscroll = useVirtual
-      ? () => {
-          if (treeViewport.__scrollRestoring) return;
-          lastScrollTop = treeViewport.scrollTop;
-          savePanelScroll(getLayerScrollKey(), lastScrollTop);
-          paintVisibleWindow();
-        }
-      : () => {
-          if (treeViewport.__scrollRestoring) return;
-          lastScrollTop = treeViewport.scrollTop;
-          savePanelScroll(getLayerScrollKey(), lastScrollTop);
-        };
+    const applySavedScroll = () => {
+      const target = Math.max(0, lastScrollTop);
+      isRestoringScroll = true;
+      treeViewport.scrollTop = target;
+      requestAnimationFrame(() => {
+        isRestoringScroll = false;
+      });
+    };
 
-    paintVisibleWindow();
-    if (lastScrollTop > 0) treeViewport.scrollTop = lastScrollTop;
-    restoreElementScroll(treeViewport, scrollKey);
+    if (!useVirtual) {
+      virtualState = null;
+      const frag = document.createDocumentFragment();
+      flatRows.forEach((entry) => frag.appendChild(renderTreeRow(entry, selectedIdSet)));
+      treeViewport.replaceChildren(frag);
+      if (isContextSwitch || lastScrollTop > 0) {
+        applySavedScroll();
+      }
+      return;
+    }
+
+    // Persistent GPU-composited virtualizer for massive lists (>500 rows)
+    const totalHeight = flatRows.length * rowHeight;
+    let inner = virtualState?.inner;
+    let win = virtualState?.win;
+    if (!inner || !win || inner.parentNode !== treeViewport) {
+      inner = el('div', { className: 'layers-virtual-inner' });
+      win = el('div', { className: 'layers-virtual-window' });
+      inner.appendChild(win);
+      treeViewport.replaceChildren(inner);
+    }
+    inner.style.height = `${totalHeight}px`;
+
+    virtualState = {
+      flatRows,
+      rowHeight,
+      selectedIdSet,
+      start: -1,
+      end: -1,
+      inner,
+      win,
+    };
+
+    const viewH = Math.max(120, treeViewport.clientHeight || 300);
+    const maxScroll = Math.max(0, totalHeight + 12 - viewH);
+    lastScrollTop = Math.max(0, Math.min(maxScroll, lastScrollTop));
+    if (Math.abs(treeViewport.scrollTop - lastScrollTop) > 1) {
+      isRestoringScroll = true;
+      treeViewport.scrollTop = lastScrollTop;
+      requestAnimationFrame(() => {
+        isRestoringScroll = false;
+      });
+    }
+    paintVirtualSlice(true);
   }
 
   function renderBatchAndProps() {
@@ -1842,12 +1918,7 @@ export function createLayersPanel(callbacks) {
   return {
     el: root,
     update: (nextState) => {
-      const prevKey = getLayerScrollKey();
       state = { ...state, ...nextState };
-      const nextKey = getLayerScrollKey();
-      if (prevKey !== nextKey || lastScrollTop === 0) {
-        lastScrollTop = getSavedPanelScroll(nextKey).top;
-      }
       if (!state.selectedIds || state.selectedIds.length === 0) {
         selectionAnchorId = null;
       } else if (!selectionAnchorId || !state.doc?.objects?.[selectionAnchorId]) {

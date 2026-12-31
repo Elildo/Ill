@@ -76,9 +76,12 @@ export function buildObjectsOnPathContextBar(ctx) {
     selectedCount = 0,
     pathId = null,
     sourceIds = [],
+    pathCandidates = [],
+    sourceObjects = [],
     editingGroupId = null,
     isMobile = false,
     onUpdateConfig,
+    onSelectPath,
     onSetPathMode,
     onApply,
     onCancel,
@@ -155,12 +158,48 @@ export function buildObjectsOnPathContextBar(ctx) {
     onClick: () => patchDist({ reversePath: !d.reversePath }),
   }, [icon('flipH', 14), el('span', {}, 'Inv.')]);
 
+  const activePathCand = pathCandidates.find((c) => c.id === pathId) || null;
+  const hostSelect = pathCandidates.length > 0
+    ? el('label', {
+        className: 'oop-host-wrap',
+        title: 'Escolher qual objeto será o caminho guia que agrupa os demais',
+      }, [
+        el('span', { className: 'oop-host-lbl' }, 'Guia:'),
+        el('select', {
+          className: `studio-input oop-host-select ${isMobile ? 'touch-target' : ''}`,
+          'aria-label': 'Objeto guia (caminho)',
+          value: pathId || '',
+          onChange: (e) => {
+            const nextId = e.target.value;
+            if (nextId) onSelectPath?.(nextId);
+          },
+        }, [
+          !pathId ? el('option', { value: '', selected: true }, 'Escolher...') : null,
+          ...pathCandidates.map((c) =>
+            el('option', {
+              value: c.id,
+              selected: c.id === pathId,
+            }, `${c.inSelection ? '● ' : ''}${c.name}`)
+          ),
+        ].filter(Boolean)),
+      ])
+    : null;
+
   const pickPathBtn = el('button', {
     type: 'button',
-    className: `node-ctx-btn ${isMobile ? 'touch-target' : ''}`,
-    title: 'Usar o último objeto selecionado como caminho de destino',
-    onClick: () => onSetPathMode?.(),
-  }, [icon('pen', 14), el('span', {}, pathId ? 'Trocar cam.' : 'Caminho')]);
+    className: `node-ctx-btn ${oopPopoverTab === 'path' ? 'active' : ''} ${isMobile ? 'touch-target' : ''}`,
+    title: activePathCand
+      ? `Caminho guia atual: ${activePathCand.name} — clique para escolher outro objeto`
+      : 'Escolher qual objeto será o caminho guia',
+    onClick: () => {
+      if (oopPopoverTab !== 'path') {
+        oopPopoverTab = 'path';
+        onRefresh?.();
+      } else {
+        onSetPathMode?.();
+      }
+    },
+  }, [icon('pen', 14), el('span', {}, pathId ? 'Trocar guia' : 'Caminho guia')]);
 
   const optsBtn = el('button', {
     type: 'button',
@@ -201,25 +240,29 @@ export function buildObjectsOnPathContextBar(ctx) {
 
   if (isMobile) {
     bar.appendChild(el('div', { className: 'blend-ctx-row is-scroll oop-ctx-row' }, [
+      hostSelect,
       ...modeBtns,
       primaryControl,
       reverseBtn,
       pickPathBtn,
-    ]));
+    ].filter(Boolean)));
     bar.appendChild(el('div', { className: 'blend-ctx-row is-actions' }, [
       statusBadge,
       el('div', { className: 'blend-ctx-actions-group' }, [optsBtn, applyBtn, cancelBtn]),
     ]));
   } else {
     bar.append(
-      statusBadge,
-      ...modeBtns,
-      primaryControl,
-      reverseBtn,
-      pickPathBtn,
-      optsBtn,
-      applyBtn,
-      cancelBtn
+      ...[
+        statusBadge,
+        hostSelect,
+        ...modeBtns,
+        primaryControl,
+        reverseBtn,
+        pickPathBtn,
+        optsBtn,
+        applyBtn,
+        cancelBtn,
+      ].filter(Boolean)
     );
   }
 
@@ -279,6 +322,44 @@ export function buildObjectsOnPathContextBar(ctx) {
         el('span', {}, 'Associativo (atualiza ao editar caminho/objeto)'),
       ]));
     } else if (oopPopoverTab === 'path') {
+      const selectedCands = pathCandidates.filter((c) => c.inSelection);
+      const otherCands = pathCandidates.filter((c) => !c.inSelection);
+      const renderCandChip = (c) => el('button', {
+        type: 'button',
+        className: `oop-host-chip ${c.id === pathId ? 'is-active' : ''}`,
+        'aria-pressed': String(c.id === pathId),
+        onClick: () => onSelectPath?.(c.id),
+      }, [
+        el('span', { className: 'oop-host-dot', style: { background: c.colorHint || '#38bdf8' } }),
+        el('span', { className: 'oop-host-chip-name' }, c.name),
+        c.id === pathId ? el('span', { className: 'oop-host-chip-tag' }, 'Guia') : null,
+      ].filter(Boolean));
+
+      body.appendChild(el('div', { className: 'oop-host-picker-box' }, [
+        el('div', { className: 'oop-host-picker-head' }, [
+          el('span', {}, 'Qual objeto será o caminho guia?'),
+          el('span', { className: 'oop-host-picker-sub' },
+            sourceObjects.length > 0
+              ? `Agrupando: ${sourceObjects.map((s) => s.name).join(', ')}`
+              : 'Os demais objetos seguirão este caminho'),
+        ]),
+        selectedCands.length > 0
+          ? el('div', { className: 'oop-host-group' }, [
+              el('span', { className: 'oop-host-group-label' }, 'Selecionados'),
+              el('div', { className: 'oop-host-list' }, selectedCands.map(renderCandChip)),
+            ])
+          : null,
+        otherCands.length > 0
+          ? el('div', { className: 'oop-host-group' }, [
+              el('span', { className: 'oop-host-group-label' }, 'Outros na prancha'),
+              el('div', { className: 'oop-host-list' }, otherCands.map(renderCandChip)),
+            ])
+          : null,
+        pathCandidates.length === 0
+          ? el('div', { className: 'oop-host-empty' }, 'Nenhum caminho ou forma vetorial disponível.')
+          : null,
+      ].filter(Boolean)));
+
       body.appendChild(el('div', { className: 'oop-grid-2' }, [
         buildRangeField('Offset inicial', Math.round(d.startOffset ?? 0), 0, 300, 2, 'px', (v) => patchDist({ startOffset: v })),
         buildRangeField('Offset final', Math.round(d.endOffset ?? 0), 0, 300, 2, 'px', (v) => patchDist({ endOffset: v })),

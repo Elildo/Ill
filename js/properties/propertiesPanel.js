@@ -3375,6 +3375,32 @@ export function createPropertiesPanel(callbacks) {
           : null,
       ].filter(Boolean)));
 
+      const hostOptions = Object.values(doc.objects || {}).filter((cand) => {
+        if (!cand || cand.visible === false) return false;
+        if (cand.id === oopGroup.id) return false;
+        if (cand.oopInstanceMeta?.groupId === oopGroup.id) return false;
+        if (oopGroup.artboardId && cand.artboardId && cand.artboardId !== oopGroup.artboardId) return false;
+        return cand.kind === 'path' || cand.kind === 'shape';
+      });
+      if (hostOptions.length > 0) {
+        oopSec.appendChild(el('label', { className: 'field-label', style: { marginBottom: '6px' } }, [
+          'Objeto guia (caminho)',
+          el('select', {
+            className: 'studio-input',
+            value: meta.pathId || '',
+            onChange: (e) => {
+              const nextPathId = e.target.value;
+              if (!nextPathId || nextPathId === meta.pathId) return;
+              const nextDoc = updateObjectsOnPathInDoc(doc, oopGroup.id, {}, { pathId: nextPathId });
+              callbacks.onCommitDoc?.(nextDoc, 'Trocar objeto guia (caminho)');
+            },
+          }, hostOptions.map((cand) =>
+            el('option', { value: cand.id, selected: cand.id === meta.pathId },
+              cand.name || (cand.kind === 'shape' ? `Forma (${cand.shapeKind || 'shape'})` : 'Caminho'))
+          )),
+        ]));
+      }
+
       // Distribution mode & primary parameters
       oopSec.appendChild(el('div', { className: 'dim-prop-grid' }, [
         el('label', { className: 'field-label' }, ['Distribuição', el('select', {

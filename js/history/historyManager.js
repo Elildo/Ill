@@ -15,6 +15,29 @@ function versionStorageKey(docId) {
   return `${VERSIONS_KEY_PREFIX}${docId || 'default'}`;
 }
 
+function safeCloneMeta(meta) {
+  if (!meta) return null;
+  try {
+    return typeof structuredClone === 'function'
+      ? structuredClone(meta)
+      : JSON.parse(JSON.stringify(meta));
+  } catch {
+    try {
+      return JSON.parse(JSON.stringify(meta));
+    } catch {
+      return null;
+    }
+  }
+}
+
+function safeParseSnapshot(snapshot) {
+  try {
+    return JSON.parse(snapshot);
+  } catch {
+    return null;
+  }
+}
+
 export class HistoryManager {
   constructor() {
     this.entries = [];
@@ -30,7 +53,7 @@ export class HistoryManager {
         label,
         timestamp: Date.now(),
         snapshot: JSON.stringify(initialDoc),
-        meta: meta ? JSON.parse(JSON.stringify(meta)) : null,
+        meta: safeCloneMeta(meta),
       },
     ];
     this.index = 0;
@@ -45,7 +68,7 @@ export class HistoryManager {
       label,
       timestamp: Date.now(),
       snapshot: serialized,
-      meta: meta ? JSON.parse(JSON.stringify(meta)) : null,
+      meta: safeCloneMeta(meta),
     });
     if (this.entries.length > this.maxEntries) this.entries.shift();
     this.index = this.entries.length - 1;
@@ -61,24 +84,42 @@ export class HistoryManager {
 
   undo() {
     if (!this.canUndo()) return null;
+    const prevIndex = this.index;
     this.index--;
-    return JSON.parse(this.entries[this.index].snapshot);
+    const parsed = safeParseSnapshot(this.entries[this.index].snapshot);
+    if (!parsed) {
+      this.index = prevIndex;
+      return null;
+    }
+    return parsed;
   }
 
   redo() {
     if (!this.canRedo()) return null;
+    const prevIndex = this.index;
     this.index++;
-    return JSON.parse(this.entries[this.index].snapshot);
+    const parsed = safeParseSnapshot(this.entries[this.index].snapshot);
+    if (!parsed) {
+      this.index = prevIndex;
+      return null;
+    }
+    return parsed;
   }
 
   jumpTo(idx) {
     if (idx < 0 || idx >= this.entries.length) return null;
+    const prevIndex = this.index;
+    const parsed = safeParseSnapshot(this.entries[idx].snapshot);
+    if (!parsed) {
+      this.index = prevIndex;
+      return null;
+    }
     this.index = idx;
-    return JSON.parse(this.entries[this.index].snapshot);
+    return parsed;
   }
 
   getCurrentMeta() {
-    return this.entries[this.index]?.meta ? JSON.parse(JSON.stringify(this.entries[this.index].meta)) : null;
+    return safeCloneMeta(this.entries[this.index]?.meta);
   }
 
   getState() {

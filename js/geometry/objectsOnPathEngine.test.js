@@ -433,4 +433,27 @@ test('25. Desempenho com 180 instâncias em curva Bézier (< 120ms com cache)', 
   assert.ok(Number.isFinite(sample.angleDeg));
 });
 
-console.log(`\n=== ALL ${results.length}/25 OBJECTS ON PATH TESTS PASSED ===`);
+// 26. Switch host path object (pathId) cleanly on an existing group
+test('26. Trocar objeto guia (pathId) redistribui os demais objetos no novo caminho', () => {
+  const { doc, artboardId, layerId } = makeDoc();
+  const pathA = makeLine(doc, artboardId, layerId, 0, 0, 200, 0);
+  const pathB = makeLine(doc, artboardId, layerId, 0, 100, 500, 100);
+  const src = addObj(doc, layerId, createShapeObject('rect', artboardId, layerId, 0, 0, 16, 16, 'Star'));
+
+  const res = createObjectsOnPathInDoc(doc, [src.id], pathA.id, {
+    distribution: { mode: 'count', count: 4 },
+  });
+  assert.equal(res.ok, true);
+  assert.equal(res.nextDoc.objects[res.groupId].objectsOnPathMeta.pathId, pathA.id);
+  const lenA = res.nextDoc.objects[res.groupId].objectsOnPathMeta.totalLength;
+
+  const updated = updateObjectsOnPathInDoc(res.nextDoc, res.groupId, {}, { pathId: pathB.id });
+  const metaB = updated.objects[res.groupId].objectsOnPathMeta;
+  assert.equal(metaB.pathId, pathB.id);
+  assert.ok(metaB.totalLength > lenA + 200, `Esperado novo comprimento > ${lenA + 200}, obtido ${metaB.totalLength}`);
+  assert.equal(updated.objects[res.groupId].childIds.length, 4);
+  const firstChild = updated.objects[updated.objects[res.groupId].childIds[0]];
+  assert.ok(Math.abs((firstChild.transform.y + firstChild.transform.height * 0.5) - 100) < 5);
+});
+
+console.log(`\n=== ALL ${results.length}/26 OBJECTS ON PATH TESTS PASSED ===`);

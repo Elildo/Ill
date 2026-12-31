@@ -27,7 +27,7 @@ export function createBottomDock(callbacks, options = {}) {
   let newVarName = '';
   let newVarColor = '#38BDF8';
 
-  const root = el('div', { style: { display: 'flex', flexDirection: 'column', height: '100%' } });
+  const root = el('div', { style: { display: 'flex', flexDirection: 'column', height: '100%', minHeight: '0', flex: '1' } });
   const tabBar = el('div', { className: 'tab-strip' });
   const body = el('div', { style: { flex: '1', overflow: 'hidden', minHeight: '0' } });
   let lastScrollContainer = null;

@@ -169,6 +169,20 @@ import {
   buildObjectsOnPathContextBar,
   resetObjectsOnPathPopover,
 } from './tools/objectsOnPathBar.js';
+import {
+  DEFAULT_SYMMETRY_SESSION,
+  alignAxisToArtboard,
+  computeSymmetryAxisAngleSnap,
+  computeSymmetryAxisPositionSnap,
+  distanceToAxis,
+  getActiveSymmetryAxis,
+  getSymmetryHandlesWorld,
+  normalizeSymmetrySession,
+  syncLiveSymmetryPairsInDoc,
+  unlinkAllSymmetryPairsInDoc,
+  unlinkSymmetryPairsInDoc,
+} from './geometry/symmetryEngine.js';
+import { buildSymmetryBottomBar } from './tools/symmetryBar.js';
 import { buildBlendContextBar } from './tools/blendBar.js';
 import {
   ENVELOPE_DEFAULT_CONFIG,
@@ -184,6 +198,7 @@ import {
   openGraphicStylesModal,
   openNamedVersionsModal,
 } from './ui/studioExtrasModals.js';
+import { openSymbolsModal } from './ui/symbolsModal.js';
 import {
   PATH_ERASER_DEFAULT_CONFIG,
   applyPathEraserToDoc,
@@ -373,6 +388,7 @@ function bootstrapStudio() {
   let oopPreview = null;
   let oopKey = '';
   let oopDocRef = null;
+  let symmetryActiveHandle = null;
   let blendConfig = { ...BLEND_DEFAULT_CONFIG };
   let blendPreview = null;
   let blendKey = '';
@@ -557,6 +573,7 @@ function bootstrapStudio() {
   const resizerX = el('div', { className: 'studio-resizer-x' });
   const inspectorHost = el('aside', { className: 'studio-inspector' });
   const nodeCtxHost = el('div', { style: { display: 'contents' } });
+  const symBottomBarHost = el('div', { className: 'sym-bottom-bar-host' });
   const mobileBarHost = el('div', { style: { display: 'contents' } });
   const mobileSheetHost = el('div', { style: { display: 'contents' } });
   const mobileTextPillHost = el('div', { style: { display: 'contents' } });
@@ -761,7 +778,11 @@ function bootstrapStudio() {
   }
 
   function commitDoc(nextDoc, label, meta = null) {
+    const prevDoc = docs.find((d) => d.id === nextDoc.id) || null;
     nextDoc.updatedAt = Date.now();
+    if (prevDoc) {
+      syncLiveSymmetryPairsInDoc(prevDoc, nextDoc, selectedIds);
+    }
     refreshAllLivePaintGroups(nextDoc);
     Object.values(nextDoc.objects || {}).forEach((obj) => {
       if (obj?.kind === 'dimension') syncDimensionBBox(nextDoc, obj);
@@ -1311,6 +1332,10 @@ function bootstrapStudio() {
       oopEditingGroupId = null;
       oopPathId = null;
       resetObjectsOnPathPopover();
+    }
+    if (activeTool === 'symmetry') {
+      symmetryActiveHandle = null;
+      svgCanvas.setSymmetrySnapGuides([], []);
     }
     if (activeTool === 'envelopeDistort') {
       envelopePreview = null;
@@ -2890,7 +2915,12 @@ function bootstrapStudio() {
     if (!doc) return { sourceIds: [], pathId: null };
     if (oopEditingGroupId && doc.objects?.[oopEditingGroupId]?.objectsOnPathMeta?.live) {
       const m = doc.objects[oopEditingGroupId].objectsOnPathMeta;
-      return { sourceIds: [...(m.sourceObjectIds || [])], pathId: m.pathId };
+      const pId = oopPathId && canUseAsTargetPath(doc.objects?.[oopPathId]) ? oopPathId : m.pathId;
+      let srcIds = (m.sourceObjectIds || []).filter((id) => id !== pId && doc.objects?.[id]);
+      if (srcIds.length === 0 && m.pathId && m.pathId !== pId && canDistributeOnPath(doc.objects?.[m.pathId])) {
+        srcIds = [m.pathId];
+      }
+      return { sourceIds: srcIds, pathId: pId };
     }
     const sel = selectedIds.filter((id) => doc.objects?.[id]);
     let pId = oopPathId && canUseAsTargetPath(doc.objects?.[oopPathId]) ? oopPathId : null;
@@ -2944,6 +2974,139 @@ function bootstrapStudio() {
     }
     refreshOopPreview(true);
     syncAllViews();
+  }
+
+  function updateDocSymmetrySession(patch, { liveOnly = false, label = 'Ajustar eixo de simetria' } = {}) {
+    const doc = getActiveDoc();
+    if (!doc) return;
+    const cur = normalizeSymmetrySession(doc.symmetrySession || DEFAULT_SYMMETRY_SESSION, doc);
+    const merged = normalizeSymmetrySession({ ...cur, ...patch }, doc);
+    if (liveOnly) {
+      const next = { ...doc, symmetrySession: merged };
+      docs = docs.map((d) => (d.id === next.id ? next : d));
+      svgCanvas.update({ doc: next, symmetryActiveHandle });
+      svgCanvas.refreshGuidesLayer();
+      renderSymmetryBottomBar();
+    } else {
+      const next = cloneDeep(doc);
+      next.symmetrySession = merged;
+      commitDoc(next, label);
+    }
+  }
+
+  function activateSymmetryTool() {
+    const doc = getActiveDoc();
+    if (!doc) return;
+    const cur = normalizeSymmetrySession(doc.symmetrySession || DEFAULT_SYMMETRY_SESSION, doc);
+    const nextSession = {
+      ...cur,
+      phase: 'positioning',
+      paused: false,
+    };
+    activeTool = 'symmetry';
+    symmetryActiveHandle = null;
+    const next = cloneDeep(doc);
+    next.symmetrySession = nextSession;
+    docs = docs.map((d) => (d.id === next.id ? next : d));
+    svgCanvas.setSymmetrySnapGuides([], []);
+    syncAllViews();
+    notify('Alinhe a linha com snap magnético e clique em Confirmar Eixo.', 'info');
+  }
+
+  function confirmSymmetryAxis() {
+    const doc = getActiveDoc();
+    if (!doc) return;
+    const cur = normalizeSymmetrySession(doc.symmetrySession || DEFAULT_SYMMETRY_SESSION, doc);
+    const next = cloneDeep(doc);
+    next.symmetrySession = { ...cur, phase: 'active', paused: false };
+    symmetryActiveHandle = null;
+    svgCanvas.setSymmetrySnapGuides([], []);
+    activeTool = 'pencil';
+    commitDoc(next, 'Confirmar eixo de simetria');
+    notify('Simetria ativa! Desenhe com Lápis, Caneta ou Formas — os dois lados renderizam juntos.', 'success');
+  }
+
+  function exitSymmetrySession() {
+    const doc = getActiveDoc();
+    symmetryActiveHandle = null;
+    svgCanvas.setSymmetrySnapGuides([], []);
+    if (activeTool === 'symmetry') activeTool = 'select';
+    if (doc?.symmetrySession?.phase && doc.symmetrySession.phase !== 'idle') {
+      const next = cloneDeep(doc);
+      next.symmetrySession = { ...normalizeSymmetrySession(doc.symmetrySession, doc), phase: 'idle', paused: false };
+      commitDoc(next, 'Encerrar modo de simetria');
+    } else {
+      syncAllViews();
+    }
+  }
+
+  function syncSymmetryBarLayout() {
+    const active = symBottomBarHost.childElementCount > 0;
+    canvasHost.classList.toggle('has-symmetry-bar', active);
+    document.body.classList.toggle('has-symmetry-bar', active);
+    if (!active) {
+      canvasHost.style.removeProperty('--sym-bar-offset');
+      document.body.style.removeProperty('--sym-bar-offset');
+      return;
+    }
+    const measure = () => {
+      const h = Math.ceil(symBottomBarHost.getBoundingClientRect().height || (device === 'mobile' ? 64 : 60));
+      const val = `${h}px`;
+      canvasHost.style.setProperty('--sym-bar-offset', val);
+      document.body.style.setProperty('--sym-bar-offset', val);
+    };
+    measure();
+    requestAnimationFrame(measure);
+  }
+
+  function renderSymmetryBottomBar() {
+    const doc = getActiveDoc();
+    symBottomBarHost.className = `sym-bottom-bar-host ${device === 'mobile' ? 'is-mobile' : ''}`;
+    symBottomBarHost.innerHTML = '';
+    if (!doc?.symmetrySession || doc.symmetrySession.phase === 'idle') {
+      syncSymmetryBarLayout();
+      return;
+    }
+    const bar = buildSymmetryBottomBar({
+      doc,
+      selectedIds,
+      onUpdateSession: (patch) => updateDocSymmetrySession(patch, { liveOnly: true }),
+      onAlignAxis: (preset) => {
+        const d = getActiveDoc();
+        if (!d) return;
+        const aligned = alignAxisToArtboard(d, d.symmetrySession, preset);
+        updateDocSymmetrySession(aligned, { label: 'Alinhar eixo de simetria' });
+      },
+      onConfirmAxis: () => confirmSymmetryAxis(),
+      onRepositionAxis: () => activateSymmetryTool(),
+      onTogglePause: () => {
+        const d = getActiveDoc();
+        if (!d) return;
+        const cur = normalizeSymmetrySession(d.symmetrySession, d);
+        updateDocSymmetrySession({ paused: !cur.paused }, { liveOnly: true });
+      },
+      onUnlinkSelected: () => {
+        const d = getActiveDoc();
+        if (!d) return;
+        const res = unlinkSymmetryPairsInDoc(d, selectedIds);
+        if (res.unlinkedPairs > 0) {
+          commitDoc(res.nextDoc, 'Separar par simétrico');
+          notify(`${res.unlinkedPairs} ${res.unlinkedPairs === 1 ? 'par separado' : 'pares separados'}.`, 'info');
+        }
+      },
+      onUnlinkAll: () => {
+        const d = getActiveDoc();
+        if (!d) return;
+        const res = unlinkAllSymmetryPairsInDoc(d);
+        if (res.unlinkedPairs > 0) {
+          commitDoc(res.nextDoc, 'Separar todos os pares simétricos');
+          notify(`${res.unlinkedPairs} ${res.unlinkedPairs === 1 ? 'par separado' : 'pares separados'}.`, 'info');
+        }
+      },
+      onExit: () => exitSymmetrySession(),
+    });
+    if (bar) symBottomBarHost.appendChild(bar);
+    syncSymmetryBarLayout();
   }
 
   function refreshBlendPreview(force = false) {
@@ -4209,6 +4372,7 @@ function bootstrapStudio() {
               onNotify: notify,
             })),
             buildMenuItem('Objetos no Caminho...', () => activateObjectsOnPathTool()),
+            buildMenuItem('Simetria / Espelho...', () => activateSymmetryTool()),
             buildMenuItem('Importar PDF / EPS Vetorial...', () => {
               const inp = document.createElement('input');
               inp.type = 'file';
@@ -4236,46 +4400,95 @@ function bootstrapStudio() {
               };
               inp.click();
             }),
-            buildMenuItem('Rastrear Imagem (Image Trace)...', () => openImageTraceModal({
-              onInsertVectorObjects: (objs) => {
-                const next = cloneDeep(getActiveDoc());
-                const layer = next.layers?.[0];
-                const newIds = [];
-                objs.forEach((o) => {
-                  next.objects[o.id] = o;
-                  if (layer) layer.objectIds.push(o.id);
-                  newIds.push(o.id);
-                });
-                selectedIds = newIds;
-                commitDoc(next, 'Vetorizar imagem (Image Trace)');
-                notify(`${objs.length} forma(s) vetorizada(s)!`, 'success');
-              },
-              onInsertReferenceImage: ({ id, src, width, height }) => {
-                const next = cloneDeep(getActiveDoc());
-                const layer = next.layers?.[0];
-                next.objects[id] = {
-                  id,
-                  kind: 'image',
-                  name: 'Referência (Template)',
-                  visible: true,
-                  locked: true,
-                  opacity: 0.4,
-                  blendMode: 'normal',
-                  parentId: null,
-                  src,
-                  crop: { x: 0, y: 0, width: 1, height: 1 },
-                  transform: { x: 40, y: 40, width, height, rotation: 0, skewX: 0, skewY: 0, flipX: false, flipY: false, pivotX: 0.5, pivotY: 0.5 },
-                  fill: { type: 'none' },
-                  stroke: { width: 0 },
-                  effects: [],
-                };
-                if (layer) layer.objectIds.unshift(id);
-                activeTool = 'pen';
-                commitDoc(next, 'Inserir camada de referência');
-                notify('Imagem inserida como camada de referência — use a Caneta!', 'info');
-              },
-              onNotify: notify,
-            })),
+            buildMenuItem('Rastrear Imagem (Image Trace)...', () => {
+              const curDoc = getActiveDoc();
+              const activeArt = curDoc.artboards?.find((a) => a.id === curDoc.activeArtboardId) || curDoc.artboards?.[0] || null;
+              const activeLayer = curDoc.layers?.find((l) => l.id === curDoc.activeLayerId) || curDoc.layers?.[0] || null;
+              const selObj = selectedIds.length === 1 ? curDoc.objects?.[selectedIds[0]] : null;
+              const initialImage = selObj && selObj.kind === 'image' && selObj.src
+                ? {
+                    id: selObj.id,
+                    name: selObj.name || 'Imagem selecionada',
+                    src: selObj.src,
+                    x: selObj.transform?.x || 0,
+                    y: selObj.transform?.y || 0,
+                    width: selObj.transform?.width || 320,
+                    height: selObj.transform?.height || 320,
+                  }
+                : null;
+              openImageTraceModal({
+                initialImage,
+                artboard: activeArt,
+                activeLayerId: activeLayer?.id || null,
+                onInsertVectorObjects: (objs, opts = {}) => {
+                  let next = cloneDeep(getActiveDoc());
+                  const layer = next.layers?.find((l) => l.id === next.activeLayerId) || next.layers?.[0];
+                  const artId = next.activeArtboardId || next.artboards?.[0]?.id || 'ab_1';
+                  const lyrId = layer?.id || 'layer_1';
+                  let insertSlot = layer ? layer.objectIds.length : 0;
+
+                  if (opts.replaceSourceId && next.objects?.[opts.replaceSourceId]) {
+                    const srcObj = next.objects[opts.replaceSourceId];
+                    const srcLayer = next.layers?.find((l) => l.id === srcObj.layerId) || layer;
+                    const idx = srcLayer ? srcLayer.objectIds.indexOf(opts.replaceSourceId) : -1;
+                    if (idx >= 0) {
+                      srcLayer.objectIds.splice(idx, 1);
+                      insertSlot = idx;
+                    }
+                    delete next.objects[opts.replaceSourceId];
+                  }
+
+                  const newIds = [];
+                  objs.forEach((o, i) => {
+                    next.objects[o.id] = { ...o, artboardId: artId, layerId: lyrId };
+                    if (layer) layer.objectIds.splice(insertSlot + i, 0, o.id);
+                    newIds.push(o.id);
+                  });
+                  if (opts.groupOutput && newIds.length > 1) {
+                    const grouped = groupObjects(next, newIds, `Vetor: ${opts.sourceName || 'Imagem'}`);
+                    next = grouped.nextDoc;
+                    selectedIds = grouped.groupId ? [grouped.groupId] : newIds;
+                  } else {
+                    selectedIds = newIds;
+                  }
+                  commitDoc(next, 'Vetorizar imagem (Image Trace)');
+                  notify(
+                    opts.replaceSourceId
+                      ? `Imagem substituída por ${objs.length} forma(s) vetorial(is)!`
+                      : `${objs.length} forma(s) vetorizada(s)!`,
+                    'success'
+                  );
+                },
+                onInsertReferenceImage: ({ id, src, width, height, x, y }) => {
+                  const next = cloneDeep(getActiveDoc());
+                  const layer = next.layers?.find((l) => l.id === next.activeLayerId) || next.layers?.[0];
+                  const artId = next.activeArtboardId || next.artboards?.[0]?.id || 'ab_1';
+                  next.objects[id] = {
+                    id,
+                    kind: 'image',
+                    name: 'Referência (Template)',
+                    artboardId: artId,
+                    layerId: layer?.id || 'layer_1',
+                    visible: true,
+                    locked: true,
+                    opacity: 0.4,
+                    blendMode: 'normal',
+                    parentId: null,
+                    src,
+                    crop: { x: 0, y: 0, width: 1, height: 1 },
+                    transform: { x: x ?? 40, y: y ?? 40, width, height, rotation: 0, skewX: 0, skewY: 0, flipX: false, flipY: false, pivotX: 0.5, pivotY: 0.5 },
+                    fill: { type: 'none' },
+                    stroke: { width: 0 },
+                    effects: [],
+                  };
+                  if (layer) layer.objectIds.unshift(id);
+                  activeTool = 'pen';
+                  commitDoc(next, 'Inserir camada de referência');
+                  notify('Imagem inserida como camada de referência — use a Caneta!', 'info');
+                },
+                onNotify: notify,
+              });
+            }),
             buildMenuItem('Biblioteca de Ativos...', () => openAssetLibraryModal({
               getDoc: getActiveDoc,
               getSelectedIds: () => selectedIds,
@@ -4290,6 +4503,16 @@ function bootstrapStudio() {
                 next.layers?.[0]?.objectIds.push(copy.id);
                 selectedIds = [copy.id];
                 commitDoc(next, `Inserir ativo "${asset.name}"`);
+              },
+              onNotify: notify,
+            })),
+            buildMenuItem('Símbolos SVG...', () => openSymbolsModal({
+              doc: getActiveDoc(),
+              selectedIds: [...selectedIds],
+              onCommitDoc: (nextDoc, label) => commitDoc(nextDoc, label),
+              onSelectIds: (ids) => {
+                selectedIds = Array.isArray(ids) ? [...ids] : [];
+                syncAllViews();
               },
               onNotify: notify,
             })),
@@ -4439,6 +4662,16 @@ function bootstrapStudio() {
               },
               onNotify: notify,
             })),
+            buildMenuItem('Símbolos SVG...', () => openSymbolsModal({
+              doc: getActiveDoc(),
+              selectedIds: [...selectedIds],
+              onCommitDoc: (nextDoc, label) => commitDoc(nextDoc, label),
+              onSelectIds: (ids) => {
+                selectedIds = Array.isArray(ids) ? [...ids] : [];
+                syncAllViews();
+              },
+              onNotify: notify,
+            })),
             buildMenuItem('Recolorir Arte (Antes/Depois)...', () => openRecolorArtworkModal({
               getDoc: getActiveDoc,
               getSelectedIds: () => selectedIds,
@@ -4460,6 +4693,7 @@ function bootstrapStudio() {
               onNotify: notify,
             })),
             buildMenuItem('Objetos no Caminho...', () => activateObjectsOnPathTool()),
+            buildMenuItem('Simetria / Espelho...', () => activateSymmetryTool()),
             buildMenuItem('Importar PDF / EPS Vetorial...', () => {
               const inp = document.createElement('input');
               inp.type = 'file';
@@ -4487,46 +4721,95 @@ function bootstrapStudio() {
               };
               inp.click();
             }),
-            buildMenuItem('Rastrear Imagem (Image Trace)...', () => openImageTraceModal({
-              onInsertVectorObjects: (objs) => {
-                const next = cloneDeep(getActiveDoc());
-                const layer = next.layers?.[0];
-                const newIds = [];
-                objs.forEach((o) => {
-                  next.objects[o.id] = o;
-                  if (layer) layer.objectIds.push(o.id);
-                  newIds.push(o.id);
-                });
-                selectedIds = newIds;
-                commitDoc(next, 'Vetorizar imagem (Image Trace)');
-                notify(`${objs.length} forma(s) vetorizada(s)!`, 'success');
-              },
-              onInsertReferenceImage: ({ id, src, width, height }) => {
-                const next = cloneDeep(getActiveDoc());
-                const layer = next.layers?.[0];
-                next.objects[id] = {
-                  id,
-                  kind: 'image',
-                  name: 'Referência (Template)',
-                  visible: true,
-                  locked: true,
-                  opacity: 0.4,
-                  blendMode: 'normal',
-                  parentId: null,
-                  src,
-                  crop: { x: 0, y: 0, width: 1, height: 1 },
-                  transform: { x: 40, y: 40, width, height, rotation: 0, skewX: 0, skewY: 0, flipX: false, flipY: false, pivotX: 0.5, pivotY: 0.5 },
-                  fill: { type: 'none' },
-                  stroke: { width: 0 },
-                  effects: [],
-                };
-                if (layer) layer.objectIds.unshift(id);
-                activeTool = 'pen';
-                commitDoc(next, 'Inserir camada de referência');
-                notify('Imagem inserida como camada de referência — use a Caneta!', 'info');
-              },
-              onNotify: notify,
-            })),
+            buildMenuItem('Rastrear Imagem (Image Trace)...', () => {
+              const curDoc = getActiveDoc();
+              const activeArt = curDoc.artboards?.find((a) => a.id === curDoc.activeArtboardId) || curDoc.artboards?.[0] || null;
+              const activeLayer = curDoc.layers?.find((l) => l.id === curDoc.activeLayerId) || curDoc.layers?.[0] || null;
+              const selObj = selectedIds.length === 1 ? curDoc.objects?.[selectedIds[0]] : null;
+              const initialImage = selObj && selObj.kind === 'image' && selObj.src
+                ? {
+                    id: selObj.id,
+                    name: selObj.name || 'Imagem selecionada',
+                    src: selObj.src,
+                    x: selObj.transform?.x || 0,
+                    y: selObj.transform?.y || 0,
+                    width: selObj.transform?.width || 320,
+                    height: selObj.transform?.height || 320,
+                  }
+                : null;
+              openImageTraceModal({
+                initialImage,
+                artboard: activeArt,
+                activeLayerId: activeLayer?.id || null,
+                onInsertVectorObjects: (objs, opts = {}) => {
+                  let next = cloneDeep(getActiveDoc());
+                  const layer = next.layers?.find((l) => l.id === next.activeLayerId) || next.layers?.[0];
+                  const artId = next.activeArtboardId || next.artboards?.[0]?.id || 'ab_1';
+                  const lyrId = layer?.id || 'layer_1';
+                  let insertSlot = layer ? layer.objectIds.length : 0;
+
+                  if (opts.replaceSourceId && next.objects?.[opts.replaceSourceId]) {
+                    const srcObj = next.objects[opts.replaceSourceId];
+                    const srcLayer = next.layers?.find((l) => l.id === srcObj.layerId) || layer;
+                    const idx = srcLayer ? srcLayer.objectIds.indexOf(opts.replaceSourceId) : -1;
+                    if (idx >= 0) {
+                      srcLayer.objectIds.splice(idx, 1);
+                      insertSlot = idx;
+                    }
+                    delete next.objects[opts.replaceSourceId];
+                  }
+
+                  const newIds = [];
+                  objs.forEach((o, i) => {
+                    next.objects[o.id] = { ...o, artboardId: artId, layerId: lyrId };
+                    if (layer) layer.objectIds.splice(insertSlot + i, 0, o.id);
+                    newIds.push(o.id);
+                  });
+                  if (opts.groupOutput && newIds.length > 1) {
+                    const grouped = groupObjects(next, newIds, `Vetor: ${opts.sourceName || 'Imagem'}`);
+                    next = grouped.nextDoc;
+                    selectedIds = grouped.groupId ? [grouped.groupId] : newIds;
+                  } else {
+                    selectedIds = newIds;
+                  }
+                  commitDoc(next, 'Vetorizar imagem (Image Trace)');
+                  notify(
+                    opts.replaceSourceId
+                      ? `Imagem substituída por ${objs.length} forma(s) vetorial(is)!`
+                      : `${objs.length} forma(s) vetorizada(s)!`,
+                    'success'
+                  );
+                },
+                onInsertReferenceImage: ({ id, src, width, height, x, y }) => {
+                  const next = cloneDeep(getActiveDoc());
+                  const layer = next.layers?.find((l) => l.id === next.activeLayerId) || next.layers?.[0];
+                  const artId = next.activeArtboardId || next.artboards?.[0]?.id || 'ab_1';
+                  next.objects[id] = {
+                    id,
+                    kind: 'image',
+                    name: 'Referência (Template)',
+                    artboardId: artId,
+                    layerId: layer?.id || 'layer_1',
+                    visible: true,
+                    locked: true,
+                    opacity: 0.4,
+                    blendMode: 'normal',
+                    parentId: null,
+                    src,
+                    crop: { x: 0, y: 0, width: 1, height: 1 },
+                    transform: { x: x ?? 40, y: y ?? 40, width, height, rotation: 0, skewX: 0, skewY: 0, flipX: false, flipY: false, pivotX: 0.5, pivotY: 0.5 },
+                    fill: { type: 'none' },
+                    stroke: { width: 0 },
+                    effects: [],
+                  };
+                  if (layer) layer.objectIds.unshift(id);
+                  activeTool = 'pen';
+                  commitDoc(next, 'Inserir camada de referência');
+                  notify('Imagem inserida como camada de referência — use a Caneta!', 'info');
+                },
+                onNotify: notify,
+              });
+            }),
             buildMenuItem('Borracha (Shift+E)', () => { activeTool = 'pathEraser'; openMenu = null; syncAllViews(); }),
             buildMenuItem('Live Paint (Balde de Regiões)', () => {
               activeTool = 'livePaint';
@@ -5034,6 +5317,10 @@ function bootstrapStudio() {
               oopPathId = null;
               resetObjectsOnPathPopover();
             }
+            if (activeTool === 'symmetry' && t.id !== 'symmetry') {
+              symmetryActiveHandle = null;
+              svgCanvas.setSymmetrySnapGuides([], []);
+            }
             if (activeTool === 'envelopeDistort' && t.id !== 'envelopeDistort') {
               envelopePreview = null;
               envelopeKey = '';
@@ -5063,6 +5350,9 @@ function bootstrapStudio() {
               refreshBlendPreview(true);
             } else if (t.id === 'objectsOnPath') {
               activateObjectsOnPathTool();
+              return;
+            } else if (t.id === 'symmetry') {
+              activateSymmetryTool();
               return;
             } else if (t.id === 'envelopeDistort') {
               refreshEnvelopePreview(true);
@@ -5593,6 +5883,61 @@ function bootstrapStudio() {
             const curDoc = getActiveDoc();
             refreshOopPreview(false);
             const { sourceIds, pathId } = resolveOopSourcesAndPath(curDoc);
+            const activeArtId = curDoc?.activeArtboardId || curDoc?.artboards?.[0]?.id || null;
+            const selSet = new Set(selectedIds);
+            const labelOf = (obj) => {
+              if (!obj) return 'Objeto';
+              if (obj.name && String(obj.name).trim()) return String(obj.name).trim();
+              if (obj.kind === 'shape') return obj.shapeKind ? `Forma (${obj.shapeKind})` : 'Forma';
+              if (obj.kind === 'path') return 'Caminho';
+              return obj.kind || 'Objeto';
+            };
+            const colorOf = (obj) => {
+              if (obj?.fill?.type === 'solid' && obj.fill.color) return obj.fill.color;
+              if (obj?.stroke?.color && (obj.stroke.width || 0) > 0) return obj.stroke.color;
+              return '#38bdf8';
+            };
+            const pathCandidates = [];
+            if (curDoc?.objects) {
+              const seen = new Set();
+              const pushCand = (obj, inSel) => {
+                if (!obj || seen.has(obj.id)) return;
+                if (obj.id === oopEditingGroupId) return;
+                if (obj.oopInstanceMeta?.groupId === oopEditingGroupId && oopEditingGroupId) return;
+                if (!canUseAsTargetPath(obj)) return;
+                seen.add(obj.id);
+                pathCandidates.push({
+                  id: obj.id,
+                  name: labelOf(obj),
+                  kind: obj.kind,
+                  shapeKind: obj.shapeKind || '',
+                  inSelection: inSel,
+                  colorHint: colorOf(obj),
+                });
+              };
+              selectedIds.forEach((id) => pushCand(curDoc.objects[id], true));
+              if (pathId && curDoc.objects[pathId]) pushCand(curDoc.objects[pathId], selSet.has(pathId));
+              Object.values(curDoc.objects).forEach((o) => {
+                if (activeArtId && o.artboardId && o.artboardId !== activeArtId) return;
+                pushCand(o, selSet.has(o.id));
+              });
+            }
+            const sourceObjects = sourceIds
+              .map((id) => curDoc?.objects?.[id])
+              .filter(Boolean)
+              .map((o) => ({ id: o.id, name: labelOf(o) }));
+
+            const selectHostPath = (newId) => {
+              const d = getActiveDoc();
+              const obj = d?.objects?.[newId];
+              if (!obj || !canUseAsTargetPath(obj)) return;
+              oopPathId = newId;
+              refreshOopPreview(true);
+              syncCanvasAndPanels();
+              renderNodeContextBar();
+              notify(`Objeto guia definido: ${labelOf(obj)}.`, 'info');
+            };
+
             return buildObjectsOnPathContextBar({
               activeTool,
               config: oopConfig,
@@ -5600,6 +5945,8 @@ function bootstrapStudio() {
               selectedCount: selectedIds.length,
               pathId,
               sourceIds,
+              pathCandidates,
+              sourceObjects,
               editingGroupId: oopEditingGroupId,
               isMobile: device === 'mobile',
               onUpdateConfig: (patch) => {
@@ -5608,25 +5955,24 @@ function bootstrapStudio() {
                 syncCanvasAndPanels();
                 renderNodeContextBar();
               },
+              onSelectPath: selectHostPath,
               onSetPathMode: () => {
-                const d = getActiveDoc();
-                if (!d) return;
-                const cand = [...selectedIds].reverse().find((id) => canUseAsTargetPath(d.objects?.[id]));
-                if (cand) {
-                  oopPathId = cand;
-                  refreshOopPreview(true);
-                  syncCanvasAndPanels();
-                  renderNodeContextBar();
-                  notify('Caminho de destino definido.', 'info');
-                } else {
+                const cyclePool = pathCandidates.filter((c) => c.inSelection).length >= 2
+                  ? pathCandidates.filter((c) => c.inSelection)
+                  : pathCandidates;
+                if (cyclePool.length === 0) {
                   notify('Selecione um caminho ou forma vetorial para usar como guia.', 'warning');
+                  return;
                 }
+                const curIdx = cyclePool.findIndex((c) => c.id === pathId);
+                const nextCand = cyclePool[(curIdx + 1) % cyclePool.length];
+                if (nextCand) selectHostPath(nextCand.id);
               },
               onApply: () => {
                 const d = getActiveDoc();
                 if (!d) return;
                 if (oopEditingGroupId && d.objects?.[oopEditingGroupId]?.objectsOnPathMeta?.live) {
-                  const nextDoc = updateObjectsOnPathInDoc(d, oopEditingGroupId, oopConfig);
+                  const nextDoc = updateObjectsOnPathInDoc(d, oopEditingGroupId, oopConfig, { pathId });
                   commitDoc(nextDoc, 'Atualizar Objetos no Caminho');
                   selectedIds = [oopEditingGroupId];
                   oopPreview = null;
@@ -6466,6 +6812,7 @@ function bootstrapStudio() {
     const histState = getHistory(doc).getState();
 
     if (mobileSheet === 'camadas' || mobileSheet === 'historico') {
+      sheetBody.classList.add('is-dock-sheet');
       mobileSheetDock.update({
         activeTab: mobileSheet,
         doc,
@@ -6568,6 +6915,7 @@ function bootstrapStudio() {
         ['Construtor de Formas', 'shapeBuilder', () => { activeTool = 'shapeBuilder'; mobileSheet = null; refreshShapeBuilderAnalysis(true); syncAllViews(); }],
         ['Cota Técnica (Dimension)', 'dimension', () => { activeTool = 'dimension'; mobileSheet = null; dimensionStepHint = 'Toque no 1º ponto'; syncAllViews(); }],
         ['Objetos no Caminho', 'objectsOnPath', () => { mobileSheet = null; activateObjectsOnPathTool(); }],
+        ['Simetria / Espelho', 'symmetry', () => { mobileSheet = null; activateSymmetryTool(); }],
         ['Mesclar / Transição', 'blend', () => { activeTool = 'blend'; mobileSheet = null; refreshBlendPreview(true); syncAllViews(); }],
         ['Envelope Distort', 'envelopeDistort', () => { activeTool = 'envelopeDistort'; mobileSheet = null; refreshEnvelopePreview(true); syncAllViews(); }],
         ['Iluminação 2D', 'light2d', () => { activeTool = 'light2d'; mobileSheet = null; syncAllViews(); }],
@@ -6730,7 +7078,9 @@ function bootstrapStudio() {
       artboardConfig,
       dimensionConfig,
       oopPreview,
+      symmetryActiveHandle,
     });
+    renderSymmetryBottomBar();
     renderTopbar();
     syncSelectionDial();
   }
@@ -6790,8 +7140,10 @@ function bootstrapStudio() {
       compassConfig,
       dimensionConfig,
       oopPreview,
+      symmetryActiveHandle,
       artboardConfig,
     });
+    renderSymmetryBottomBar();
 
     propertiesPanel.update({
       doc,
@@ -6945,7 +7297,7 @@ function bootstrapStudio() {
     bottomDock.el
   );
 
-  canvasHost.append(svgCanvas.el, ocPanelHost, pfPanelHost, knifeConfirmHost, selectionDialCtrl.el, mobileTextPillHost, rectFabHost, propsFloatingHost);
+  canvasHost.append(svgCanvas.el, ocPanelHost, pfPanelHost, knifeConfirmHost, selectionDialCtrl.el, mobileTextPillHost, rectFabHost, propsFloatingHost, symBottomBarHost);
   centerCol.append(canvasHost, resizerY, dockHost);
   workspace.append(railHost, leftLayersHost, centerCol, resizerX, inspectorHost);
   shell.append(svgInput, imgInput, vidInput, topbarHost, workspace, mobileBarHost, mobileSheetHost, toastEl, toolToastEl);
@@ -7114,7 +7466,7 @@ function bootstrapStudio() {
     }
 
     if (pinchBlockedUntilZero) return;
-    if (activeTool !== 'pathEraser' && activeTool !== 'livePaint' && activeTool !== 'widthTool') return;
+    if (activeTool !== 'pathEraser' && activeTool !== 'livePaint' && activeTool !== 'widthTool' && activeTool !== 'symmetry') return;
     if (e.pointerType === 'mouse' && e.button !== 0) return;
 
     const pt = clientToWorld(e.clientX, e.clientY);
@@ -7261,6 +7613,55 @@ function bootstrapStudio() {
       try { svgCanvas.el.setPointerCapture(e.pointerId); } catch {}
       return;
     }
+
+    if (activeTool === 'symmetry') {
+      const curDoc = getActiveDoc();
+      if (!curDoc || curDoc.symmetrySession?.phase !== 'positioning') return;
+      const sym = normalizeSymmetrySession(curDoc.symmetrySession, curDoc);
+      const axis = getActiveSymmetryAxis(curDoc);
+      const handles = getSymmetryHandlesWorld(axis, zoom);
+      const z = Math.max(0.15, Number(zoom) || 1);
+      const isTouch = device === 'mobile' || e.pointerType === 'touch';
+      const handleHitR = (isTouch ? 26 : 16) / z;
+      const lineHitR = (isTouch ? 22 : 12) / z;
+
+      const dRotPos = sym.mode === 'custom' ? Math.hypot(pt.x - handles.rotPos.x, pt.y - handles.rotPos.y) : Infinity;
+      const dRotNeg = sym.mode === 'custom' ? Math.hypot(pt.x - handles.rotNeg.x, pt.y - handles.rotNeg.y) : Infinity;
+      const dCenter = Math.hypot(pt.x - handles.center.x, pt.y - handles.center.y);
+      const dLine = distanceToAxis(pt, axis);
+
+      let subKind = null;
+      let hitHandle = null;
+      if (dRotPos <= handleHitR) {
+        subKind = 'rotate';
+        hitHandle = 'rotPos';
+      } else if (dRotNeg <= handleHitR) {
+        subKind = 'rotate';
+        hitHandle = 'rotNeg';
+      } else if (dCenter <= handleHitR || dLine <= lineHitR) {
+        subKind = 'move';
+        hitHandle = 'move';
+      }
+
+      if (subKind) {
+        e.preventDefault();
+        symmetryActiveHandle = hitHandle;
+        toolGesture = {
+          kind: 'symmetry',
+          subKind,
+          hitHandle,
+          pointerId: e.pointerId,
+          startPt: pt,
+          startAxisX: axis.x,
+          startAxisY: axis.y,
+          startNormal: { x: axis.nx, y: axis.ny },
+        };
+        svgCanvas.update({ symmetryActiveHandle });
+        svgCanvas.refreshGuidesLayer();
+        try { svgCanvas.el.setPointerCapture(e.pointerId); } catch {}
+      }
+      return;
+    }
   }, true);
 
   svgCanvas.el.addEventListener('pointermove', (e) => {
@@ -7298,6 +7699,26 @@ function bootstrapStudio() {
           widthToolHoverPt = null;
         }
         syncWidthToolOverlay();
+      } else if (activeTool === 'symmetry' && e.pointerType !== 'touch') {
+        const curDoc = getActiveDoc();
+        if (curDoc?.symmetrySession?.phase === 'positioning') {
+          const pt = clientToWorld(e.clientX, e.clientY);
+          const sym = normalizeSymmetrySession(curDoc.symmetrySession, curDoc);
+          const axis = getActiveSymmetryAxis(curDoc);
+          const handles = getSymmetryHandlesWorld(axis, zoom);
+          const z = Math.max(0.15, Number(zoom) || 1);
+          const handleHitR = 16 / z;
+          const lineHitR = 11 / z;
+          let nextH = null;
+          if (sym.mode === 'custom' && Math.hypot(pt.x - handles.rotPos.x, pt.y - handles.rotPos.y) <= handleHitR) nextH = 'rotPos';
+          else if (sym.mode === 'custom' && Math.hypot(pt.x - handles.rotNeg.x, pt.y - handles.rotNeg.y) <= handleHitR) nextH = 'rotNeg';
+          else if (Math.hypot(pt.x - handles.center.x, pt.y - handles.center.y) <= handleHitR || distanceToAxis(pt, axis) <= lineHitR) nextH = 'move';
+          if (nextH !== symmetryActiveHandle) {
+            symmetryActiveHandle = nextH;
+            svgCanvas.update({ symmetryActiveHandle });
+            svgCanvas.refreshGuidesLayer();
+          }
+        }
       }
       return;
     }
@@ -7406,6 +7827,33 @@ function bootstrapStudio() {
           readOut: ah ? { pt: ah.center, text } : null,
         });
       }
+    } else if (toolGesture.kind === 'symmetry') {
+      const curDoc = getActiveDoc();
+      if (!curDoc) return;
+      const sym = normalizeSymmetrySession(curDoc.symmetrySession, curDoc);
+      if (toolGesture.subKind === 'move') {
+        const rawX = toolGesture.startAxisX + (rawPt.x - toolGesture.startPt.x);
+        const rawY = toolGesture.startAxisY + (rawPt.y - toolGesture.startPt.y);
+        const snapRes = computeSymmetryAxisPositionSnap(curDoc, rawX, rawY, sym, {
+          zoom,
+          isTouchLayout: device !== 'desktop',
+          forceBypass: e.altKey,
+          shiftLockNormal: e.shiftKey ? toolGesture.startNormal : null,
+          startX: toolGesture.startAxisX,
+          startY: toolGesture.startAxisY,
+        });
+        svgCanvas.setSymmetrySnapGuides(snapRes.guides, snapRes.indicators);
+        updateDocSymmetrySession({ axisX: snapRes.x, axisY: snapRes.y }, { liveOnly: true });
+      } else if (toolGesture.subKind === 'rotate') {
+        const dx = rawPt.x - toolGesture.startAxisX;
+        const dy = rawPt.y - toolGesture.startAxisY;
+        if (Math.hypot(dx, dy) > 4) {
+          const rawDeg = (Math.atan2(dy, dx) * 180) / Math.PI;
+          const rotSnap = computeSymmetryAxisAngleSnap(curDoc, rawDeg, sym, { forceSnap: e.shiftKey });
+          svgCanvas.setSymmetrySnapGuides([], []);
+          updateDocSymmetrySession({ mode: 'custom', angleDeg: rotSnap.angleDeg }, { liveOnly: true });
+        }
+      }
     }
   }, true);
 
@@ -7461,6 +7909,12 @@ function bootstrapStudio() {
       } else {
         syncWidthToolOverlay();
       }
+    } else if (g.kind === 'symmetry') {
+      symmetryActiveHandle = null;
+      svgCanvas.setSymmetrySnapGuides([], []);
+      svgCanvas.update({ symmetryActiveHandle });
+      svgCanvas.refreshGuidesLayer();
+      renderSymmetryBottomBar();
     }
   };
 
@@ -7543,6 +7997,8 @@ function bootstrapStudio() {
       mobileSheet = null;
       syncLayoutShell();
       syncCanvasAndPanels();
+    } else if (symBottomBarHost.childElementCount > 0) {
+      syncSymmetryBarLayout();
     }
   });
   if (window.visualViewport) {
@@ -7649,6 +8105,16 @@ function bootstrapStudio() {
       blendDocRef = null;
       activeTool = 'select';
       syncAllViews();
+      return;
+    }
+    if (activeTool === 'symmetry' && e.key === 'Enter') {
+      e.preventDefault();
+      confirmSymmetryAxis();
+      return;
+    }
+    if (activeTool === 'symmetry' && e.key === 'Escape') {
+      e.preventDefault();
+      exitSymmetrySession();
       return;
     }
     if (activeTool === 'envelopeDistort' && e.key === 'Enter') {
@@ -8080,6 +8546,12 @@ function bootstrapStudio() {
       return;
     }
 
+    if (e.key.toLowerCase() === 'y' && e.shiftKey && !mod && !e.altKey) {
+      e.preventDefault();
+      activateSymmetryTool();
+      return;
+    }
+
     const mapped = SHORTCUT_TO_TOOL[e.key.toLowerCase()];
     if (mapped && !mod && !e.shiftKey && !e.altKey) {
       if (textEdit && mapped !== 'text') {
@@ -8107,6 +8579,10 @@ function bootstrapStudio() {
         blendPreview = null;
         blendKey = '';
         blendDocRef = null;
+      }
+      if (activeTool === 'symmetry' && mapped !== 'symmetry') {
+        symmetryActiveHandle = null;
+        svgCanvas.setSymmetrySnapGuides([], []);
       }
       if (activeTool === 'envelopeDistort' && mapped !== 'envelopeDistort') {
         envelopePreview = null;

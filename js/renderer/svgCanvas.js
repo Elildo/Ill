@@ -42,6 +42,17 @@ import {
   projectPointOntoSpineArc,
 } from '../geometry/blendEngine.js';
 import {
+  attachLiveSymmetryPair,
+  computeLivePartnerTransformEntries,
+  getActiveSymmetryAxis,
+  getSymmetryHandlesWorld,
+  getSymmetryReflectionSvgTransform,
+  isLiveSymmetryDrawingActive,
+  isSymmetryVisible,
+  normalizeSymmetrySession,
+  syncLiveSymmetryPairsInDoc,
+} from '../geometry/symmetryEngine.js';
+import {
   ENVELOPE_DEFAULT_CONFIG,
   canObjectBeEnveloped,
   createDefaultCornerPoints,
@@ -229,6 +240,7 @@ export function createSvgCanvas(callbacks) {
     compassConfig: { ...DEFAULT_COMPASS_CONFIG },
     dimensionConfig: { ...DEFAULT_DIMENSION_TOOL_CONFIG },
     oopPreview: null,
+    symmetryActiveHandle: null,
     artboardConfig: { ...DEFAULT_ARTBOARD_CONFIG },
   };
 
@@ -256,6 +268,7 @@ export function createSvgCanvas(callbacks) {
     'livePaint',
     'widthTool',
     'dimension',
+    'symmetry',
   ]);
 
   let drag = { kind: 'none' };
@@ -287,6 +300,11 @@ export function createSvgCanvas(callbacks) {
   let penDraggingHandle = false;
   let penRepositionLast = false;
   let penSegmentDragActive = false;
+  let pendingPenTouch = null;
+  let penPreGestureSnapshot = null;
+  let pinchCooldownUntil = 0;
+  let wheelZoomUntil = 0;
+  let pinchUsedInSequence = false;
   let pencilCursorWorld = null;
   let cachedContoursDoc = null;
   let cachedContoursList = [];
@@ -2297,7 +2315,83 @@ export function createSvgCanvas(callbacks) {
     penFlipArc = false;
   }
 
+  function savePenGestureSnapshot() {
+    penPreGestureSnapshot = {
+      anchors: cloneDeep(penAnchors),
+      cursor: penCursor ? { ...penCursor } : null,
+      hoverContourHit: penHoverContourHit ? cloneDeep(penHoverContourHit) : null,
+      hoverVertexBridge: penHoverVertexBridge ? cloneDeep(penHoverVertexBridge) : null,
+      flipArc: penFlipArc,
+    };
+  }
+
+  function restorePenGestureSnapshot() {
+    if (!penPreGestureSnapshot) return false;
+    penAnchors = penPreGestureSnapshot.anchors;
+    penCursor = penPreGestureSnapshot.cursor;
+    penHoverContourHit = penPreGestureSnapshot.hoverContourHit;
+    penHoverVertexBridge = penPreGestureSnapshot.hoverVertexBridge;
+    penFlipArc = penPreGestureSnapshot.flipArc;
+    penPreGestureSnapshot = null;
+    callbacks.onPenStateChange?.(penAnchors.length);
+    renderFloatingBanners();
+    return true;
+  }
+
+  function executePenPointPlacement(worldPt, toolId, ev, { isTouchTap = false } = {}) {
+    const pCfg = resolvePenConfig(state.doc, toolId);
+    const refPrev = penAnchors.length > 0 ? penAnchors[penAnchors.length - 1] : null;
+    const { pt, hit, vertexBridge } = resolvePenPointWithAdaptation(state.doc, worldPt, pCfg, refPrev, state.zoom, ev);
+    penHoverContourHit = hit;
+    penHoverVertexBridge = vertexBridge;
+    renderSnapGuides();
+
+    if (pCfg.effectiveDrawMode === 'singleSegment') {
+      if (penAnchors.length === 0) {
+        appendPenPointOrTrace(pt, hit, pCfg, vertexBridge);
+        penCursor = pt;
+        penSegmentDragActive = !isTouchTap;
+        penDraggingHandle = false;
+        penRepositionLast = false;
+        callbacks.onPenStateChange?.(penAnchors.length);
+        renderFloatingBanners();
+        renderPreviewAndOverlays();
+      } else {
+        appendPenPointOrTrace(pt, hit, pCfg, vertexBridge);
+        penSegmentDragActive = false;
+        penPreGestureSnapshot = null;
+        finalizePenPath(false);
+      }
+      return;
+    }
+
+    if (penAnchors.length >= 3) {
+      const first = penAnchors[0];
+      if (Math.hypot(pt.x - first.x, pt.y - first.y) < 14 / state.zoom) {
+        penPreGestureSnapshot = null;
+        finalizePenPath(true);
+        return;
+      }
+    }
+    appendPenPointOrTrace(pt, hit, pCfg, vertexBridge);
+    if (isTouchTap) {
+      penDraggingHandle = false;
+      penRepositionLast = false;
+    } else if (pCfg.isSegmentOnly) {
+      penDraggingHandle = false;
+      penRepositionLast = !pCfg.adaptToCurves;
+    } else {
+      penDraggingHandle = true;
+      penRepositionLast = false;
+    }
+    callbacks.onPenStateChange?.(penAnchors.length);
+    renderFloatingBanners();
+    renderPreviewAndOverlays();
+  }
+
   function finalizePenPath(closed) {
+    pendingPenTouch = null;
+    penPreGestureSnapshot = null;
     if (penAnchors.length < 2) {
       penAnchors = [];
       penHoverContourHit = null;
@@ -2370,6 +2464,9 @@ export function createSvgCanvas(callbacks) {
     next.objects[newPath.id] = newPath;
     const layer = next.layers.find((l) => l.id === next.activeLayerId) ?? next.layers[0];
     if (layer) layer.objectIds.push(newPath.id);
+    if (isLiveSymmetryDrawingActive(next)) {
+      attachLiveSymmetryPair(next, newPath.id);
+    }
     penAnchors = [];
     penCursor = null;
     penHoverContourHit = null;
@@ -2406,6 +2503,8 @@ export function createSvgCanvas(callbacks) {
     penDraggingHandle = false;
     penRepositionLast = false;
     penSegmentDragActive = false;
+    pendingPenTouch = null;
+    penPreGestureSnapshot = null;
     callbacks.onPenStateChange?.(penAnchors.length);
     renderFloatingBanners();
     renderPreviewAndOverlays();
@@ -2420,6 +2519,8 @@ export function createSvgCanvas(callbacks) {
     penDraggingHandle = false;
     penRepositionLast = false;
     penSegmentDragActive = false;
+    pendingPenTouch = null;
+    penPreGestureSnapshot = null;
     snapIndicators = [];
     renderSnapGuides();
     callbacks.onPenStateChange?.(0);
@@ -3195,6 +3296,11 @@ export function createSvgCanvas(callbacks) {
     penDraggingHandle = false;
     penRepositionLast = false;
     penSegmentDragActive = false;
+    pendingPenTouch = null;
+    restorePenGestureSnapshot();
+    if (active.kind === 'pencil') {
+      pencilCursorWorld = null;
+    }
     if (active.kind === 'knifeFree' || active.kind === 'knifeStraight') {
       knifeActiveStroke = [];
     }
@@ -3226,6 +3332,7 @@ export function createSvgCanvas(callbacks) {
     if (activePointers.size >= 2) {
       e.stopPropagation();
       e.preventDefault();
+      pinchUsedInSequence = true;
       abortActiveDragForPinch();
       ignoreSinglePointerUntilZero = true;
       if (activePointers.size === 2) {
@@ -3566,53 +3673,36 @@ export function createSvgCanvas(callbacks) {
     }
 
     if (isPenToolActive(tool)) {
-      const pCfg = resolvePenConfig(state.doc, tool);
-      const refPrev = penAnchors.length > 0 ? penAnchors[penAnchors.length - 1] : null;
-      const { pt, hit, vertexBridge } = resolvePenPointWithAdaptation(state.doc, world, pCfg, refPrev, state.zoom, e);
-      penHoverContourHit = hit;
-      penHoverVertexBridge = vertexBridge;
-      renderSnapGuides();
-
-      if (pCfg.effectiveDrawMode === 'singleSegment') {
-        if (penAnchors.length === 0) {
-          appendPenPointOrTrace(pt, hit, pCfg, vertexBridge);
-          penCursor = pt;
-          penSegmentDragActive = true;
-          penDraggingHandle = false;
-          penRepositionLast = false;
-          callbacks.onPenStateChange?.(penAnchors.length);
-          renderFloatingBanners();
-          renderPreviewAndOverlays();
-        } else {
-          appendPenPointOrTrace(pt, hit, pCfg, vertexBridge);
-          penSegmentDragActive = false;
-          finalizePenPath(false);
-        }
+      const now = performance.now();
+      if (now < wheelZoomUntil) return;
+      if (e.pointerType === 'touch') {
+        if (now < pinchCooldownUntil) return;
+        // Defer placing the anchor until either a clean single-finger release
+        // or a confirmed single-finger drag, so 2-finger pinch-to-zoom never drops stray points.
+        pendingPenTouch = {
+          pointerId: e.pointerId,
+          toolId: tool,
+          startClient: { x: e.clientX, y: e.clientY },
+          startWorld: world,
+          ev: {
+            shiftKey: Boolean(e.shiftKey),
+            altKey: Boolean(e.altKey),
+            ctrlKey: Boolean(e.ctrlKey),
+            metaKey: Boolean(e.metaKey),
+          },
+        };
+        penCursor = world;
+        renderPreviewAndOverlays();
         return;
       }
-
-      if (penAnchors.length >= 3) {
-        const first = penAnchors[0];
-        if (Math.hypot(pt.x - first.x, pt.y - first.y) < 14 / state.zoom) {
-          finalizePenPath(true);
-          return;
-        }
-      }
-      appendPenPointOrTrace(pt, hit, pCfg, vertexBridge);
-      if (pCfg.isSegmentOnly) {
-        penDraggingHandle = false;
-        penRepositionLast = !pCfg.adaptToCurves;
-      } else {
-        penDraggingHandle = true;
-        penRepositionLast = false;
-      }
-      callbacks.onPenStateChange?.(penAnchors.length);
-      renderFloatingBanners();
-      renderPreviewAndOverlays();
+      savePenGestureSnapshot();
+      executePenPointPlacement(world, tool, e, { isTouchTap: false });
       return;
     }
 
     if (tool === 'pencil') {
+      const now = performance.now();
+      if (now < wheelZoomUntil || (e.pointerType === 'touch' && now < pinchCooldownUntil)) return;
       const brushMode = state.doc.pencilBrushMode || 'free';
       let pt = world;
       if (brushMode === 'free') {
@@ -4373,6 +4463,22 @@ export function createSvgCanvas(callbacks) {
     }
 
     if (isPenToolActive() && drag.kind === 'none') {
+      if (pendingPenTouch) {
+        const distPx = Math.hypot(ev.clientX - pendingPenTouch.startClient.x, ev.clientY - pendingPenTouch.startClient.y);
+        const pendingCfg = resolvePenConfig(state.doc, pendingPenTouch.toolId);
+        const wouldFinalizeSingle = pendingCfg.effectiveDrawMode === 'singleSegment' && penAnchors.length >= 1;
+        const wouldClosePath = penAnchors.length >= 3 && Math.hypot(pendingPenTouch.startWorld.x - penAnchors[0].x, pendingPenTouch.startWorld.y - penAnchors[0].y) < 14 / state.zoom;
+        if (!wouldFinalizeSingle && !wouldClosePath && activePointers.size === 1 && !ignoreSinglePointerUntilZero && distPx >= 10 && performance.now() >= wheelZoomUntil) {
+          const p = pendingPenTouch;
+          pendingPenTouch = null;
+          savePenGestureSnapshot();
+          executePenPointPlacement(p.startWorld, p.toolId, p.ev, { isTouchTap: false });
+        } else {
+          penCursor = world;
+          renderPreviewAndOverlays();
+          return;
+        }
+      }
       const pCfg = resolvePenConfig(state.doc, state.activeTool);
       const refAnchor = penRepositionLast && penAnchors.length >= 2
         ? penAnchors[penAnchors.length - 2]
@@ -5533,6 +5639,7 @@ export function createSvgCanvas(callbacks) {
     }
 
     if (activePointers.size >= 2 && pinchStart) {
+      pendingPenTouch = null;
       const pts = Array.from(activePointers.values());
       const ptsSvg = pts.map((p) => clientToSvgScreen(p.x, p.y));
       const nextVp = computePinchTransform(pinchStart, ptsSvg);
@@ -5557,7 +5664,7 @@ export function createSvgCanvas(callbacks) {
     const shouldProcessMultipointMove =
       state.activeTool === 'knife' && state.knifeConfig?.drawMode === 'multipoint' && knifeActiveStroke.length >= 1;
     const isTouchPointer = state.isTouchLayout || e.pointerType === 'touch';
-    const shouldProcessPenMove = isPenToolActive() && (penAnchors.length > 0 || penDraggingHandle || penRepositionLast || penSegmentDragActive || !isTouchPointer);
+    const shouldProcessPenMove = isPenToolActive() && (penAnchors.length > 0 || penDraggingHandle || penRepositionLast || penSegmentDragActive || Boolean(pendingPenTouch) || !isTouchPointer);
     const shouldProcessEyedropperHover = state.activeTool === 'eyedropper' && !isTouchPointer;
     const shouldProcessPencilHover = state.activeTool === 'pencil' && !isTouchPointer;
     const shouldProcessGlassHeatHover = state.activeTool === 'glassHeat' && !isTouchPointer;
@@ -5616,6 +5723,7 @@ export function createSvgCanvas(callbacks) {
     if (postProcessObj) {
       postProcessObj(next);
     }
+    syncLiveSymmetryPairsInDoc(baseDoc, next, state.selectedIds);
     cancelProceduralRefinement();
     cancelLiveSelectionOverridesRaf();
     cancelLgLightRefresh();
@@ -5633,8 +5741,13 @@ export function createSvgCanvas(callbacks) {
     releasePointer(e);
 
     if (ignoreSinglePointerUntilZero) {
+      pendingPenTouch = null;
       if (activePointers.size === 0) {
         ignoreSinglePointerUntilZero = false;
+        if (pinchUsedInSequence) {
+          pinchCooldownUntil = performance.now() + 260;
+          pinchUsedInSequence = false;
+        }
       }
       if (rafId !== null) {
         window.cancelAnimationFrame(rafId);
@@ -5655,16 +5768,31 @@ export function createSvgCanvas(callbacks) {
       processDragFrame(ev);
     }
 
+    if (isPenToolActive() && pendingPenTouch && pendingPenTouch.pointerId === e.pointerId) {
+      const pending = pendingPenTouch;
+      pendingPenTouch = null;
+      const now = performance.now();
+      if (activePointers.size === 0 && !pinchUsedInSequence && now >= pinchCooldownUntil && now >= wheelZoomUntil) {
+        savePenGestureSnapshot();
+        executePenPointPlacement(pending.startWorld, pending.toolId, pending.ev, { isTouchTap: true });
+        penPreGestureSnapshot = null;
+      }
+      return;
+    }
+
     if (isPenToolActive() && penDraggingHandle) {
       penDraggingHandle = false;
+      penPreGestureSnapshot = null;
       return;
     }
     if (isPenToolActive() && penRepositionLast) {
       penRepositionLast = false;
+      penPreGestureSnapshot = null;
       return;
     }
     if (isPenToolActive() && penSegmentDragActive) {
       penSegmentDragActive = false;
+      penPreGestureSnapshot = null;
       if (penAnchors.length === 1 && penCursor && Math.hypot(penCursor.x - penAnchors[0].x, penCursor.y - penAnchors[0].y) >= 6 / state.zoom) {
         const pCfg = resolvePenConfig(state.doc, state.activeTool);
         appendPenPointOrTrace(penCursor, penHoverContourHit, pCfg, penHoverVertexBridge);
@@ -6175,6 +6303,9 @@ export function createSvgCanvas(callbacks) {
       next.objects[shape.id] = shape;
       const layer = next.layers.find((l) => l.id === next.activeLayerId) ?? next.layers[0];
       if (layer) layer.objectIds.push(shape.id);
+      if (isLiveSymmetryDrawingActive(next)) {
+        attachLiveSymmetryPair(next, shape.id);
+      }
       callbacks.onCommitDoc(next, `Criar ${shape.name}`);
       callbacks.onSelectIds([shape.id]);
     } else if (finishedDrag.kind === 'drawArtboard') {
@@ -6218,30 +6349,14 @@ export function createSvgCanvas(callbacks) {
       const built = buildVectorResultFromBrushSession(sessionRes);
       if (built && built.subpaths && built.subpaths.length > 0) {
         const next = cloneDeep(doc);
-        const activeArt = next.artboards.find((a) => a.id === next.activeArtboardId) ?? next.artboards[0];
-        const cx = activeArt ? activeArt.x + activeArt.width / 2 : 0;
-        const cy = activeArt ? activeArt.y + activeArt.height / 2 : 0;
-
-        const subpathVariants = [built.subpaths];
-        if (doc.symmetryMode === 'horizontal' || doc.symmetryMode === 'quad') {
-          subpathVariants.push(mirrorBrushSubpaths(built.subpaths, cx, cy, true, false));
-        }
-        if (doc.symmetryMode === 'vertical' || doc.symmetryMode === 'quad') {
-          subpathVariants.push(mirrorBrushSubpaths(built.subpaths, cx, cy, false, true));
-        }
-        if (doc.symmetryMode === 'quad') {
-          subpathVariants.push(mirrorBrushSubpaths(built.subpaths, cx, cy, true, true));
-        }
-
         const layer = next.layers.find((l) => l.id === next.activeLayerId) ?? next.layers[0];
-        const createdIds = [];
-        subpathVariants.forEach((spList, idx) => {
-          const isStroke = built.kind === 'stroke';
+        const isStroke = built.kind === 'stroke';
+        const createStrokeObj = (spList, objName) => {
           const pathObj = createCompoundPathObject(
             spList,
             next.activeArtboardId,
             next.activeLayerId,
-            idx === 0 ? built.label : `${built.label} Simétrico ${idx}`,
+            objName,
             isStroke
               ? {
                   closed: false,
@@ -6263,8 +6378,33 @@ export function createSvgCanvas(callbacks) {
           }
           next.objects[pathObj.id] = pathObj;
           if (layer) layer.objectIds.push(pathObj.id);
-          createdIds.push(pathObj.id);
-        });
+          return pathObj;
+        };
+
+        const createdIds = [];
+        if (isLiveSymmetryDrawingActive(next)) {
+          const primaryObj = createStrokeObj(built.subpaths, built.label);
+          createdIds.push(primaryObj.id);
+          attachLiveSymmetryPair(next, primaryObj.id);
+        } else {
+          const activeArt = next.artboards.find((a) => a.id === next.activeArtboardId) ?? next.artboards[0];
+          const cx = activeArt ? activeArt.x + activeArt.width / 2 : 0;
+          const cy = activeArt ? activeArt.y + activeArt.height / 2 : 0;
+          const subpathVariants = [built.subpaths];
+          if (doc.symmetryMode === 'horizontal' || doc.symmetryMode === 'quad') {
+            subpathVariants.push(mirrorBrushSubpaths(built.subpaths, cx, cy, true, false));
+          }
+          if (doc.symmetryMode === 'vertical' || doc.symmetryMode === 'quad') {
+            subpathVariants.push(mirrorBrushSubpaths(built.subpaths, cx, cy, false, true));
+          }
+          if (doc.symmetryMode === 'quad') {
+            subpathVariants.push(mirrorBrushSubpaths(built.subpaths, cx, cy, true, true));
+          }
+          subpathVariants.forEach((spList, idx) => {
+            const pObj = createStrokeObj(spList, idx === 0 ? built.label : `${built.label} Simétrico ${idx}`);
+            createdIds.push(pObj.id);
+          });
+        }
         callbacks.onCommitDoc(next, built.label);
         callbacks.onSelectIds(createdIds);
       }
@@ -6359,7 +6499,13 @@ export function createSvgCanvas(callbacks) {
   const handlePointerCancel = (e) => {
     activePointers.delete(e.pointerId);
     if (activePointers.size < 2) pinchStart = null;
-    if (activePointers.size === 0) ignoreSinglePointerUntilZero = false;
+    if (activePointers.size === 0) {
+      ignoreSinglePointerUntilZero = false;
+      if (pinchUsedInSequence) {
+        pinchCooldownUntil = performance.now() + 260;
+        pinchUsedInSequence = false;
+      }
+    }
     releasePointer(e);
 
     if (rafId !== null) {
@@ -6387,6 +6533,8 @@ export function createSvgCanvas(callbacks) {
     penDraggingHandle = false;
     penRepositionLast = false;
     penSegmentDragActive = false;
+    pendingPenTouch = null;
+    restorePenGestureSnapshot();
 
     if (cancelled.kind === 'knifeFree' || cancelled.kind === 'knifeStraight') {
       knifeActiveStroke = [];
@@ -6405,9 +6553,12 @@ export function createSvgCanvas(callbacks) {
     activePointers.clear();
     pinchStart = null;
     ignoreSinglePointerUntilZero = false;
+    pinchUsedInSequence = false;
     penDraggingHandle = false;
     penRepositionLast = false;
     penSegmentDragActive = false;
+    pendingPenTouch = null;
+    restorePenGestureSnapshot();
     if (rafId !== null) {
       window.cancelAnimationFrame(rafId);
       rafId = null;
@@ -6465,6 +6616,8 @@ export function createSvgCanvas(callbacks) {
   root.addEventListener('wheel', (e) => {
     if (e.ctrlKey || e.metaKey) {
       e.preventDefault();
+      wheelZoomUntil = performance.now() + 200;
+      pendingPenTouch = null;
       callbacks.onInteractionPulse?.('zoom');
       pendingWheelZoomFactor *= e.deltaY < 0 ? 1.12 : 1 / 1.12;
       pendingWheelZoomPt = clientToSvgScreen(e.clientX, e.clientY);
@@ -7492,7 +7645,87 @@ export function createSvgCanvas(callbacks) {
       }
     }
 
-    if (state.activeTool === 'pencil' && doc.symmetryMode !== 'none') {
+    if (isSymmetryVisible(doc)) {
+      const sym = normalizeSymmetrySession(doc.symmetrySession, doc);
+      const axis = getActiveSymmetryAxis(doc);
+      const isPos = sym.phase === 'positioning';
+      const isPaused = sym.phase === 'active' && sym.paused;
+      const accent = isPaused ? '#F59E0B' : '#38BDF8';
+      const span = 22000 / Math.min(1, zoom);
+      const x1 = axis.x - axis.tx * span;
+      const y1 = axis.y - axis.ty * span;
+      const x2 = axis.x + axis.tx * span;
+      const y2 = axis.y + axis.ty * span;
+
+      // Subtle contrast casing so line stays crisp on both light and dark artboards
+      symmetryG.appendChild(svgEl('line', {
+        x1, y1, x2, y2,
+        stroke: isPos ? 'rgba(9, 13, 24, 0.56)' : 'rgba(9, 13, 24, 0.34)',
+        'stroke-width': (isPos ? 4.4 : 2.8) / zoom,
+        'pointer-events': 'none',
+      }));
+      // Primary dividing line
+      symmetryG.appendChild(svgEl('line', {
+        x1, y1, x2, y2,
+        stroke: accent,
+        'stroke-width': (isPos ? 2.1 : 1.45) / zoom,
+        'stroke-dasharray': isPos ? `${10 / zoom} ${5 / zoom}` : isPaused ? `${5 / zoom} ${7 / zoom}` : `${8 / zoom} ${5 / zoom}`,
+        opacity: isPos ? 0.96 : isPaused ? 0.55 : 0.72,
+        'pointer-events': 'none',
+      }));
+
+      // Center grip & free-angle handles shown ONLY during Phase 1 (positioning)
+      if (isPos) {
+        const handles = getSymmetryHandlesWorld(axis, zoom);
+        const activeH = state.symmetryActiveHandle || null;
+        const moveAct = activeH === 'move';
+        if (sym.mode === 'custom') {
+          symmetryG.appendChild(svgEl('line', {
+            x1: handles.rotNeg.x, y1: handles.rotNeg.y,
+            x2: handles.rotPos.x, y2: handles.rotPos.y,
+            stroke: accent, 'stroke-width': 2.4 / zoom, opacity: 0.9, 'pointer-events': 'none',
+          }));
+          [['rotNeg', handles.rotNeg], ['rotPos', handles.rotPos]].forEach(([key, pt]) => {
+            const act = activeH === key;
+            symmetryG.appendChild(svgEl('circle', {
+              cx: pt.x, cy: pt.y, r: (act ? 12 : 9.5) / zoom,
+              fill: act ? 'rgba(56, 189, 248, 0.28)' : 'rgba(15, 23, 42, 0.55)',
+              'pointer-events': 'none',
+            }));
+            symmetryG.appendChild(svgEl('circle', {
+              cx: pt.x, cy: pt.y, r: (act ? 7.5 : 6.2) / zoom,
+              fill: act ? accent : '#0F172A',
+              stroke: '#FFFFFF', 'stroke-width': 1.8 / zoom,
+              'pointer-events': 'none',
+            }));
+          });
+        }
+        // Center draggable move handle
+        symmetryG.appendChild(svgEl('circle', {
+          cx: handles.center.x, cy: handles.center.y, r: (moveAct ? 17 : 13.5) / zoom,
+          fill: moveAct ? 'rgba(56, 189, 248, 0.28)' : 'rgba(15, 23, 42, 0.55)',
+          'pointer-events': 'none',
+        }));
+        symmetryG.appendChild(svgEl('circle', {
+          cx: handles.center.x, cy: handles.center.y, r: (moveAct ? 10.5 : 9) / zoom,
+          fill: moveAct ? accent : '#0F172A',
+          stroke: accent, 'stroke-width': 2 / zoom,
+          'pointer-events': 'none',
+        }));
+        const cr = 4.2 / zoom;
+        const cc = moveAct ? '#0F172A' : '#FFFFFF';
+        symmetryG.appendChild(svgEl('line', {
+          x1: handles.center.x - cr, y1: handles.center.y,
+          x2: handles.center.x + cr, y2: handles.center.y,
+          stroke: cc, 'stroke-width': 1.6 / zoom, 'stroke-linecap': 'round', 'pointer-events': 'none',
+        }));
+        symmetryG.appendChild(svgEl('line', {
+          x1: handles.center.x, y1: handles.center.y - cr,
+          x2: handles.center.x, y2: handles.center.y + cr,
+          stroke: cc, 'stroke-width': 1.6 / zoom, 'stroke-linecap': 'round', 'pointer-events': 'none',
+        }));
+      }
+    } else if (state.activeTool === 'pencil' && doc.symmetryMode !== 'none') {
       const cx = activeArt.x + activeArt.width / 2;
       const cy = activeArt.y + activeArt.height / 2;
       if (doc.symmetryMode === 'horizontal' || doc.symmetryMode === 'quad') {
@@ -9331,6 +9564,51 @@ export function createSvgCanvas(callbacks) {
           }
         }
       }
+      // Real-time mirrored shape preview while drawing in active Symmetry Mode
+      if (drag.kind === 'drawShape' && isLiveSymmetryDrawingActive(state.doc)) {
+        const axis = getActiveSymmetryAxis(state.doc);
+        const mG = svgEl('g', {
+          transform: getSymmetryReflectionSvgTransform(axis),
+          opacity: 0.85,
+          'pointer-events': 'none',
+        });
+        if (drag.shapeKind === 'line') {
+          mG.appendChild(svgEl('line', {
+            x1: drag.startWorld.x,
+            y1: drag.startWorld.y,
+            x2: drag.currentWorld.x,
+            y2: drag.currentWorld.y,
+            stroke: '#38BDF8',
+            'stroke-width': 2 / zoom,
+            'stroke-linecap': 'round',
+          }));
+        } else {
+          const sx = drag.startWorld.x;
+          const sy = drag.startWorld.y;
+          const cx = drag.currentWorld.x;
+          const cy = drag.currentWorld.y;
+          let pw = Math.abs(cx - sx);
+          let ph = Math.abs(cy - sy);
+          if (drag.shapeKind === 'circle' || drag.shiftKey) {
+            const sz = Math.max(pw, ph);
+            pw = sz; ph = sz;
+          }
+          const px = cx < sx ? sx - pw : sx;
+          const py = cy < sy ? sy - ph : sy;
+          if (drag.shapeKind === 'ellipse' || drag.shapeKind === 'circle') {
+            mG.appendChild(svgEl('ellipse', {
+              cx: px + pw / 2, cy: py + ph / 2, rx: pw / 2, ry: ph / 2,
+              fill: 'rgba(56,189,248,0.18)', stroke: '#38BDF8', 'stroke-width': 1.5 / zoom,
+            }));
+          } else {
+            mG.appendChild(svgEl('rect', {
+              x: px, y: py, width: pw, height: ph,
+              fill: 'rgba(56,189,248,0.18)', stroke: '#38BDF8', 'stroke-width': 1.5 / zoom,
+            }));
+          }
+        }
+        previewG.appendChild(mG);
+      }
     }
 
     if (state.activeTool === 'pencil') {
@@ -9425,6 +9703,54 @@ export function createSvgCanvas(callbacks) {
               opacity: 0.9,
             })
           );
+        }
+
+        // Real-time mirrored stroke preview for ALL brush/pencil modes in active Symmetry Mode
+        if (isLiveSymmetryDrawingActive(state.doc)) {
+          const axis = getActiveSymmetryAxis(state.doc);
+          const mStrokeG = svgEl('g', {
+            transform: getSymmetryReflectionSvgTransform(axis),
+            opacity: 0.88,
+            'pointer-events': 'none',
+          });
+          if (gs.mode === 'calligraphy' && gs.strokePoints.length >= 1) {
+            const liveCalAnchors = buildCalligraphyOutlineAnchors(gs.strokePoints, cfg);
+            const liveD = anchorsToSvgPath(liveCalAnchors, true);
+            if (liveD) {
+              mStrokeG.appendChild(svgEl('path', {
+                d: liveD, fill: brushColor, 'fill-opacity': 0.72, stroke: '#38BDF8', 'stroke-width': 0.9 / zoom,
+              }));
+            }
+          } else if (gs.mode === 'bristle') {
+            const liveSubs = buildBristleSubpaths(gs.bristles, cfg);
+            if (liveSubs.length > 0) {
+              mStrokeG.appendChild(svgEl('path', {
+                d: subpathsToSvgPath(liveSubs), fill: brushColor, 'fill-opacity': 0.78,
+              }));
+            } else {
+              gs.bristles.forEach((b) => {
+                if (b.points.length > 1) {
+                  mStrokeG.appendChild(svgEl('polyline', {
+                    points: b.points.map((p) => `${p.x},${p.y}`).join(' '),
+                    fill: 'none', stroke: brushColor, 'stroke-width': 1.5 / zoom, 'stroke-linecap': 'round', opacity: 0.78,
+                  }));
+                }
+              });
+            }
+          } else if (gs.strokePoints.length > 1) {
+            mStrokeG.appendChild(svgEl('polyline', {
+              points: gs.strokePoints.map((p) => `${p.x},${p.y}`).join(' '),
+              fill: 'none',
+              stroke: brushColor,
+              'stroke-width': Math.max(0.8, Number(cfg.strokeWidth) || 3),
+              'stroke-linecap': 'round',
+              'stroke-linejoin': 'round',
+              opacity: 0.85,
+            }));
+          }
+          if (mStrokeG.childNodes.length > 0) {
+            pBg.appendChild(mStrokeG);
+          }
         }
 
         // 2. Live tool mechanism guides (circle, tether, rope cord, nib reticle, bristles)
@@ -9833,6 +10159,14 @@ export function createSvgCanvas(callbacks) {
       });
       if (pg.childNodes.length > 0) {
         previewG.appendChild(pg);
+        if (isLiveSymmetryDrawingActive(state.doc)) {
+          const axis = getActiveSymmetryAxis(state.doc);
+          const mPenG = pg.cloneNode(true);
+          mPenG.setAttribute('transform', getSymmetryReflectionSvgTransform(axis));
+          mPenG.setAttribute('opacity', '0.82');
+          mPenG.setAttribute('pointer-events', 'none');
+          previewG.appendChild(mPenG);
+        }
       }
     }
 
@@ -10666,6 +11000,57 @@ export function createSvgCanvas(callbacks) {
       previewG.appendChild(oG);
     }
 
+    // Live twin object preview during move / resize / rotate / skew / vertex editing
+    if (drag.kind !== 'none' && (liveTransforms.size > 0 || liveObjects.size > 0) && state.doc?.objects) {
+      const { outTransforms, outObjects } = computeLivePartnerTransformEntries(state.doc, liveTransforms, liveObjects);
+      if (outTransforms.size > 0 || outObjects.size > 0) {
+        const twinG = svgEl('g', { 'pointer-events': 'none', opacity: 0.85 });
+        outTransforms.forEach((tr, pid) => {
+          const obj = outObjects.get(pid) || state.doc.objects[pid];
+          if (!obj) return;
+          if (obj.kind === 'path') {
+            const subs = getSubpaths(obj);
+            if (subs.length > 0) {
+              const worldSubs = subs.map((sp) => ({
+                closed: sp.closed,
+                anchors: sp.anchors.map((a) => ({
+                  x: tr.x + a.x,
+                  y: tr.y + a.y,
+                  inHandle: a.inHandle ? { x: tr.x + a.inHandle.x, y: tr.y + a.inHandle.y } : null,
+                  outHandle: a.outHandle ? { x: tr.x + a.outHandle.x, y: tr.y + a.outHandle.y } : null,
+                })),
+              }));
+              twinG.appendChild(svgEl('path', {
+                d: subpathsToSvgPath(worldSubs),
+                fill: obj.fill?.type === 'none' ? 'none' : (obj.fill?.color || '#38BDF8'),
+                'fill-opacity': 0.35,
+                stroke: '#38BDF8',
+                'stroke-width': 1.6 / zoom,
+                'stroke-dasharray': `${5 / zoom} ${3 / zoom}`,
+              }));
+              return;
+            }
+          }
+          const w = Number(tr.width) || 0;
+          const h = Number(tr.height) || 0;
+          const px = w * (Number.isFinite(Number(tr.pivotX)) ? Number(tr.pivotX) : 0.5);
+          const py = h * (Number.isFinite(Number(tr.pivotY)) ? Number(tr.pivotY) : 0.5);
+          const gItem = svgEl('g', {
+            transform: `translate(${tr.x.toFixed(2)}, ${tr.y.toFixed(2)}) rotate(${(Number(tr.rotation) || 0).toFixed(2)}, ${px.toFixed(2)}, ${py.toFixed(2)})`,
+          });
+          gItem.appendChild(svgEl('rect', {
+            x: 0, y: 0, width: Math.max(1, w), height: Math.max(1, h),
+            fill: 'rgba(56, 189, 248, 0.16)',
+            stroke: '#38BDF8',
+            'stroke-width': 1.5 / zoom,
+            'stroke-dasharray': `${5 / zoom} ${3 / zoom}`,
+          }));
+          twinG.appendChild(gItem);
+        });
+        previewG.appendChild(twinG);
+      }
+    }
+
     if (state.activeTool === 'blend' && state.blendPreview?.ok) {
       const blG = svgEl('g', { 'pointer-events': 'none' });
       (state.blendPreview.items || []).forEach((it) => {
@@ -11257,6 +11642,8 @@ export function createSvgCanvas(callbacks) {
       penDraggingHandle = false;
       penRepositionLast = false;
       penSegmentDragActive = false;
+      pendingPenTouch = null;
+      penPreGestureSnapshot = null;
       callbacks.onPenStateChange?.(0);
     }
     if (state.activeTool === 'eyedropper' && state.doc) {
@@ -11336,6 +11723,15 @@ export function createSvgCanvas(callbacks) {
     },
     setWidthToolOverlay: (nextOverlay) => {
       widthToolOverlay = nextOverlay || null;
+      renderPreviewAndOverlays();
+    },
+    setSymmetrySnapGuides: (guides, indicators = []) => {
+      snapGuides = Array.isArray(guides) ? guides : [];
+      snapIndicators = Array.isArray(indicators) ? indicators : [];
+      renderSnapGuides();
+    },
+    refreshGuidesLayer: () => {
+      renderGridAndSymmetry();
       renderPreviewAndOverlays();
     },
     cancelDimensionPending: () => {

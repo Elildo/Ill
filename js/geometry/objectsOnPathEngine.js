@@ -1065,7 +1065,7 @@ export function createObjectsOnPathInDoc(doc, sourceObjectIds, pathId, rawConfig
 /**
  * Updates parameters of an existing Objects on Path group and regenerates linked instances.
  */
-export function updateObjectsOnPathInDoc(doc, groupId, configPatch = {}) {
+export function updateObjectsOnPathInDoc(doc, groupId, configPatch = {}, options = {}) {
   const grp = doc?.objects?.[groupId];
   if (!grp?.objectsOnPathMeta?.live) return doc;
   const nextDoc = cloneDeep(doc);
@@ -1074,6 +1074,29 @@ export function updateObjectsOnPathInDoc(doc, groupId, configPatch = {}) {
   const nextCfg = mergeOopConfig(meta.config, configPatch);
   meta.config = nextCfg;
   meta.associative = nextCfg.associative !== false;
+
+  // Optionally switch the host path object that groups/hosts the others
+  const requestedPathId = options?.pathId && typeof options.pathId === 'string' ? options.pathId : null;
+  if (requestedPathId && requestedPathId !== meta.pathId) {
+    const newPathObj = nextDoc.objects[requestedPathId];
+    if (canUseAsTargetPath(newPathObj)) {
+      const oldPathId = meta.pathId;
+      meta.pathId = requestedPathId;
+      // Avoid distributing the host path onto itself
+      if (Array.isArray(options?.sourceObjectIds)) {
+        meta.sourceObjectIds = options.sourceObjectIds.filter((sid) => sid && sid !== requestedPathId && nextDoc.objects[sid]);
+      } else {
+        const nextSources = (meta.sourceObjectIds || []).filter((sid) => sid !== requestedPathId);
+        // If old path isn't in sources and the user swapped host directly, keep existing sources cleanly
+        if (nextSources.length === 0 && oldPathId && canDistributeOnPath(nextDoc.objects[oldPathId])) {
+          nextSources.push(oldPathId);
+        }
+        meta.sourceObjectIds = nextSources;
+      }
+    }
+  } else if (Array.isArray(options?.sourceObjectIds)) {
+    meta.sourceObjectIds = options.sourceObjectIds.filter((sid) => sid && sid !== meta.pathId && nextDoc.objects[sid]);
+  }
 
   // Toggle source visibility if hideSources changed
   if (configPatch?.appearance?.hideSources !== undefined) {

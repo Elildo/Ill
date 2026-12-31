@@ -1,5 +1,6 @@
 import { el } from '../core/dom.js';
 import { cloneDeep } from '../core/objectManager.js';
+import { mountSanitizedSvg } from '../core/safeSvg.js';
 import {
   countSymbolInstances,
   createSymbolMasterFromSelection,
@@ -70,7 +71,7 @@ export function openSymbolsModal(options) {
         border: '1px solid var(--border-subtle)',
       },
     });
-    thumbWrap.innerHTML = renderSymbolThumbnailSvg(sym, currentDoc, 96);
+    mountSanitizedSvg(thumbWrap, renderSymbolThumbnailSvg(sym, currentDoc, 96));
 
     const nameInput = el('input', {
       type: 'text',
@@ -275,7 +276,7 @@ export function openSymbolsModal(options) {
           borderRadius: '6px',
         },
       });
-      thumb.innerHTML = renderSymbolThumbnailSvg(sym, currentDoc, 56);
+      mountSanitizedSvg(thumb, renderSymbolThumbnailSvg(sym, currentDoc, 56));
 
       const card = el('div', {
         className: 'studio-card',

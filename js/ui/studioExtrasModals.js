@@ -252,6 +252,7 @@ export function openGraphicStylesModal({ getDoc, getSelectedIds, onApplyStyle, o
   const gridHost = el('div', {
     style: { display: 'grid', gridTemplateColumns: 'repeat(auto-fill, minmax(136px, 1fr))', gap: '10px' },
   });
+  let renamingStyleId = null;
 
   function renderPreviewBg(style) {
     const f = style.fill;
@@ -307,32 +308,61 @@ export function openGraphicStylesModal({ getDoc, getSelectedIds, onApplyStyle, o
           },
         }),
         el('div', { style: { display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '4px' } }, [
-          el('span', { style: { fontSize: '11.5px', fontWeight: '600', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' } }, st.name),
-          ...(!st.builtIn
+          ...(renamingStyleId === st.id
             ? [
-                el('button', {
-                  className: 'node-ctx-btn',
-                  style: { padding: '2px 5px', fontSize: '10px' },
-                  title: 'Renomear',
-                  onClick: () => {
-                    const nextName = window.prompt('Novo nome do estilo:', st.name);
-                    if (nextName) {
+                (() => {
+                  const inp = el('input', {
+                    type: 'text',
+                    className: 'studio-input',
+                    value: st.name,
+                    style: { height: '24px', fontSize: '11px', padding: '0 6px', flex: '1', minWidth: '0' },
+                    'aria-label': 'Novo nome do estilo',
+                  });
+                  const commit = () => {
+                    const nextName = inp.value.trim();
+                    renamingStyleId = null;
+                    if (nextName && nextName !== st.name) {
                       renameGraphicStyle(st.id, nextName);
-                      renderList();
                     }
-                  },
-                }, '✎'),
-                el('button', {
-                  className: 'node-ctx-btn',
-                  style: { padding: '2px 5px', fontSize: '10px' },
-                  title: 'Excluir',
-                  onClick: () => {
-                    deleteGraphicStyle(st.id);
                     renderList();
-                  },
-                }, [icon('trash', 11)]),
+                  };
+                  inp.addEventListener('keydown', (e) => {
+                    if (e.key === 'Enter') { e.preventDefault(); commit(); }
+                    else if (e.key === 'Escape') { e.preventDefault(); renamingStyleId = null; renderList(); }
+                  });
+                  setTimeout(() => { inp.focus(); inp.select(); }, 0);
+                  return el('div', { style: { display: 'flex', alignItems: 'center', gap: '3px', width: '100%' } }, [
+                    inp,
+                    el('button', { className: 'node-ctx-btn', style: { padding: '2px 5px', fontSize: '10px' }, title: 'Salvar nome', onClick: commit }, [icon('check', 11)]),
+                    el('button', { className: 'node-ctx-btn', style: { padding: '2px 5px', fontSize: '10px' }, title: 'Cancelar', onClick: () => { renamingStyleId = null; renderList(); } }, [icon('close', 11)]),
+                  ]);
+                })(),
               ]
-            : [el('span', { style: { fontSize: '9.5px', opacity: '0.6' } }, 'Padrão')]),
+            : [
+                el('span', { style: { fontSize: '11.5px', fontWeight: '600', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' } }, st.name),
+                ...(!st.builtIn
+                  ? [
+                      el('button', {
+                        className: 'node-ctx-btn',
+                        style: { padding: '2px 5px', fontSize: '10px' },
+                        title: 'Renomear',
+                        onClick: () => {
+                          renamingStyleId = st.id;
+                          renderList();
+                        },
+                      }, '✎'),
+                      el('button', {
+                        className: 'node-ctx-btn',
+                        style: { padding: '2px 5px', fontSize: '10px' },
+                        title: 'Excluir',
+                        onClick: () => {
+                          deleteGraphicStyle(st.id);
+                          renderList();
+                        },
+                      }, [icon('trash', 11)]),
+                    ]
+                  : [el('span', { style: { fontSize: '9.5px', opacity: '0.6' } }, 'Padrão')]),
+              ]),
         ]),
       ]));
     });
@@ -545,6 +575,7 @@ export function openNamedVersionsModal({ historyManager, getDoc, onRestoreDoc, o
   });
 
   const listHost = el('div', { style: { display: 'flex', flexDirection: 'column', gap: '8px' } });
+  let renamingVersionId = null;
 
   function renderVersions() {
     const versions = historyManager?.listVersions?.(docId) || [];
@@ -567,7 +598,39 @@ export function openNamedVersionsModal({ historyManager, getDoc, onRestoreDoc, o
         },
       }, [
         el('div', { style: { minWidth: '0', flex: '1' } }, [
-          el('div', { style: { fontSize: '12.5px', fontWeight: '600', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' } }, `${v.name}${v.kind === 'auto' ? ' (auto)' : ''}`),
+          ...(renamingVersionId === v.id
+            ? [
+                (() => {
+                  const inp = el('input', {
+                    type: 'text',
+                    className: 'studio-input',
+                    value: v.name,
+                    style: { height: '26px', fontSize: '12px', padding: '0 8px', width: '100%' },
+                    'aria-label': 'Novo nome da versão',
+                  });
+                  const commit = () => {
+                    const nextName = inp.value.trim();
+                    renamingVersionId = null;
+                    if (nextName && nextName !== v.name) {
+                      historyManager.renameVersion(docId, v.id, nextName);
+                    }
+                    renderVersions();
+                  };
+                  inp.addEventListener('keydown', (e) => {
+                    if (e.key === 'Enter') { e.preventDefault(); commit(); }
+                    else if (e.key === 'Escape') { e.preventDefault(); renamingVersionId = null; renderVersions(); }
+                  });
+                  setTimeout(() => { inp.focus(); inp.select(); }, 0);
+                  return el('div', { style: { display: 'flex', alignItems: 'center', gap: '4px' } }, [
+                    inp,
+                    el('button', { className: 'node-ctx-btn', style: { fontSize: '11px', padding: '3px 6px' }, title: 'Salvar nome', onClick: commit }, [icon('check', 12)]),
+                    el('button', { className: 'node-ctx-btn', style: { fontSize: '11px', padding: '3px 6px' }, title: 'Cancelar', onClick: () => { renamingVersionId = null; renderVersions(); } }, [icon('close', 12)]),
+                  ]);
+                })(),
+              ]
+            : [
+                el('div', { style: { fontSize: '12.5px', fontWeight: '600', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' } }, `${v.name}${v.kind === 'auto' ? ' (auto)' : ''}`),
+              ]),
           el('div', { style: { fontSize: '10.5px', color: 'var(--text-secondary)' } }, new Date(v.timestamp).toLocaleString('pt-BR')),
         ]),
         el('div', { style: { display: 'flex', gap: '4px', flexShrink: '0' } }, [
@@ -589,11 +652,8 @@ export function openNamedVersionsModal({ historyManager, getDoc, onRestoreDoc, o
             style: { fontSize: '11px', padding: '3px 6px' },
             title: 'Renomear',
             onClick: () => {
-              const nextName = window.prompt('Novo nome da versão:', v.name);
-              if (nextName) {
-                historyManager.renameVersion(docId, v.id, nextName);
-                renderVersions();
-              }
+              renamingVersionId = v.id;
+              renderVersions();
             },
           }, '✎'),
           el('button', {
