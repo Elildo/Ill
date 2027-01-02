@@ -16,15 +16,18 @@ export function buildSelectionContextBar(ctx) {
     canLiquidGlass = false,
     isLiquidGlassActive = false,
     canIdentifyColors = false,
+    canFindSimilar = false,
     canPathfinder = false,
     canCreateMask = false,
     isMaskGroup = false,
+    selectionCount = 0,
     isMobile = false,
     onToggleProp,
     onClearProps,
     onOpenConvert3d,
     onToggleLiquidGlass,
     onOpenIdentifyColors,
+    onFindSimilar,
     onOpenPathfinder,
     onMaskAction,
   } = ctx;
@@ -47,7 +50,7 @@ export function buildSelectionContextBar(ctx) {
 
   bar.appendChild(el('span', { className: 'node-ctx-sep' }));
 
-  SELECTION_DIAL_PROPS.forEach((prop) => {
+  SELECTION_DIAL_PROPS.filter((prop) => !prop.minSelection || selectionCount >= prop.minSelection).forEach((prop) => {
     const isChecked = checkedSet.has(prop.id);
     const isActive = isChecked && activeProp === prop.id;
 
@@ -105,6 +108,22 @@ export function buildSelectionContextBar(ctx) {
           onClick: () => onOpenIdentifyColors(),
         },
         [icon('palette', 12), el('span', {}, isMobile ? 'Cores' : 'Identificar cor')]
+      )
+    );
+  }
+
+  if (canFindSimilar && onFindSimilar) {
+    bar.appendChild(el('span', { className: 'node-ctx-sep' }));
+    bar.appendChild(
+      el(
+        'button',
+        {
+          className: `node-ctx-btn ${isMobile ? 'touch-target' : ''}`,
+          'data-sel-find-similar': 'true',
+          title: 'Identificar forma com Rede Neural e buscar semelhantes (N)',
+          onClick: () => onFindSimilar(),
+        },
+        [icon('neuralShape', 12), el('span', {}, 'Semelhantes')]
       )
     );
   }

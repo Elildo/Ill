@@ -4,6 +4,166 @@ import { getRunBounds, inspectRangeStyles, isMixed } from './richTextEngine.js';
 import { OPENTYPE_FEATURES, getCachedOpenTypeFeatures } from './fontOutlineEngine.js';
 import { icon } from '../ui/icons.js';
 
+const HL_ALIGN_X_OPTIONS = [
+  ['left', 'Esq', 'Esquerda'],
+  ['center', 'Centro', 'Centro'],
+  ['right', 'Dir', 'Direita'],
+];
+const HL_ALIGN_Y_OPTIONS = [
+  ['top', 'Topo', 'Topo'],
+  ['middle', 'Meio', 'Meio'],
+  ['bottom', 'Baixo', 'Baixo'],
+];
+
+const HL_ALIGN_X_LABEL = { left: 'Esquerda', center: 'Centro', right: 'Direita' };
+const HL_ALIGN_Y_LABEL = { top: 'Topo', middle: 'Meio', bottom: 'Baixo' };
+
+function formatHighlightAlignLabel(ax, ay) {
+  if (isMixed(ax) || isMixed(ay)) return 'Misto';
+  const vx = ax === 'left' || ax === 'right' ? ax : 'center';
+  const vy = ay === 'top' || ay === 'bottom' ? ay : 'middle';
+  if (vx === 'center' && vy === 'middle') return 'Centro';
+  return `${HL_ALIGN_Y_LABEL[vy]} · ${HL_ALIGN_X_LABEL[vx]}`;
+}
+
+export function buildHighlightSettingsControl(vals, onPatch) {
+  const padMixed = isMixed(vals.backgroundPadding);
+  const padVal = padMixed ? 3 : Math.max(0, Math.min(1000, Number(vals.backgroundPadding ?? 3)));
+  const radMixed = isMixed(vals.backgroundRadius);
+  const radVal = radMixed ? 3 : Math.max(0, Math.min(20, Number(vals.backgroundRadius ?? 3)));
+  const axVal = isMixed(vals.backgroundAlignX)
+    ? vals.backgroundAlignX
+    : (vals.backgroundAlignX === 'left' || vals.backgroundAlignX === 'right' ? vals.backgroundAlignX : 'center');
+  const ayVal = isMixed(vals.backgroundAlignY)
+    ? vals.backgroundAlignY
+    : (vals.backgroundAlignY === 'top' || vals.backgroundAlignY === 'bottom' ? vals.backgroundAlignY : 'middle');
+
+  const padNumInput = el('input', {
+    type: 'number',
+    min: '0',
+    max: '1000',
+    step: '1',
+    className: 'studio-input font-mono-num',
+    placeholder: padMixed ? 'Misto' : '3',
+    value: padMixed ? '' : String(padVal),
+    onChange: (ev) => {
+      const next = Math.max(0, Math.min(1000, Number(ev.target.value) || 0));
+      onPatch({ backgroundPadding: next }, 'Margem do destaque');
+    },
+  });
+
+  const padRangeInput = el('input', {
+    type: 'range',
+    min: '0',
+    max: '1000',
+    step: '1',
+    value: String(Math.round(padVal)),
+    style: { width: '100%', accentColor: 'var(--accent-primary)' },
+    title: 'Ajustar margem do destaque (0–1000 px)',
+    onInput: (ev) => {
+      padNumInput.value = ev.target.value;
+    },
+    onChange: (ev) => {
+      const next = Math.max(0, Math.min(1000, Number(ev.target.value) || 0));
+      onPatch({ backgroundPadding: next }, 'Margem do destaque');
+    },
+  });
+
+  const gridEl = el('div', {
+    className: 'rich-hl-align-grid',
+    role: 'group',
+    'aria-label': 'Alinhamento do texto dentro do destaque',
+  });
+
+  for (const [vy, , yTitle] of HL_ALIGN_Y_OPTIONS) {
+    for (const [vx, , xTitle] of HL_ALIGN_X_OPTIONS) {
+      const active = !isMixed(axVal) && !isMixed(ayVal) && axVal === vx && ayVal === vy;
+      const cellTitle = vx === 'center' && vy === 'middle' ? 'Centro' : `${yTitle} · ${xTitle}`;
+      gridEl.appendChild(
+        el(
+          'button',
+          {
+            type: 'button',
+            className: 'rich-hl-align-cell',
+            'data-active': String(active),
+            'data-hl-align': `${vy}-${vx}`,
+            title: cellTitle,
+            'aria-label': `Alinhar texto: ${cellTitle}`,
+            onClick: () =>
+              onPatch(
+                { backgroundAlignX: vx, backgroundAlignY: vy },
+                `Alinhamento do destaque (${cellTitle})`
+              ),
+          },
+          [el('span', { className: 'rich-hl-align-dot' })]
+        )
+      );
+    }
+  }
+
+  const xRow = el('div', { className: 'rich-hl-axis-row', role: 'group', 'aria-label': 'Alinhamento horizontal no destaque' });
+  for (const [vx, shortLbl, fullLbl] of HL_ALIGN_X_OPTIONS) {
+    xRow.appendChild(
+      el(
+        'button',
+        {
+          type: 'button',
+          className: 'rich-hl-axis-btn',
+          'data-active': String(!isMixed(axVal) && axVal === vx),
+          title: `Horizontal: ${fullLbl}`,
+          onClick: () => onPatch({ backgroundAlignX: vx }, `Destaque horizontal (${fullLbl})`),
+        },
+        shortLbl
+      )
+    );
+  }
+
+  const yRow = el('div', { className: 'rich-hl-axis-row', role: 'group', 'aria-label': 'Alinhamento vertical no destaque' });
+  for (const [vy, shortLbl, fullLbl] of HL_ALIGN_Y_OPTIONS) {
+    yRow.appendChild(
+      el(
+        'button',
+        {
+          type: 'button',
+          className: 'rich-hl-axis-btn',
+          'data-active': String(!isMixed(ayVal) && ayVal === vy),
+          title: `Vertical: ${fullLbl}`,
+          onClick: () => onPatch({ backgroundAlignY: vy }, `Destaque vertical (${fullLbl})`),
+        },
+        shortLbl
+      )
+    );
+  }
+
+  return el('div', { className: 'rich-hl-settings' }, [
+    el('div', { className: 'grid-2' }, [
+      el('label', { className: 'field-label' }, ['Pad. destaque (px)', padNumInput]),
+      el('label', { className: 'field-label' }, [
+        'Raio destaque (px)',
+        el('input', {
+          type: 'number',
+          min: '0',
+          max: '20',
+          step: '1',
+          className: 'studio-input font-mono-num',
+          placeholder: radMixed ? 'Misto' : '3',
+          value: radMixed ? '' : String(radVal),
+          onChange: (ev) => onPatch({ backgroundRadius: Math.max(0, Math.min(20, Number(ev.target.value) || 0)) }, 'Arredondamento do destaque'),
+        }),
+      ]),
+    ]),
+    padRangeInput,
+    el('div', { style: { display: 'flex', justifyContent: 'space-between', alignItems: 'center', fontSize: '10.5px', color: 'var(--text-secondary)' } }, [
+      el('span', {}, 'Alinhamento no destaque'),
+      el('span', { style: { fontWeight: '600', color: 'var(--text-primary)' } }, formatHighlightAlignLabel(axVal, ayVal)),
+    ]),
+    el('div', { className: 'rich-hl-align-box' }, [
+      gridEl,
+      el('div', { className: 'rich-hl-align-axes' }, [xRow, yRow]),
+    ]),
+  ]);
+}
+
 export function createRichTextPanelController(callbacks) {
   let subTab = 'caractere'; // 'caractere' | 'avancado' | 'trechos'
 
@@ -344,38 +504,9 @@ export function createRichTextPanelController(callbacks) {
         ])
       );
 
-      // Highlight Padding & Radius when highlight color is set
+      // Highlight Padding (0..1000), Radius & Alignment inside fill when highlight color is set
       if (!bgMixed && vals.backgroundColor) {
-        card.appendChild(
-          el('div', { className: 'grid-2' }, [
-            el('label', { className: 'field-label' }, [
-              'Pad. destaque (px)',
-              el('input', {
-                type: 'number',
-                min: '0',
-                max: '16',
-                step: '1',
-                className: 'studio-input font-mono-num',
-                placeholder: isMixed(vals.backgroundPadding) ? 'Misto' : '3',
-                value: isMixed(vals.backgroundPadding) ? '' : String(vals.backgroundPadding ?? 3),
-                onChange: (ev) => applyPatch({ backgroundPadding: Math.max(0, Math.min(16, Number(ev.target.value) || 0)) }, 'Margem do destaque'),
-              }),
-            ]),
-            el('label', { className: 'field-label' }, [
-              'Raio destaque (px)',
-              el('input', {
-                type: 'number',
-                min: '0',
-                max: '20',
-                step: '1',
-                className: 'studio-input font-mono-num',
-                placeholder: isMixed(vals.backgroundRadius) ? 'Misto' : '3',
-                value: isMixed(vals.backgroundRadius) ? '' : String(vals.backgroundRadius ?? 3),
-                onChange: (ev) => applyPatch({ backgroundRadius: Math.max(0, Math.min(20, Number(ev.target.value) || 0)) }, 'Arredondamento do destaque'),
-              }),
-            ]),
-          ])
-        );
+        card.appendChild(buildHighlightSettingsControl(vals, applyPatch));
       }
 
       // Decoration style & color when underline or strikethrough is active

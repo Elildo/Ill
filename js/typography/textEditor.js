@@ -14,6 +14,7 @@ import {
   replaceRangeInRuns,
 } from './richTextEngine.js';
 import { checkPortugueseSpelling } from './spellcheckPt.js';
+import { buildHighlightSettingsControl } from './richTextPanel.js';
 import { computeLineHighlightRects, layoutTextBox, resolveStyledSegments } from './textRenderer.js';
 
 export function openTextEditorModal({ textObject, onApply, onCancel }) {
@@ -684,7 +685,11 @@ export function openTextEditorModal({ textObject, onApply, onCancel }) {
         ]),
       ]);
 
-      tabBody.append(topGrid, inlineRow, fillModeRow, ...(gradRunCard ? [gradRunCard] : []), bottomGrid);
+      const hlSettingsCard = !bgMixed && vals.backgroundColor
+        ? buildHighlightSettingsControl(vals, (patch) => applyRichOrGlobal(patch, {}))
+        : null;
+
+      tabBody.append(topGrid, inlineRow, fillModeRow, ...(gradRunCard ? [gradRunCard] : []), bottomGrid, ...(hlSettingsCard ? [hlSettingsCard] : []));
     }
 
     if (activeTab === 'paragrafo') {

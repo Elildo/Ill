@@ -284,6 +284,7 @@ export function createSvgCanvas(callbacks) {
   let pathEraserOverlay = null; // { cursorPt, points, radius, hardness, mode, affectedIds, isDragging }
   let livePaintPreviewCells = []; // [{ id, d, fill, cx, cy }]
   let widthToolOverlay = null; // { spineD, handles, hoverPoint, selectedIndex, activeIndex, dragKind, readOut }
+  let neuralShapeOverlay = null; // { mode: 'similarity'|'scan', reference, matches, items }
   let compassHoverPart = null;
   let compassSweepPreview = null;
   let dimPending = null; // { mode, stage, startRef, endRef, vertexRef, segA }
@@ -3139,6 +3140,21 @@ export function createSvgCanvas(callbacks) {
       } else {
         callbacks.onSelectIds?.([pickedId]);
       }
+      return;
+    }
+
+    if (state.activeTool === 'neuralShape') {
+      e.stopPropagation();
+      const clickedObj = doc.objects[rawId];
+      if (!clickedObj || clickedObj.kind === 'text' || clickedObj.kind === 'image' || clickedObj.kind === 'video') {
+        callbacks.onNotify?.('Clique em uma forma ou caminho vetorial para identificar.', 'info');
+        return;
+      }
+      if (clickedObj.kind === 'group') {
+        callbacks.onNotify?.('Clique diretamente em uma forma dentro do grupo.', 'info');
+        return;
+      }
+      callbacks.onNeuralShapePick?.(rawId);
       return;
     }
 
@@ -10434,6 +10450,117 @@ export function createSvgCanvas(callbacks) {
       previewG.appendChild(wg);
     }
 
+    if (neuralShapeOverlay) {
+      const nsg = svgEl('g', { 'pointer-events': 'none', 'data-neural-overlay': 'true' });
+      const ptsToD = (pts, closed) => {
+        if (!Array.isArray(pts) || pts.length < 2) return '';
+        const parts = [`M ${pts[0].x.toFixed(2)} ${pts[0].y.toFixed(2)}`];
+        for (let i = 1; i < pts.length; i++) {
+          parts.push(`L ${pts[i].x.toFixed(2)} ${pts[i].y.toFixed(2)}`);
+        }
+        if (closed) parts.push('Z');
+        return parts.join(' ');
+      };
+      const drawBadge = (cx, topY, text, color, compact = false) => {
+        const fontSize = (compact ? 9.5 : 10.5) / zoom;
+        const padX = (compact ? 6 : 7.5) / zoom;
+        const h = (compact ? 16 : 19) / zoom;
+        const w = Math.max(h * 1.4, text.length * fontSize * 0.62 + padX * 2);
+        const bx = cx - w / 2;
+        const by = topY - h - 6 / zoom;
+        const bg = svgEl('g', {});
+        bg.appendChild(svgEl('rect', {
+          x: bx,
+          y: by,
+          width: w,
+          height: h,
+          rx: h / 2,
+          fill: 'rgba(15, 23, 42, 0.92)',
+          stroke: color,
+          'stroke-width': 1.25 / zoom,
+        }));
+        const tx = svgEl('text', {
+          x: cx,
+          y: by + h * 0.5 + fontSize * 0.34,
+          'text-anchor': 'middle',
+          fill: '#F8FAFC',
+          'font-family': 'Plus Jakarta Sans, sans-serif',
+          'font-size': fontSize,
+          'font-weight': '700',
+        });
+        tx.textContent = text;
+        bg.appendChild(tx);
+        nsg.appendChild(bg);
+      };
+
+      const { mode, reference, matches = [], items = [] } = neuralShapeOverlay;
+      if (mode === 'similarity' && reference) {
+        matches.forEach((m) => {
+          const d = ptsToD(m.pts, m.closed);
+          if (d) {
+            nsg.appendChild(svgEl('path', {
+              d,
+              fill: m.closed ? m.color : 'none',
+              'fill-opacity': m.closed ? 0.09 : 0,
+              stroke: m.color,
+              'stroke-width': 2 / zoom,
+              'stroke-dasharray': `${6 / zoom} ${4 / zoom}`,
+              'stroke-linejoin': 'round',
+              'stroke-linecap': 'round',
+            }));
+          }
+          if (m.bounds) {
+            drawBadge(m.bounds.cx, m.bounds.y, `${m.similarity}%`, m.color, false);
+          }
+        });
+        const refD = ptsToD(reference.pts, reference.closed);
+        if (refD) {
+          nsg.appendChild(svgEl('path', {
+            d: refD,
+            fill: reference.closed ? reference.color : 'none',
+            'fill-opacity': reference.closed ? 0.14 : 0,
+            stroke: reference.color,
+            'stroke-width': 2.6 / zoom,
+            'stroke-linejoin': 'round',
+            'stroke-linecap': 'round',
+          }));
+        }
+        if (reference.bounds) {
+          drawBadge(
+            reference.bounds.cx,
+            reference.bounds.y,
+            `${reference.label} · ${Math.round((reference.confidence || 0) * 100)}%`,
+            reference.color,
+            false
+          );
+        }
+      } else if (mode === 'scan' && items.length > 0) {
+        items.forEach((it) => {
+          const d = ptsToD(it.pts, it.closed);
+          if (d) {
+            nsg.appendChild(svgEl('path', {
+              d,
+              fill: 'none',
+              stroke: it.color,
+              'stroke-width': 1.4 / zoom,
+              'stroke-dasharray': `${4 / zoom} ${3 / zoom}`,
+              opacity: 0.72,
+            }));
+          }
+          if (it.bounds) {
+            drawBadge(
+              it.bounds.cx,
+              it.bounds.y,
+              `${it.label} · ${Math.round((it.confidence || 0) * 100)}%`,
+              it.color,
+              true
+            );
+          }
+        });
+      }
+      previewG.appendChild(nsg);
+    }
+
     if (state.activeTool === 'objectCutter' && state.objectCutterSession?.cutterId && !state.objectCutterSession.pickMode) {
       const ocg = svgEl('g', { 'pointer-events': 'none' });
       const analysis = objectCutterLastAnalysis;
@@ -11723,6 +11850,10 @@ export function createSvgCanvas(callbacks) {
     },
     setWidthToolOverlay: (nextOverlay) => {
       widthToolOverlay = nextOverlay || null;
+      renderPreviewAndOverlays();
+    },
+    setNeuralShapeOverlay: (nextOverlay) => {
+      neuralShapeOverlay = nextOverlay || null;
       renderPreviewAndOverlays();
     },
     setSymmetrySnapGuides: (guides, indicators = []) => {

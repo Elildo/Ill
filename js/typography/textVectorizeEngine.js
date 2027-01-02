@@ -14,7 +14,7 @@ import {
 } from '../geometry/pathParser.js';
 import { samplePathPoints } from '../geometry/math.js';
 import { normalizeTextConfig } from './richTextEngine.js';
-import { layoutTextBox, resolveStyledSegments } from './textRenderer.js';
+import { computeHighlightRectGeometry, layoutTextBox, resolveStyledSegments } from './textRenderer.js';
 import { resolveFontForVectorization } from './fontOutlineEngine.js';
 
 function clamp01(v) {
@@ -480,9 +480,8 @@ export async function vectorizeTextObject(doc, obj, options = {}) {
 
       // 1. Highlight background rectangle -> real vector path
       if (!curveSampler && seg.backgroundColor && seg.width > 0) {
-        const bgY = segBaseY - seg.effectiveAscent * 1.04;
-        const bgH = Math.max(4, (seg.effectiveAscent + seg.effectiveDescent) * 1.14);
-        const rectAnchors = makeRoundedRectAnchors(seg.x, bgY, seg.width, bgH, 2).map((a) => ({
+        const hr = computeHighlightRectGeometry(seg, segBaseY);
+        const rectAnchors = makeRoundedRectAnchors(hr.x, hr.y, hr.width, hr.height, hr.rx).map((a) => ({
           ...a,
           ...matApplyPoint(objWorldMatrix, a),
           inHandle: a.inHandle ? matApplyPoint(objWorldMatrix, a.inHandle) : null,

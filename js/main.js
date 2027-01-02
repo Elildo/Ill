@@ -200,6 +200,32 @@ import {
 } from './ui/studioExtrasModals.js';
 import { openSymbolsModal } from './ui/symbolsModal.js';
 import {
+  collectDocumentContours,
+  ensureNeuralModel,
+  findSimilarShapes,
+  retrainNeuralModel,
+  scanAllShapes,
+} from './geometry/neuralShape.js';
+import { buildNeuralShapePanel } from './tools/neuralShapePanel.js';
+import {
+  alignOrDistributeSimilar,
+  applyQuickBatchStyle,
+  booleanCombineSimilar,
+  computeObjectsCombinedBBox,
+  convertSimilarToSymbol,
+  copyStyleFromReference,
+  deleteSimilarKeepReference,
+  exportSimilarObjects,
+  groupSimilarShapes,
+  moveSimilarToNewLayer,
+  normalizeSizeToReference,
+  propagateReferenceEdit,
+  renameSimilarSequentially,
+  replaceWithReference,
+  setBatchLocked,
+  setBatchVisibility,
+} from './geometry/neuralShapeActions.js';
+import {
   PATH_ERASER_DEFAULT_CONFIG,
   applyPathEraserToDoc,
   findEraserAffectedIds,
@@ -371,6 +397,16 @@ function bootstrapStudio() {
   let compassConfig = { ...DEFAULT_COMPASS_CONFIG };
   let artboardConfig = normalizeArtboardConfig(prefs.artboardConfig);
   let pathfinderConfig = { ...PATHFINDER_DEFAULT_CONFIG };
+  let neuralMinSimilarity = 72;
+  let neuralScope = 'active'; // 'active' | 'all'
+  let neuralRefId = null;
+  let neuralAnalysis = null;
+  let neuralScan = null;
+  let neuralModelMeta = null;
+  let neuralIsTraining = false;
+  let neuralFocusIndex = 0;
+  let neuralReplaceOptions = { preserveSize: false, preserveRotation: true };
+  const neuralOpenActionGroups = new Set(['style', 'replace']);
   let shapeBuilderConfig = { ...SHAPE_BUILDER_DEFAULT_CONFIG };
   let shapeBuilderAnalysis = null;
   let shapeBuilderKey = '';
@@ -579,9 +615,11 @@ function bootstrapStudio() {
   const mobileTextPillHost = el('div', { style: { display: 'contents' } });
   const ocPanelHost = el('div', { style: { display: 'contents' } });
   const pfPanelHost = el('div', { style: { display: 'contents' } });
+  const neuralPanelHost = el('div', { style: { display: 'contents' } });
   const knifeConfirmHost = el('div', { style: { display: 'contents' } });
   const propsFloatingHost = el('div', { style: { display: 'contents' } });
   const rectFabHost = el('div', { style: { display: 'contents' } });
+  const mobileHistoryFabHost = el('div', { style: { display: 'contents' } });
   const toastEl = el('div', { className: 'studio-toast hidden' });
 
   function notify(message, kind = 'info') {
@@ -915,6 +953,7 @@ function bootstrapStudio() {
       objectCutterAnalysis = null;
       activeTool = 'select';
     }
+    clearNeuralShapeState(false);
     scheduleAutosave();
     syncAllViews();
   }
@@ -955,6 +994,7 @@ function bootstrapStudio() {
         objectCutterAnalysis = null;
         activeTool = 'select';
       }
+      clearNeuralShapeState(false);
     }
     scheduleAutosave();
     syncAllViews();
@@ -1544,14 +1584,20 @@ function bootstrapStudio() {
 
   function resolveRichEditTarget() {
     const doc = getActiveDoc();
-    const targetId = textEdit?.textId || (selectedIds.length === 1 ? selectedIds[0] : null);
-    const obj = targetId ? doc.objects[targetId] : null;
-    if (!obj || obj.kind !== 'text') return null;
-    const isEditing = Boolean(textEdit && textEdit.textId === obj.id);
+    if (textEdit?.textId && doc.objects[textEdit.textId]?.kind === 'text') {
+      const obj = doc.objects[textEdit.textId];
+      const len = (obj.text.content || '').length;
+      const s = Math.min(textEdit.anchor, textEdit.focus);
+      const e = Math.max(textEdit.anchor, textEdit.focus);
+      return { doc, obj, objs: [obj], isEditing: true, s, e, hasRange: e > s };
+    }
+    const textObjs = (Array.isArray(selectedIds) ? selectedIds : [])
+      .map((id) => doc.objects[id])
+      .filter((o) => o && o.kind === 'text');
+    if (textObjs.length === 0) return null;
+    const obj = textObjs[0];
     const len = (obj.text.content || '').length;
-    const s = isEditing ? Math.min(textEdit.anchor, textEdit.focus) : 0;
-    const e = isEditing ? Math.max(textEdit.anchor, textEdit.focus) : len;
-    return { doc, obj, isEditing, s, e, hasRange: isEditing && e > s };
+    return { doc, obj, objs: textObjs, isEditing: false, s: 0, e: len, hasRange: false };
   }
 
   function enterTextEdit(textId, anchor = null, focus = null) {
@@ -1581,11 +1627,11 @@ function bootstrapStudio() {
     syncAllViews();
   }
 
-  function applyRichStylePatch(patch, label = 'Formatar trecho') {
+  function applyRichStylePatch(patch, label = 'Formatar texto') {
     svgCanvas.flushTypingCommit();
     const target = resolveRichEditTarget();
     if (!target) return;
-    const { doc, obj, isEditing, s, e, hasRange } = target;
+    const { doc, objs, isEditing, s, e, hasRange } = target;
     if (isEditing && !hasRange) {
       textEdit = {
         ...textEdit,
@@ -1596,30 +1642,60 @@ function bootstrapStudio() {
       return;
     }
     const next = cloneDeep(doc);
-    const tObj = next.objects[obj.id];
-    applyStyleToRange(tObj.text, s, e, patch);
-    fitTextObjectBounds(tObj);
+    objs.forEach((srcObj) => {
+      const tObj = next.objects[srcObj.id];
+      if (!tObj || tObj.kind !== 'text') return;
+      const start = isEditing ? s : 0;
+      const end = isEditing ? e : (tObj.text.content || '').length;
+      applyStyleToRange(tObj.text, start, end, patch);
+      fitTextObjectBounds(tObj);
+    });
     commitDoc(next, label, isEditing ? { textEdit: { ...textEdit } } : null);
     if (isEditing) setTimeout(() => svgCanvas.focusTextInput(), 0);
+  }
+
+  function applyRichLineHeight(lineHeight) {
+    svgCanvas.flushTypingCommit();
+    const target = resolveRichEditTarget();
+    if (!target) return;
+    const val = Math.max(0.6, Math.min(5, Number(lineHeight) || 1.25));
+    const next = cloneDeep(target.doc);
+    target.objs.forEach((srcObj) => {
+      const tObj = next.objects[srcObj.id];
+      if (!tObj || tObj.kind !== 'text') return;
+      tObj.text.lineHeight = val;
+      fitTextObjectBounds(tObj);
+    });
+    commitDoc(next, 'Ajustar altura da linha', target.isEditing ? { textEdit: { ...textEdit } } : null);
+    if (target.isEditing) setTimeout(() => svgCanvas.focusTextInput(), 0);
   }
 
   function toggleRichStyleProp(prop) {
     const target = resolveRichEditTarget();
     if (!target) return;
-    const inspected = inspectRangeStyles(target.obj.text, target.s, target.e, target.isEditing ? textEdit.pendingStyle : null);
-    const cur = inspected.values[prop];
+    let cur = inspectRangeStyles(target.obj.text, target.s, target.e, target.isEditing ? textEdit.pendingStyle : null).values[prop];
+    if (!target.isEditing && target.objs.length > 1) {
+      for (let i = 1; i < target.objs.length; i++) {
+        const ot = target.objs[i].text;
+        const v = inspectRangeStyles(ot, 0, (ot.content || '').length, null).values[prop];
+        if (isMixed(v) || Boolean(v) !== Boolean(cur)) {
+          cur = '__MIXED__';
+          break;
+        }
+      }
+    }
     const nextVal = isMixed(cur) ? true : !Boolean(cur);
     const labels = {
-      bold: 'Negrito no trecho',
-      italic: 'Itálico no trecho',
-      underline: 'Sublinhado no trecho',
-      strikethrough: 'Tachado no trecho',
-      smallCaps: 'Versalete no trecho',
+      bold: 'Negrito',
+      italic: 'Itálico',
+      underline: 'Sublinhado',
+      strikethrough: 'Tachado',
+      smallCaps: 'Versalete',
     };
     const patch = { [prop]: nextVal };
     if (prop === 'bold') patch.fontWeight = nextVal ? 700 : 400;
     if (prop === 'italic') patch.fontStyle = nextVal ? 'italic' : 'normal';
-    applyRichStylePatch(patch, labels[prop] || 'Formatar trecho');
+    applyRichStylePatch(patch, labels[prop] || 'Formatar texto');
   }
 
   function stepRichFontSize(delta) {
@@ -1657,7 +1733,11 @@ function bootstrapStudio() {
     const cur = target.obj.text.align || 'left';
     const nextAlign = order[(order.indexOf(cur) + 1) % order.length];
     const next = cloneDeep(target.doc);
-    next.objects[target.obj.id].text.align = nextAlign;
+    target.objs.forEach((srcObj) => {
+      if (next.objects[srcObj.id]?.kind === 'text') {
+        next.objects[srcObj.id].text.align = nextAlign;
+      }
+    });
     commitDoc(next, 'Alternar alinhamento do texto', target.isEditing ? { textEdit: { ...textEdit } } : null);
     if (target.isEditing) setTimeout(() => svgCanvas.focusTextInput(), 0);
   }
@@ -1673,7 +1753,14 @@ function bootstrapStudio() {
       return;
     }
     const next = cloneDeep(target.doc);
-    clearFormattingInRange(next.objects[target.obj.id].text, target.s, target.e);
+    target.objs.forEach((srcObj) => {
+      const tObj = next.objects[srcObj.id];
+      if (!tObj || tObj.kind !== 'text') return;
+      const start = target.isEditing ? target.s : 0;
+      const end = target.isEditing ? target.e : (tObj.text.content || '').length;
+      clearFormattingInRange(tObj.text, start, end);
+      fitTextObjectBounds(tObj);
+    });
     commitDoc(next, 'Limpar formatação', target.isEditing ? { textEdit: { ...textEdit } } : null);
     if (target.isEditing) setTimeout(() => svgCanvas.focusTextInput(), 0);
   }
@@ -1682,7 +1769,7 @@ function bootstrapStudio() {
     const target = resolveRichEditTarget();
     if (!target) return;
     copiedRichStyle = copyStyleFromRange(target.obj.text, target.s, target.e, target.isEditing ? textEdit.pendingStyle : null);
-    notify('Formatação do trecho copiada!', 'success');
+    notify('Formatação copiada!', 'success');
     syncCanvasAndPanels();
     if (target.isEditing) setTimeout(() => svgCanvas.focusTextInput(), 0);
   }
@@ -1699,8 +1786,15 @@ function bootstrapStudio() {
       return;
     }
     const next = cloneDeep(target.doc);
-    pasteStyleToRange(next.objects[target.obj.id].text, target.s, target.e, copiedRichStyle);
-    commitDoc(next, 'Colar estilo no trecho', target.isEditing ? { textEdit: { ...textEdit } } : null);
+    target.objs.forEach((srcObj) => {
+      const tObj = next.objects[srcObj.id];
+      if (!tObj || tObj.kind !== 'text') return;
+      const start = target.isEditing ? target.s : 0;
+      const end = target.isEditing ? target.e : (tObj.text.content || '').length;
+      pasteStyleToRange(tObj.text, start, end, copiedRichStyle);
+      fitTextObjectBounds(tObj);
+    });
+    commitDoc(next, 'Colar estilo nos textos', target.isEditing ? { textEdit: { ...textEdit } } : null);
     if (target.isEditing) setTimeout(() => svgCanvas.focusTextInput(), 0);
   }
 
@@ -2165,10 +2259,423 @@ function bootstrapStudio() {
     if (panel) pfPanelHost.appendChild(panel);
   }
 
+  function syncNeuralShapeOverlay() {
+    if (neuralAnalysis?.reference) {
+      svgCanvas.setNeuralShapeOverlay({
+        mode: 'similarity',
+        reference: neuralAnalysis.reference,
+        matches: neuralAnalysis.matches || [],
+      });
+    } else if (neuralScan?.items?.length) {
+      svgCanvas.setNeuralShapeOverlay({
+        mode: 'scan',
+        items: neuralScan.items,
+      });
+    } else {
+      svgCanvas.setNeuralShapeOverlay(null);
+    }
+  }
+
+  function ensureNeuralReady() {
+    if (!neuralModelMeta) {
+      const m = ensureNeuralModel();
+      neuralModelMeta = { ...m.meta };
+    }
+    return neuralModelMeta;
+  }
+
+  function clearNeuralShapeState(rerender = true) {
+    neuralRefId = null;
+    neuralAnalysis = null;
+    neuralScan = null;
+    svgCanvas?.setNeuralShapeOverlay?.(null);
+    if (rerender) {
+      renderNeuralShapeFloatingPanel();
+      if (device === 'mobile' && mobileSheet === 'formas') renderMobileSheet();
+    }
+  }
+
+  function getNeuralScopeArtboardId(doc) {
+    if (neuralScope === 'all') return null;
+    return doc?.activeArtboardId || doc?.artboards?.[0]?.id || null;
+  }
+
+  function enrichNeuralAnalysis(doc, res) {
+    if (!res) return res;
+    const artNameMap = new Map((doc?.artboards || []).map((a) => [a.id, a.name || a.id]));
+    const matches = (res.matches || []).map((m) => ({
+      ...m,
+      artboardName: m.artboardId ? artNameMap.get(m.artboardId) || '' : '',
+    }));
+    return { ...res, matches };
+  }
+
+  function refreshNeuralResults(rerender = true) {
+    const doc = getActiveDoc();
+    const artboardId = getNeuralScopeArtboardId(doc);
+    if (neuralRefId) {
+      neuralAnalysis = enrichNeuralAnalysis(
+        doc,
+        findSimilarShapes(doc, neuralRefId, { minSimilarity: neuralMinSimilarity, artboardId })
+      );
+    }
+    if (neuralScan) {
+      neuralScan = scanAllShapes(doc, { artboardId });
+    }
+    syncNeuralShapeOverlay();
+    if (rerender) {
+      renderNeuralShapeFloatingPanel();
+      if (device === 'mobile' && mobileSheet === 'formas') renderMobileSheet();
+    }
+  }
+
+  function analyzeNeuralReference(objId) {
+    if (!objId) return;
+    ensureNeuralReady();
+    const doc = getActiveDoc();
+    let targetId = objId;
+    const obj = doc?.objects?.[targetId];
+    if (obj?.kind === 'group') {
+      const contours = collectDocumentContours(doc);
+      const child = contours.find((c) => c.parentGroupId === obj.id);
+      if (child) targetId = child.id;
+    }
+    const artboardId = getNeuralScopeArtboardId(doc);
+    const res = enrichNeuralAnalysis(
+      doc,
+      findSimilarShapes(doc, targetId, { minSimilarity: neuralMinSimilarity, artboardId })
+    );
+    if (!res.reference) {
+      notify('Selecione uma forma ou caminho vetorial válido.', 'info');
+      return;
+    }
+    neuralRefId = targetId;
+    neuralAnalysis = res;
+    syncNeuralShapeOverlay();
+    renderNeuralShapeFloatingPanel();
+    if (device === 'mobile' && mobileSheet === 'formas') renderMobileSheet();
+  }
+
+  function runNeuralScanAll() {
+    ensureNeuralReady();
+    const doc = getActiveDoc();
+    const artboardId = getNeuralScopeArtboardId(doc);
+    neuralRefId = null;
+    neuralAnalysis = null;
+    neuralScan = scanAllShapes(doc, { artboardId });
+    syncNeuralShapeOverlay();
+    renderNeuralShapeFloatingPanel();
+    if (device === 'mobile' && mobileSheet === 'formas') renderMobileSheet();
+    if (neuralScan.total === 0) {
+      notify(
+        neuralScope === 'all'
+          ? 'Nenhuma forma vetorial visível encontrada nas pranchetas.'
+          : 'Nenhuma forma vetorial visível encontrada na prancheta atual.',
+        'info'
+      );
+    } else {
+      const where = neuralScope === 'all' ? 'em todas as pranchetas' : 'na prancheta atual';
+      notify(`${neuralScan.total} forma${neuralScan.total > 1 ? 's' : ''} identificada${neuralScan.total > 1 ? 's' : ''} ${where}.`, 'success');
+    }
+  }
+
+  function runNeuralRetrain() {
+    if (neuralIsTraining) return;
+    neuralIsTraining = true;
+    renderNeuralShapeFloatingPanel();
+    if (device === 'mobile' && mobileSheet === 'formas') renderMobileSheet();
+    window.setTimeout(() => {
+      try {
+        neuralModelMeta = retrainNeuralModel();
+        refreshNeuralResults(false);
+        notify(`Rede retreinada! Acurácia: ${(neuralModelMeta.accuracy * 100).toFixed(1)}%`, 'success');
+      } finally {
+        neuralIsTraining = false;
+        renderNeuralShapeFloatingPanel();
+        if (device === 'mobile' && mobileSheet === 'formas') renderMobileSheet();
+      }
+    }, 30);
+  }
+
+  function focusNeuralObjects(ids, pad = null) {
+    const doc = getActiveDoc();
+    const bbox = computeObjectsCombinedBBox(doc, ids);
+    if (!bbox) return;
+    const vp = getViewportDimensions();
+    const fitVp = computeSmartFitViewport({
+      bbox,
+      viewportWidth: vp.width,
+      viewportHeight: vp.height,
+      padding: pad ?? (device === 'mobile' ? 42 : 76),
+      minZoom: MIN_ZOOM,
+      maxZoom: 4,
+    });
+    applyViewportWithHistory(fitVp, { recordHistory: true });
+  }
+
+  function stepNeuralFocus(delta) {
+    const ref = neuralAnalysis?.reference;
+    if (!ref) return;
+    const navIds = [ref.id, ...(neuralAnalysis.matches || []).map((m) => m.id)];
+    if (!navIds.length) return;
+    neuralFocusIndex = (neuralFocusIndex + delta + navIds.length) % navIds.length;
+    const targetId = navIds[neuralFocusIndex];
+    selectedIds = [targetId];
+    focusNeuralObjects([targetId], device === 'mobile' ? 68 : 110);
+    renderNeuralShapeFloatingPanel();
+    if (device === 'mobile' && mobileSheet === 'formas') renderMobileSheet();
+    syncCanvasAndPanels();
+  }
+
+  function handleNeuralBatchAction(actionId, payload = null) {
+    const doc = getActiveDoc();
+    const ref = neuralAnalysis?.reference;
+    if (!doc || !ref) return;
+    const refId = ref.id;
+    const matchIds = (neuralAnalysis.matches || []).map((m) => m.id);
+    const allIds = [refId, ...matchIds];
+    const baseName = ref.label || 'Forma';
+    const pluralName = ref.plural || 'Formas Semelhantes';
+
+    const applyResult = (res, { clearAnalysis = false, updateRefId = null, refresh = true } = {}) => {
+      if (!res?.ok) {
+        if (res?.message) notify(res.message, 'info');
+        return;
+      }
+      if (res.nextDoc) {
+        commitDoc(res.nextDoc, res.label || 'Ação em formas semelhantes');
+      }
+      if (Array.isArray(res.selectedIds)) {
+        selectedIds = res.selectedIds;
+      }
+      if (clearAnalysis) {
+        clearNeuralShapeState(false);
+      } else if (updateRefId) {
+        neuralRefId = updateRefId;
+      }
+      if (refresh && !clearAnalysis && neuralRefId) {
+        refreshNeuralResults(false);
+      }
+      syncAllViews();
+      if (res.message) notify(res.message, 'success');
+    };
+
+    if (actionId === 'copyStyle') {
+      applyResult(copyStyleFromReference(doc, refId, matchIds));
+      return;
+    }
+    if (actionId === 'quickStyle') {
+      applyResult(applyQuickBatchStyle(doc, allIds, payload || {}));
+      return;
+    }
+    if (actionId === 'replaceWithRef') {
+      const res = replaceWithReference(doc, refId, matchIds, neuralReplaceOptions);
+      applyResult(res);
+      return;
+    }
+    if (actionId === 'convertToSymbol') {
+      const res = convertSimilarToSymbol(doc, refId, matchIds, baseName);
+      applyResult(res, { clearAnalysis: true });
+      return;
+    }
+    if (actionId === 'normalizeSize') {
+      applyResult(normalizeSizeToReference(doc, refId, matchIds, payload || 'both'));
+      return;
+    }
+    if (actionId === 'group') {
+      const res = groupSimilarShapes(doc, allIds, `${pluralName} (${allIds.length})`);
+      applyResult(res, { refresh: true });
+      return;
+    }
+    if (actionId === 'moveToNewLayer') {
+      const res = moveSimilarToNewLayer(doc, allIds, `${pluralName} (${allIds.length})`, ref.color || '#38BDF8');
+      applyResult(res, { refresh: true });
+      return;
+    }
+    if (actionId === 'renameSeq') {
+      applyResult(renameSimilarSequentially(doc, allIds, baseName));
+      return;
+    }
+    if (actionId === 'hide') {
+      applyResult(setBatchVisibility(doc, allIds, false), { clearAnalysis: true });
+      return;
+    }
+    if (actionId === 'show') {
+      applyResult(setBatchVisibility(doc, allIds, true));
+      return;
+    }
+    if (actionId === 'lock') {
+      applyResult(setBatchLocked(doc, allIds, true));
+      return;
+    }
+    if (actionId === 'unlock') {
+      applyResult(setBatchLocked(doc, allIds, false));
+      return;
+    }
+    if (actionId === 'align') {
+      applyResult(alignOrDistributeSimilar(doc, allIds, payload, refId));
+      return;
+    }
+    if (actionId === 'boolean') {
+      const res = booleanCombineSimilar(doc, allIds, payload || 'unite');
+      applyResult(res, { clearAnalysis: true });
+      return;
+    }
+    if (actionId === 'deleteMatches') {
+      const res = deleteSimilarKeepReference(doc, matchIds);
+      selectedIds = [refId];
+      applyResult(res, { refresh: true });
+      return;
+    }
+    if (actionId === 'propagateArtboards') {
+      applyResult(propagateReferenceEdit(doc, refId, matchIds));
+      return;
+    }
+    if (actionId === 'exportSvg' || actionId === 'exportPng') {
+      const fmt = actionId === 'exportPng' ? 'png' : 'svg';
+      notify(`Exportando ${allIds.length} forma${allIds.length !== 1 ? 's' : ''} em ${fmt.toUpperCase()}...`, 'info');
+      exportSimilarObjects(doc, allIds, fmt, baseName.toLowerCase())
+        .then((res) => {
+          if (res?.message) notify(res.message, res.ok ? 'success' : 'error');
+        })
+        .catch(() => {
+          notify('Não foi possível exportar as formas selecionadas.', 'error');
+        });
+    }
+  }
+
+  function buildNeuralPanelElement(embedded = false) {
+    const doc = getActiveDoc();
+    const arts = Array.isArray(doc?.artboards) ? doc.artboards : [];
+    const activeArt = arts.find((a) => a.id === doc?.activeArtboardId) || arts[0] || null;
+    return buildNeuralShapePanel({
+      visible: true,
+      embedded,
+      isMobile: device === 'mobile',
+      analysis: neuralAnalysis,
+      scan: neuralScan,
+      minSimilarity: neuralMinSimilarity,
+      scope: neuralScope,
+      activeArtboardName: activeArt?.name || '',
+      artboardCount: Math.max(1, arts.length),
+      modelMeta: neuralModelMeta,
+      isTraining: neuralIsTraining,
+      focusIndex: neuralFocusIndex,
+      replaceOptions: neuralReplaceOptions,
+      openActionGroups: neuralOpenActionGroups,
+      onToggleActionGroup: (gid) => {
+        if (neuralOpenActionGroups.has(gid)) neuralOpenActionGroups.delete(gid);
+        else neuralOpenActionGroups.add(gid);
+        renderNeuralShapeFloatingPanel();
+        if (device === 'mobile' && mobileSheet === 'formas') renderMobileSheet();
+      },
+      onChangeReplaceOptions: (patch) => {
+        neuralReplaceOptions = { ...neuralReplaceOptions, ...(patch || {}) };
+        renderNeuralShapeFloatingPanel();
+        if (device === 'mobile' && mobileSheet === 'formas') renderMobileSheet();
+      },
+      onFocusPrev: () => stepNeuralFocus(-1),
+      onFocusNext: () => stepNeuralFocus(1),
+      onFocusAll: () => {
+        const ref = neuralAnalysis?.reference;
+        if (!ref) return;
+        const allIds = [ref.id, ...(neuralAnalysis.matches || []).map((m) => m.id)];
+        focusNeuralObjects(allIds);
+      },
+      onRunAction: (actionId, payload) => handleNeuralBatchAction(actionId, payload),
+      onChangeScope: (nextScope) => {
+        if (nextScope !== 'active' && nextScope !== 'all') return;
+        if (neuralScope === nextScope) return;
+        neuralScope = nextScope;
+        neuralFocusIndex = 0;
+        if (neuralRefId || neuralScan) {
+          refreshNeuralResults(true);
+        } else {
+          renderNeuralShapeFloatingPanel();
+          if (device === 'mobile' && mobileSheet === 'formas') renderMobileSheet();
+        }
+      },
+      onChangeMinSimilarity: (val) => {
+        neuralMinSimilarity = val;
+        neuralFocusIndex = 0;
+        if (neuralRefId) {
+          const curDoc = getActiveDoc();
+          neuralAnalysis = enrichNeuralAnalysis(
+            curDoc,
+            findSimilarShapes(curDoc, neuralRefId, {
+              minSimilarity: neuralMinSimilarity,
+              artboardId: getNeuralScopeArtboardId(curDoc),
+            })
+          );
+          syncNeuralShapeOverlay();
+          renderNeuralShapeFloatingPanel();
+          if (device === 'mobile' && mobileSheet === 'formas') renderMobileSheet();
+        }
+      },
+      onSelectIds: (ids) => {
+        applySelectedIds(ids);
+        notify(`${ids.length} forma${ids.length !== 1 ? 's' : ''} selecionada${ids.length !== 1 ? 's' : ''}.`, 'success');
+      },
+      onSelectReference: (id) => {
+        selectedIds = [id];
+        neuralFocusIndex = 0;
+        analyzeNeuralReference(id);
+        syncCanvasAndPanels();
+      },
+      onClear: () => {
+        neuralFocusIndex = 0;
+        clearNeuralShapeState(true);
+      },
+      onScanAll: () => runNeuralScanAll(),
+      onSelectCategory: (cat) => {
+        if (!cat?.ids?.length) return;
+        applySelectedIds(cat.ids);
+        notify(`${cat.count} ${cat.plural.toLowerCase()} selecionada${cat.count !== 1 ? 's' : ''}.`, 'success');
+      },
+      onRetrain: () => runNeuralRetrain(),
+      onClose: () => {
+        neuralFocusIndex = 0;
+        clearNeuralShapeState(false);
+        activeTool = 'select';
+        if (device === 'mobile' && mobileSheet === 'formas') mobileSheet = null;
+        syncAllViews();
+      },
+    });
+  }
+
+  function activateNeuralShapeTool(preferredObjId = null) {
+    ensureNeuralReady();
+    if (textEdit) {
+      svgCanvas.flushTypingCommit();
+      textEdit = null;
+    }
+    if (activeTool === 'objectCutter') {
+      objectCutterSession = null;
+      objectCutterAnalysis = null;
+    }
+    activeTool = 'neuralShape';
+    const targetId = preferredObjId || (selectedIds.length === 1 ? selectedIds[0] : null);
+    if (targetId) {
+      analyzeNeuralReference(targetId);
+    } else {
+      syncNeuralShapeOverlay();
+    }
+    if (device === 'mobile') mobileSheet = 'formas';
+    syncAllViews();
+  }
+
+  function renderNeuralShapeFloatingPanel() {
+    neuralPanelHost.innerHTML = '';
+    if (device === 'mobile') return;
+    if (activeTool !== 'neuralShape' && !neuralAnalysis && !neuralScan) return;
+    const panel = buildNeuralPanelElement(false);
+    if (panel) neuralPanelHost.appendChild(panel);
+  }
+
   function renderPropertiesFloating() {
     propsFloatingHost.innerHTML = '';
     const isMobile = device === 'mobile';
-    if (isMobile && (activeTool === 'objectCutter' || activeTool === 'pathfinder')) {
+    if (isMobile && (activeTool === 'objectCutter' || activeTool === 'pathfinder' || activeTool === 'neuralShape')) {
       rectFabHost.innerHTML = '';
       return;
     }
@@ -2775,6 +3282,9 @@ function bootstrapStudio() {
       const firstLyr = getFirstLayerIdForArtboard(next, aid);
       if (firstLyr) next.activeLayerId = firstLyr;
       commitDoc(next, 'Selecionar prancheta ativa');
+      if (neuralScope === 'active' && (neuralRefId || neuralScan)) {
+        refreshNeuralResults(true);
+      }
     },
     onRenameArtboard: openRenameArtboardDialog,
     onOpenTextEditor: openTextEditorForId,
@@ -2858,6 +3368,12 @@ function bootstrapStudio() {
       activeTool = 'select';
       renderToolRail();
       syncCanvasAndPanels();
+    },
+    onNeuralShapePick: (rawId) => {
+      selectedIds = [rawId];
+      analyzeNeuralReference(rawId);
+      if (device === 'mobile') mobileSheet = 'formas';
+      syncAllViews();
     },
     onShapeBuilderCommit: (res) => {
       if (!res?.ok || !res.nextDoc) return;
@@ -3797,6 +4313,9 @@ function bootstrapStudio() {
         const lyrId = getFirstLayerIdForArtboard(next, aid);
         if (lyrId) next.activeLayerId = lyrId;
         commitDoc(next, 'Selecionar prancheta ativa');
+        if (neuralScope === 'active' && (neuralRefId || neuralScan)) {
+          refreshNeuralResults(true);
+        }
       }
       centerArtboardInView(aid);
     },
@@ -5081,6 +5600,7 @@ function bootstrapStudio() {
                 objectCutterAnalysis = null;
                 activeTool = 'select';
               }
+              clearNeuralShapeState(false);
               syncAllViews();
             }
           },
@@ -5295,6 +5815,10 @@ function bootstrapStudio() {
               activateConvert3dTool();
               return;
             }
+            if (t.id === 'neuralShape') {
+              activateNeuralShapeTool();
+              return;
+            }
             if (activeTool === 'objectCutter') {
               objectCutterSession = null;
               objectCutterAnalysis = null;
@@ -5423,7 +5947,29 @@ function bootstrapStudio() {
 
   function renderMobileBar() {
     mobileBarHost.innerHTML = '';
+    mobileHistoryFabHost.innerHTML = '';
     if (device !== 'mobile') return;
+
+    const activeDoc = getActiveDoc();
+    const hasRulers = Boolean(activeDoc?.showRulers);
+    const historyBtn = el(
+      'button',
+      {
+        className: 'mobile-history-fab',
+        'data-active': String(mobileSheet === 'historico'),
+        'data-has-rulers': String(hasRulers),
+        title: 'Histórico',
+        'aria-label': 'Histórico',
+        onClick: (e) => {
+          e.stopPropagation();
+          mobileSheet = mobileSheet === 'historico' ? null : 'historico';
+          renderMobileSheet();
+          renderMobileBar();
+        },
+      },
+      icon('history', 16)
+    );
+    mobileHistoryFabHost.appendChild(historyBtn);
 
     const bar = el('nav', { className: 'mobile-bottom-bar' }, [
       el(
@@ -5443,14 +5989,18 @@ function bootstrapStudio() {
         'button',
         {
           className: 'mobile-shortcut-btn',
-          'data-active': String(mobileSheet === 'historico'),
+          'data-active': String(mobileSheet === 'formas'),
           onClick: () => {
-            mobileSheet = mobileSheet === 'historico' ? null : 'historico';
-            renderMobileSheet();
-            renderMobileBar();
+            if (mobileSheet === 'formas') {
+              mobileSheet = null;
+              renderMobileSheet();
+              renderMobileBar();
+            } else {
+              activateNeuralShapeTool();
+            }
           },
         },
-        [icon('history', 20), el('span', {}, 'Histórico')]
+        [icon('neuralShape', 20), el('span', {}, 'Formas')]
       ),
       el(
         'button',
@@ -6415,6 +6965,9 @@ function bootstrapStudio() {
               const lyrId = getFirstLayerIdForArtboard(next, aid);
               if (lyrId) next.activeLayerId = lyrId;
               commitDoc(next, 'Selecionar prancheta ativa');
+              if (neuralScope === 'active' && (neuralRefId || neuralScan)) {
+                refreshNeuralResults(true);
+              }
             },
             onRenameArtboard: openRenameArtboardDialog,
             onMoveArtboard: (aid, x, y) => {
@@ -6555,6 +7108,7 @@ function bootstrapStudio() {
             copiedRichStyle,
             isMobile: device === 'mobile',
             onApplyStylePatch: applyRichStylePatch,
+            onApplyLineHeight: applyRichLineHeight,
             onToggleStyleProp: toggleRichStyleProp,
             onCycleCase: cycleRichCaseTransform,
             onCycleAlign: cycleRichTextAlign,
@@ -6586,17 +7140,20 @@ function bootstrapStudio() {
         canLiquidGlass: lgIds.length > 0,
         isLiquidGlassActive: isLgOn,
         canIdentifyColors: selectedIds.length === 1,
+        canFindSimilar: selectedIds.length === 1 && ['shape', 'path', 'group'].includes(activeDoc.objects[selectedIds[0]]?.kind),
         canPathfinder: selectedIds.length >= 2 || selectedIds.some((oid) => {
           const o = activeDoc.objects[oid];
           return o?.kind === 'path' && Array.isArray(o.subpaths) && o.subpaths.length > 1;
         }),
         canCreateMask: selectedIds.length >= 2,
         isMaskGroup: selectedIds.length === 1 && Boolean(activeDoc.objects[selectedIds[0]]?.hasClipMask || activeDoc.objects[selectedIds[0]]?.hasOpacityMask),
+        selectionCount: selectedIds.length,
         isMobile: device === 'mobile',
         onToggleProp: toggleSelectionDialProp,
         onClearProps: clearSelectionDialProps,
         onOpenConvert3d: () => openConvert3dForIds(convertible3dIds),
         onOpenIdentifyColors: () => openColorIdentifyForSelection(),
+        onFindSimilar: () => activateNeuralShapeTool(selectedIds[0]),
         onOpenPathfinder: openPathfinderTool,
         onMaskAction: (altPressed) => {
           const docNow = getActiveDoc();
@@ -6629,8 +7186,8 @@ function bootstrapStudio() {
             focusInspector: !(altPressed && isLgOn),
           }),
       });
+      if (bar) nodeCtxHost.appendChild(bar);
       if (selBar) nodeCtxHost.appendChild(selBar);
-      if (bar && device !== 'mobile') nodeCtxHost.appendChild(bar);
     } else if (bar) {
       nodeCtxHost.appendChild(bar);
     }
@@ -6648,6 +7205,7 @@ function bootstrapStudio() {
       cores: 'Cores, Paletas e Conta-Gotas',
       alinhamento: 'Alinhar e Distribuir Vértices',
       snap: 'Snap Magnético',
+      formas: 'Identificar Formas (RN)',
     };
 
     const backdrop = el('div', {
@@ -6899,6 +7457,9 @@ function bootstrapStudio() {
         onCommitDoc: commitDoc,
       });
       sheetBody.appendChild(wrap);
+    } else if (mobileSheet === 'formas') {
+      ensureNeuralReady();
+      sheetBody.appendChild(buildNeuralPanelElement(true));
     } else if (mobileSheet === 'adicionar') {
       const addCards = [
         ['Retângulo', 'rect', () => quickCreateObject('rect')],
@@ -7236,6 +7797,7 @@ function bootstrapStudio() {
     renderNodeContextBar();
     renderObjectCutterFloatingPanel();
     renderPathfinderFloatingPanel();
+    renderNeuralShapeFloatingPanel();
     syncSelectionDial();
     renderMobileTextPill();
     renderPropertiesFloating();
@@ -7297,7 +7859,7 @@ function bootstrapStudio() {
     bottomDock.el
   );
 
-  canvasHost.append(svgCanvas.el, ocPanelHost, pfPanelHost, knifeConfirmHost, selectionDialCtrl.el, mobileTextPillHost, rectFabHost, propsFloatingHost, symBottomBarHost);
+  canvasHost.append(svgCanvas.el, ocPanelHost, pfPanelHost, neuralPanelHost, knifeConfirmHost, selectionDialCtrl.el, mobileTextPillHost, rectFabHost, propsFloatingHost, mobileHistoryFabHost, symBottomBarHost);
   centerCol.append(canvasHost, resizerY, dockHost);
   workspace.append(railHost, leftLayersHost, centerCol, resizerX, inspectorHost);
   shell.append(svgInput, imgInput, vidInput, topbarHost, workspace, mobileBarHost, mobileSheetHost, toastEl, toolToastEl);
@@ -8552,6 +9114,15 @@ function bootstrapStudio() {
       return;
     }
 
+    if (e.key.toLowerCase() === 'n' && e.shiftKey && !mod && !e.altKey) {
+      e.preventDefault();
+      activeTool = 'pencil';
+      renderToolRail();
+      syncCanvasAndPanels();
+      renderNodeContextBar();
+      return;
+    }
+
     const mapped = SHORTCUT_TO_TOOL[e.key.toLowerCase()];
     if (mapped && !mod && !e.shiftKey && !e.altKey) {
       if (textEdit && mapped !== 'text') {
@@ -8564,6 +9135,10 @@ function bootstrapStudio() {
       }
       if (mapped === 'convert3d') {
         activateConvert3dTool();
+        return;
+      }
+      if (mapped === 'neuralShape') {
+        activateNeuralShapeTool();
         return;
       }
       if (activeTool === 'objectCutter') {

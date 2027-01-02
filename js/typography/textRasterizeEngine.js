@@ -11,7 +11,7 @@ import {
 import { samplePathPoints } from '../geometry/math.js';
 import { pathObjectToSvgPath } from '../geometry/pathParser.js';
 import { normalizeTextConfig } from './richTextEngine.js';
-import { layoutTextBox, resolveStyledSegments } from './textRenderer.js';
+import { computeHighlightRectGeometry, layoutTextBox, resolveStyledSegments } from './textRenderer.js';
 
 export const RASTER_DPI_PRESETS = [
   { id: '72', dpi: 72, scale: 1, label: '72 DPI (1× · Tela)' },
@@ -231,9 +231,8 @@ export async function rasterizeTextObject(doc, obj, options = {}) {
       ctx.save();
       ctx.shadowColor = 'transparent';
       ctx.fillStyle = seg.backgroundColor;
-      const bgY = baseY - seg.effectiveAscent * 1.04;
-      const bgH = Math.max(4, (seg.effectiveAscent + seg.effectiveDescent) * 1.14);
-      drawRoundedRectPath(ctx, baseX, bgY, seg.width, bgH, 2);
+      const hr = computeHighlightRectGeometry({ ...seg, x: baseX }, baseY);
+      drawRoundedRectPath(ctx, hr.x, hr.y, hr.width, hr.height, hr.rx);
       ctx.fill();
       ctx.restore();
     }

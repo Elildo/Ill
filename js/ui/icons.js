@@ -181,6 +181,7 @@ const ICON_PATHS = {
   openPath: '<circle cx="5" cy="12" r="2.2"/><circle cx="19" cy="12" r="2.2"/><path d="M7.2 12h3.1"/><path d="M13.7 12h3.1"/><path d="M12 6.5v3M12 14.5v3" stroke-dasharray="1.5 1.5"/>',
   paste: '<path d="M16 4h2a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2h2"/><rect x="8" y="2" width="8" height="4" rx="1"/><path d="M9 12h6M9 16h6"/>',
   rotateCw: '<path d="M21 12a9 9 0 1 1-9-9c2.52 0 4.93 1 6.74 2.74L21 8"/><polyline points="21 3 21 8 16 8"/>',
+  neuralShape: '<circle cx="6" cy="6" r="2.3"/><circle cx="18" cy="6" r="2.3"/><circle cx="12" cy="18" r="2.5"/><path d="M8.1 7.2 10.6 15.8M15.9 7.2 13.4 15.8M8.3 6h7.4"/><polygon points="12 8.2 14.3 12 9.7 12" fill="currentColor" fill-opacity="0.35" stroke="none"/>',
 };
 
 export function icon(name, size = 16, className = '') {

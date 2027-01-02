@@ -263,8 +263,24 @@ const TEXT_PARAMS = [
   // Fundo / Destaque
   p('text.backgroundEnabled', 'Destaque (Fundo)', 'boolean', { defaultVal: false }),
   p('text.backgroundColor', 'Cor do Destaque', 'color', { defaultVal: '#2563EB' }),
-  p('text.backgroundPadding', 'Margem do Destaque', 'number', { min: 0, max: 16, step: 0.5, unit: 'px', defaultVal: 3 }),
+  p('text.backgroundPadding', 'Margem do Destaque', 'number', { min: 0, max: 1000, step: 0.5, unit: 'px', defaultVal: 3 }),
   p('text.backgroundRadius', 'Raio do Destaque', 'number', { min: 0, max: 20, step: 0.5, unit: 'px', defaultVal: 3 }),
+  p('text.backgroundAlignX', 'Alinh. Horizontal Destaque', 'select', {
+    options: [
+      { value: 'left', label: 'Esquerda' },
+      { value: 'center', label: 'Centro' },
+      { value: 'right', label: 'Direita' },
+    ],
+    defaultVal: 'center',
+  }),
+  p('text.backgroundAlignY', 'Alinh. Vertical Destaque', 'select', {
+    options: [
+      { value: 'top', label: 'Topo' },
+      { value: 'middle', label: 'Meio' },
+      { value: 'bottom', label: 'Baixo' },
+    ],
+    defaultVal: 'middle',
+  }),
   // Espaçamento e layout
   p('text.align', 'Alinhamento', 'select', { options: TEXT_ALIGN_OPTIONS, defaultVal: 'left' }),
   p('text.letterSpacing', 'Espaçamento Letras', 'number', { min: -20, max: 120, step: 0.5, unit: 'px', defaultVal: 0 }),

@@ -195,7 +195,12 @@ export function createSelectionDialController(callbacks) {
 
   function render() {
     root.innerHTML = '';
-    const checked = normalizeSelectionDialProps(state.checkedProps);
+    const checkedAll = normalizeSelectionDialProps(state.checkedProps);
+    const objs = getSelectedObjectsList(state.doc, state.selectedIds);
+    const checked = checkedAll.filter((pid) => {
+      const m = getSelectionDialPropMeta(pid);
+      return !m.minSelection || objs.length >= m.minSelection;
+    });
     const activeProp = resolveActiveSelectionDialProp(checked, state.activeProp);
 
     const visible = state.activeTool === 'select' && checked.length > 0 && Boolean(activeProp);
@@ -205,7 +210,6 @@ export function createSelectionDialController(callbacks) {
     root.classList.toggle('is-mobile', state.isMobile);
     root.classList.toggle('is-dragging', Boolean(dragSession));
 
-    const objs = getSelectedObjectsList(state.doc, state.selectedIds);
     const propState = readSelectionDialPropertyState(activeProp, objs);
     const liveVal = dragSession && dragSession.propId === activeProp ? dragSession.currentValue : null;
     const shownVal = liveVal !== null ? liveVal : propState.value;
@@ -330,7 +334,9 @@ export function createSelectionDialController(callbacks) {
     if (!propState.hasSelection) {
       footerRow.appendChild(el('span', { className: 'sel-dial-hint' }, 'Sem seleção'));
     } else if (!propState.supported) {
-      footerRow.appendChild(el('span', { className: 'sel-dial-hint' }, 'Incompatível'));
+      footerRow.appendChild(
+        el('span', { className: 'sel-dial-hint' }, propState.meta.minSelection === 2 ? 'Sel. ≥ 2' : 'Incompatível')
+      );
     } else if (propState.meta.resetValue !== null) {
       footerRow.appendChild(
         el(

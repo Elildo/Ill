@@ -84,6 +84,8 @@ export function resolveStyledSegments(text, scaleFactor = 1) {
       backgroundColor: s.backgroundColor || null,
       backgroundPadding: (s.backgroundPadding !== undefined ? Number(s.backgroundPadding) : 3) * scaleFactor,
       backgroundRadius: (s.backgroundRadius !== undefined ? Number(s.backgroundRadius) : 3) * scaleFactor,
+      backgroundAlignX: s.backgroundAlignX === 'left' || s.backgroundAlignX === 'right' ? s.backgroundAlignX : 'center',
+      backgroundAlignY: s.backgroundAlignY === 'top' || s.backgroundAlignY === 'bottom' ? s.backgroundAlignY : 'middle',
       letterSpacing: (Number(s.letterSpacing) || 0) * scaleFactor,
       wordSpacing: (Number(s.wordSpacing) || 0) * scaleFactor,
       kerning: s.kerning ?? 'auto',
@@ -741,6 +743,39 @@ export function getSelectionGeometry(text, boxWidth, boxHeight, selStart, selEnd
 }
 
 /**
+ * Computes highlight fill rectangle geometry around a segment, positioning the
+ * highlight box so the text aligns inside it (left/center/right, top/middle/bottom).
+ */
+export function computeHighlightRectGeometry(seg, lineY) {
+  const padX = Number.isFinite(Number(seg.backgroundPadding)) ? Math.max(0, Number(seg.backgroundPadding)) : 3;
+  const padY = Math.max(1, Math.round(padX * 0.55));
+  const rx = Number.isFinite(Number(seg.backgroundRadius)) ? Math.max(0, Number(seg.backgroundRadius)) : 3;
+  const alignX = seg.backgroundAlignX === 'left' || seg.backgroundAlignX === 'right' ? seg.backgroundAlignX : 'center';
+  const alignY = seg.backgroundAlignY === 'top' || seg.backgroundAlignY === 'bottom' ? seg.backgroundAlignY : 'middle';
+
+  const totalPadX = padX * 2;
+  const padLeft = alignX === 'left' ? 0 : alignX === 'right' ? totalPadX : padX;
+  const padTop = alignY === 'top' ? 0 : alignY === 'bottom' ? padY : padY * 0.45;
+
+  const baseTop = lineY + (seg.baselineDy || 0) - (seg.effectiveAscent || 0) * 1.04;
+  const baseH = Math.max(4, ((seg.effectiveAscent || 0) + (seg.effectiveDescent || 0)) * 1.14);
+
+  return {
+    x: seg.x - padLeft,
+    y: baseTop - padTop,
+    width: seg.width + totalPadX,
+    height: Math.max(4, baseH + padY),
+    rx,
+    padX,
+    padY,
+    padLeft,
+    padTop,
+    alignX,
+    alignY,
+  };
+}
+
+/**
  * Computes merged, padded, rounded highlight rectangles per line so adjacent runs
  * with identical background styles form a seamless typographic highlight chip.
  */
@@ -749,13 +784,7 @@ export function computeLineHighlightRects(line) {
   if (!line || !Array.isArray(line.segments)) return rects;
   for (const seg of line.segments) {
     if (!seg.backgroundColor || !(seg.width > 0)) continue;
-    const padX = Number.isFinite(Number(seg.backgroundPadding)) ? Number(seg.backgroundPadding) : 3;
-    const padY = Math.max(1, Math.round(padX * 0.55));
-    const rx = Number.isFinite(Number(seg.backgroundRadius)) ? Number(seg.backgroundRadius) : 3;
-    const rectX = seg.x - padX;
-    const rectY = line.y + (seg.baselineDy || 0) - seg.effectiveAscent * 1.04 - padY * 0.45;
-    const rectW = seg.width + padX * 2;
-    const rectH = Math.max(4, (seg.effectiveAscent + seg.effectiveDescent) * 1.14 + padY);
+    const g = computeHighlightRectGeometry(seg, line.y);
     const op = seg.opacity !== undefined && seg.opacity < 1 ? seg.opacity : undefined;
 
     const prev = rects[rects.length - 1];
@@ -763,21 +792,25 @@ export function computeLineHighlightRects(line) {
       prev &&
       prev.fill === seg.backgroundColor &&
       prev.opacity === op &&
-      Math.abs(prev.rx - rx) < 0.2 &&
-      Math.abs(prev.y - rectY) < 1.2 &&
-      Math.abs(prev.height - rectH) < 1.2 &&
-      rectX <= prev.x + prev.width + 2
+      prev.alignX === g.alignX &&
+      prev.alignY === g.alignY &&
+      Math.abs(prev.rx - g.rx) < 0.2 &&
+      Math.abs(prev.y - g.y) < 1.2 &&
+      Math.abs(prev.height - g.height) < 1.2 &&
+      g.x <= prev.x + prev.width + 2
     ) {
-      prev.width = Math.max(prev.x + prev.width, rectX + rectW) - prev.x;
+      prev.width = Math.max(prev.x + prev.width, g.x + g.width) - prev.x;
     } else {
       rects.push({
-        x: rectX,
-        y: rectY,
-        width: rectW,
-        height: rectH,
-        rx,
+        x: g.x,
+        y: g.y,
+        width: g.width,
+        height: g.height,
+        rx: g.rx,
         fill: seg.backgroundColor,
         opacity: op,
+        alignX: g.alignX,
+        alignY: g.alignY,
       });
     }
   }

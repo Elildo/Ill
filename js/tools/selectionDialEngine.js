@@ -148,6 +148,40 @@ export const SELECTION_DIAL_PROPS = [
     transformOnly: false,
     commitLabel: 'Ajustar raio dos cantos',
   },
+  {
+    id: 'spacingH',
+    label: 'Dist. H',
+    shortLabel: 'Dist H',
+    fullLabel: 'Distância Horizontal entre objetos',
+    unit: 'px',
+    step: 1,
+    degPerUnit: 1.2,
+    min: -5000,
+    max: 50000,
+    decimals: 0,
+    bounded: false,
+    resetValue: 0,
+    transformOnly: true,
+    minSelection: 2,
+    commitLabel: 'Ajustar distância horizontal',
+  },
+  {
+    id: 'spacingV',
+    label: 'Dist. V',
+    shortLabel: 'Dist V',
+    fullLabel: 'Distância Vertical entre objetos',
+    unit: 'px',
+    step: 1,
+    degPerUnit: 1.2,
+    min: -5000,
+    max: 50000,
+    decimals: 0,
+    bounded: false,
+    resetValue: 0,
+    transformOnly: true,
+    minSelection: 2,
+    commitLabel: 'Ajustar distância vertical',
+  },
 ];
 
 const PROP_MAP = new Map(SELECTION_DIAL_PROPS.map((p) => [p.id, p]));
@@ -191,6 +225,113 @@ export function isObjectEditableForDialProp(obj, propId) {
     return false;
   }
   return true;
+}
+
+function getAxisRect(obj, axis) {
+  const tr = obj?.transform || {};
+  const x = Number(tr.x) || 0;
+  const y = Number(tr.y) || 0;
+  const w = Number(tr.width) || 0;
+  const h = Number(tr.height) || 0;
+  if (axis === 'x') {
+    return {
+      start: x,
+      end: x + w,
+      size: w,
+      center: x + w * 0.5,
+      crossStart: y,
+      crossEnd: y + h,
+      crossSize: h,
+      crossCenter: y + h * 0.5,
+    };
+  }
+  return {
+    start: y,
+    end: y + h,
+    size: h,
+    center: y + h * 0.5,
+    crossStart: x,
+    crossEnd: x + w,
+    crossSize: w,
+    crossCenter: x + w * 0.5,
+  };
+}
+
+/**
+ * Finds immediate previous/next neighbors along `axis` ('x' = left/right, 'y' = top/bottom)
+ * among objects whose perpendicular projections overlap.
+ */
+function buildAxisNeighborGraph(objs, axis) {
+  const items = objs.map((obj) => ({ obj, id: obj.id, rect: getAxisRect(obj, axis) }));
+  // Sort ascending along primary axis so previous neighbors are always processed first
+  items.sort((a, b) => {
+    if (Math.abs(a.rect.center - b.rect.center) > 1e-4) return a.rect.center - b.rect.center;
+    if (Math.abs(a.rect.start - b.rect.start) > 1e-4) return a.rect.start - b.rect.start;
+    return String(a.id || '').localeCompare(String(b.id || ''));
+  });
+
+  const prevById = new Map();
+  const nextById = new Map();
+  const pairs = [];
+
+  for (let i = 0; i < items.length; i++) {
+    const cur = items[i];
+    let bestPrev = null;
+    let bestPrevScore = -Infinity;
+    let bestPrevCrossDist = Infinity;
+
+    let bestNext = null;
+    let bestNextScore = Infinity;
+    let bestNextCrossDist = Infinity;
+
+    for (let j = 0; j < items.length; j++) {
+      if (i === j) continue;
+      const cand = items[j];
+      const overlap =
+        Math.min(cur.rect.crossEnd, cand.rect.crossEnd) -
+        Math.max(cur.rect.crossStart, cand.rect.crossStart);
+      if (overlap <= 0.5) continue;
+
+      const crossDist = Math.abs(cur.rect.crossCenter - cand.rect.crossCenter);
+
+      // Left / Top neighbor
+      if (cand.rect.center < cur.rect.center - 1e-3) {
+        if (
+          cand.rect.end > bestPrevScore + 1e-3 ||
+          (Math.abs(cand.rect.end - bestPrevScore) <= 1e-3 && crossDist < bestPrevCrossDist)
+        ) {
+          bestPrev = cand;
+          bestPrevScore = cand.rect.end;
+          bestPrevCrossDist = crossDist;
+        }
+      }
+      // Right / Bottom neighbor
+      if (cand.rect.center > cur.rect.center + 1e-3) {
+        if (
+          cand.rect.start < bestNextScore - 1e-3 ||
+          (Math.abs(cand.rect.start - bestNextScore) <= 1e-3 && crossDist < bestNextCrossDist)
+        ) {
+          bestNext = cand;
+          bestNextScore = cand.rect.start;
+          bestNextCrossDist = crossDist;
+        }
+      }
+    }
+
+    if (bestPrev) {
+      prevById.set(cur.id, bestPrev);
+      pairs.push({
+        prev: bestPrev,
+        cur,
+        gap: cur.rect.start - bestPrev.rect.end,
+      });
+    }
+    if (bestNext) {
+      nextById.set(cur.id, bestNext);
+    }
+  }
+
+  return { items, prevById, nextById, pairs };
 }
 
 export function getSelectedObjectsList(doc, selectedIds) {
@@ -272,6 +413,52 @@ export function readSelectionDialPropertyState(propId, objs) {
       mixed: false,
       value: propId === 'scale' || propId === 'opacity' ? 100 : 0,
       displayText: '--',
+      unit: meta.unit,
+      min: meta.min,
+      max: meta.max,
+      meta,
+    };
+  }
+
+  if (propId === 'spacingH' || propId === 'spacingV') {
+    if (objs.length < 2) {
+      return {
+        hasSelection: true,
+        supported: false,
+        mixed: false,
+        value: 0,
+        displayText: '≥ 2',
+        unit: '',
+        min: meta.min,
+        max: meta.max,
+        meta,
+      };
+    }
+    const axis = propId === 'spacingH' ? 'x' : 'y';
+    const { pairs } = buildAxisNeighborGraph(objs, axis);
+    if (pairs.length === 0) {
+      return {
+        hasSelection: true,
+        supported: false,
+        mixed: false,
+        value: 0,
+        displayText: 'N/A',
+        unit: '',
+        min: meta.min,
+        max: meta.max,
+        meta,
+      };
+    }
+    const gaps = pairs.map((p) => p.gap);
+    const firstGap = gaps[0] ?? 0;
+    const mixed = gaps.some((g) => Math.abs(g - firstGap) > 0.5);
+    const clamped = clamp(Math.round(firstGap), meta.min, meta.max);
+    return {
+      hasSelection: true,
+      supported: true,
+      mixed,
+      value: clamped,
+      displayText: formatSelectionDialNumber(clamped, meta.decimals),
       unit: meta.unit,
       min: meta.min,
       max: meta.max,
@@ -406,6 +593,42 @@ export function buildSelectionDialPatch(propId, rawTargetValue, baselineObjs) {
     meta.decimals <= 0
       ? Math.round(targetValue)
       : Math.round(targetValue * 10 ** meta.decimals) / 10 ** meta.decimals;
+
+  if (propId === 'spacingH' || propId === 'spacingV') {
+    if (baselineObjs.length < 2) return null;
+    const axis = propId === 'spacingH' ? 'x' : 'y';
+    const { items, prevById, pairs } = buildAxisNeighborGraph(baselineObjs, axis);
+    if (pairs.length === 0) return null;
+
+    const liveTransforms = {};
+    const resolvedEnd = new Map();
+
+    for (const item of items) {
+      const prev = prevById.get(item.id);
+      if (!prev) {
+        // No neighbor to the left (H) or above (V) -> keep anchored, do not apply spacing!
+        resolvedEnd.set(item.id, item.rect.end);
+        continue;
+      }
+      const prevEnd = resolvedEnd.has(prev.id) ? resolvedEnd.get(prev.id) : prev.rect.end;
+      const nextPos = Math.round((prevEnd + roundedTarget) * 100) / 100;
+      const tr = item.obj.transform || {};
+      liveTransforms[item.id] =
+        axis === 'x'
+          ? { ...tr, x: nextPos }
+          : { ...tr, y: nextPos };
+      resolvedEnd.set(item.id, nextPos + item.rect.size);
+    }
+
+    return {
+      propId,
+      appliedValue: roundedTarget,
+      transformOnly: true,
+      commitLabel: meta.commitLabel,
+      liveObjects: {},
+      liveTransforms,
+    };
+  }
 
   const primary = eligible[0];
   const liveObjects = {};

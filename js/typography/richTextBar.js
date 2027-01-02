@@ -1,10 +1,43 @@
 import { el } from '../core/dom.js';
 import { AVAILABLE_FONTS } from './presets.js';
-import { inspectRangeStyles, isMixed } from './richTextEngine.js';
+import { MIXED, inspectRangeStyles, isMixed } from './richTextEngine.js';
 import { icon } from '../ui/icons.js';
 
+function mergeTextBarValues(textObjs, isEditing, textEdit) {
+  const first = textObjs[0];
+  const firstText = first.text;
+  const firstLen = (firstText.content || '').length;
+  const s = isEditing ? Math.min(textEdit.anchor, textEdit.focus) : 0;
+  const e = isEditing ? Math.max(textEdit.anchor, textEdit.focus) : firstLen;
+  const baseInspected = inspectRangeStyles(firstText, s, e, isEditing ? textEdit.pendingStyle : null);
+  const vals = { ...baseInspected.values };
+  let alignVal = firstText.align || 'left';
+  let lineHeightVal = Number.isFinite(Number(firstText.lineHeight)) ? Number(firstText.lineHeight) : 1.25;
+
+  if (textObjs.length > 1) {
+    const keys = Object.keys(vals);
+    for (let i = 1; i < textObjs.length; i++) {
+      const ot = textObjs[i].text;
+      const oLen = (ot.content || '').length;
+      const insp = inspectRangeStyles(ot, 0, oLen, null).values;
+      for (const k of keys) {
+        if (vals[k] !== MIXED && (insp[k] === MIXED || insp[k] !== vals[k])) {
+          vals[k] = MIXED;
+        }
+      }
+      const oAlign = ot.align || 'left';
+      if (alignVal !== MIXED && oAlign !== alignVal) alignVal = MIXED;
+      const oLh = Number.isFinite(Number(ot.lineHeight)) ? Number(ot.lineHeight) : 1.25;
+      if (lineHeightVal !== MIXED && Math.abs(oLh - lineHeightVal) > 0.01) lineHeightVal = MIXED;
+    }
+  }
+
+  return { vals, alignVal, lineHeightVal, s, e, hasRange: isEditing && e > s };
+}
+
 /**
- * Contextual Rich Text Formatting Bar (Desktop top bar + Mobile thumb strip)
+ * Contextual Rich Text Formatting Bar (Desktop top bar + Mobile thumb strip).
+ * Supports single inline text editing as well as batch formatting of 1+ selected text objects.
  */
 export function buildRichTextContextBar(ctx) {
   const {
@@ -15,6 +48,7 @@ export function buildRichTextContextBar(ctx) {
     copiedRichStyle,
     isMobile,
     onApplyStylePatch,
+    onApplyLineHeight,
     onToggleStyleProp,
     onCycleCase,
     onCycleAlign,
@@ -33,22 +67,22 @@ export function buildRichTextContextBar(ctx) {
 
   if (!doc || activeTool === 'knife' || activeTool === 'direct') return null;
 
-  const targetId = textEdit?.textId || (selectedIds.length === 1 ? selectedIds[0] : null);
-  const obj = targetId ? doc.objects[targetId] : null;
-  if (!obj || obj.kind !== 'text') return null;
+  const isEditing = Boolean(textEdit?.textId && doc.objects[textEdit.textId]?.kind === 'text');
+  const textObjs = isEditing
+    ? [doc.objects[textEdit.textId]]
+    : (Array.isArray(selectedIds) ? selectedIds : [])
+        .map((id) => doc.objects[id])
+        .filter((o) => o && o.kind === 'text');
 
-  const t = obj.text;
-  const isEditing = Boolean(textEdit && textEdit.textId === obj.id);
-  const len = (t.content || '').length;
-  const s = isEditing ? Math.min(textEdit.anchor, textEdit.focus) : 0;
-  const e = isEditing ? Math.max(textEdit.anchor, textEdit.focus) : len;
-  const hasRange = isEditing && e > s;
+  if (textObjs.length === 0) return null;
 
-  const inspected = inspectRangeStyles(t, s, e, isEditing ? textEdit.pendingStyle : null);
-  const vals = inspected.values;
+  const obj = textObjs[0];
+  const isMulti = !isEditing && textObjs.length > 1;
+  const { vals, alignVal, lineHeightVal, s, e, hasRange } = mergeTextBarValues(textObjs, isEditing, textEdit);
 
   const bar = el('div', {
     className: isMobile ? 'node-ctx-bar mobile-thumb rich-ctx-bar' : 'node-ctx-bar desktop-top rich-ctx-bar',
+    'data-rich-text-bar': 'true',
     onPointerDown: (ev) => {
       // Preserve canvas text selection focus when clicking buttons
       if (!(ev.target instanceof HTMLInputElement) && !(ev.target instanceof HTMLSelectElement)) {
@@ -58,7 +92,9 @@ export function buildRichTextContextBar(ctx) {
   });
 
   // Scope tag (neutral accent style)
-  const scopeLabel = !isEditing
+  const scopeLabel = isMulti
+    ? `${textObjs.length} textos`
+    : !isEditing
     ? 'Texto'
     : hasRange
     ? `${e - s} car.`
@@ -73,10 +109,10 @@ export function buildRichTextContextBar(ctx) {
     {
       className: 'studio-input node-ctx-select',
       style: { maxWidth: isMobile ? '104px' : '136px' },
-      title: 'Família tipográfica do trecho',
+      title: isMulti ? 'Família tipográfica dos textos selecionados' : 'Família tipográfica do trecho',
       onChange: (ev) => {
         if (ev.target.value !== '__MIXED__') {
-          onApplyStylePatch({ fontFamily: ev.target.value }, 'Alterar fonte do trecho');
+          onApplyStylePatch({ fontFamily: ev.target.value }, isMulti ? 'Alterar fonte dos textos' : 'Alterar fonte do trecho');
         }
       },
     },
@@ -87,6 +123,38 @@ export function buildRichTextContextBar(ctx) {
   );
   fontSel.value = isMixed(vals.fontFamily) ? '__MIXED__' : vals.fontFamily;
   bar.appendChild(fontSel);
+
+  // Font Weight selector
+  const weightChoices = [
+    [300, 'Light'],
+    [400, 'Normal'],
+    [500, 'Médio'],
+    [600, 'Semi'],
+    [700, 'Negrito'],
+    [800, 'Extra'],
+    [900, 'Black'],
+  ];
+  const weightMixed = isMixed(vals.fontWeight);
+  const weightSel = el(
+    'select',
+    {
+      className: 'studio-input node-ctx-select rich-weight-select',
+      title: 'Peso da fonte',
+      'aria-label': 'Peso da fonte',
+      onChange: (ev) => {
+        if (ev.target.value !== '__MIXED__') {
+          const w = Number(ev.target.value);
+          onApplyStylePatch({ fontWeight: w, bold: w >= 700 }, 'Alterar peso da fonte');
+        }
+      },
+    },
+    [
+      ...(weightMixed ? [el('option', { value: '__MIXED__' }, 'Misto')] : []),
+      ...weightChoices.map(([w, lbl]) => el('option', { value: String(w) }, lbl)),
+    ]
+  );
+  weightSel.value = weightMixed ? '__MIXED__' : String(Math.round(Number(vals.fontWeight) || 600));
+  bar.appendChild(weightSel);
 
   // Font Size stepper
   const sizeMixed = isMixed(vals.fontSize);
@@ -234,17 +302,74 @@ export function buildRichTextContextBar(ctx) {
 
   bar.appendChild(el('span', { className: 'node-ctx-sep' }));
 
-  // Align quick cycler + Superscript / Subscript
+  // Align quick cycler + Line Height + Letter Spacing + Superscript / Subscript
   if (onCycleAlign) {
     const alignIconMap = { left: 'alignLeft', center: 'alignCenter', right: 'alignRight', justify: 'alignJustify' };
     const alignTitleMap = { left: 'Esquerda', center: 'Centro', right: 'Direita', justify: 'Justificado' };
-    const curAl = t.align || 'left';
+    const curAl = isMixed(alignVal) ? 'left' : alignVal || 'left';
     bar.appendChild(
       el('button', {
         className: `node-ctx-btn ${isMobile ? 'touch-target' : ''}`,
-        title: `Alinhamento: ${alignTitleMap[curAl] || 'Esquerda'} (clique para alternar)`,
+        'data-mixed': String(isMixed(alignVal)),
+        title: isMixed(alignVal)
+          ? 'Alinhamento (Misto — clique para unificar)'
+          : `Alinhamento: ${alignTitleMap[curAl] || 'Esquerda'} (clique para alternar)`,
         onClick: onCycleAlign,
       }, icon(alignIconMap[curAl] || 'alignLeft', 14))
+    );
+  }
+
+  // Letter spacing (tracking) micro input
+  const lsMixed = isMixed(vals.letterSpacing);
+  const lsInput = el('input', {
+    type: 'number',
+    min: '-20',
+    max: '200',
+    step: '0.5',
+    className: 'studio-input font-mono-num rich-micro-input',
+    placeholder: lsMixed ? '—' : '0',
+    value: lsMixed ? '' : String(Math.round((Number(vals.letterSpacing) || 0) * 10) / 10),
+    title: 'Espaçamento entre letras (px)',
+    'aria-label': 'Espaçamento entre letras',
+    onChange: (ev) => {
+      const v = Number(ev.target.value);
+      if (Number.isFinite(v) && v >= -20 && v <= 200) {
+        onApplyStylePatch({ letterSpacing: v }, 'Ajustar espaçamento entre letras');
+      }
+    },
+  });
+  bar.appendChild(
+    el('label', { className: 'rich-micro-wrap', title: 'Espaçamento entre letras (px)' }, [
+      el('span', { className: 'rich-micro-label' }, 'AV'),
+      lsInput,
+    ])
+  );
+
+  // Line height micro input
+  if (onApplyLineHeight) {
+    const lhMixed = isMixed(lineHeightVal);
+    const lhInput = el('input', {
+      type: 'number',
+      min: '0.6',
+      max: '5',
+      step: '0.05',
+      className: 'studio-input font-mono-num rich-micro-input',
+      placeholder: lhMixed ? '—' : '1.25',
+      value: lhMixed ? '' : String(Math.round((Number(lineHeightVal) || 1.25) * 100) / 100),
+      title: 'Altura da linha (entrelinha)',
+      'aria-label': 'Altura da linha',
+      onChange: (ev) => {
+        const v = Number(ev.target.value);
+        if (Number.isFinite(v) && v >= 0.6 && v <= 5) {
+          onApplyLineHeight(v);
+        }
+      },
+    });
+    bar.appendChild(
+      el('label', { className: 'rich-micro-wrap', title: 'Altura da linha (entrelinha)' }, [
+        el('span', { className: 'rich-micro-label' }, 'LH'),
+        lhInput,
+      ])
     );
   }
 
@@ -278,23 +403,23 @@ export function buildRichTextContextBar(ctx) {
   bar.append(
     el('button', {
       className: `node-ctx-btn ${isMobile ? 'touch-target' : ''}`,
-      title: 'Copiar formatação do trecho (Ctrl+Shift+C)',
+      title: isMulti ? 'Copiar formatação do 1º texto' : 'Copiar formatação do trecho (Ctrl+Shift+C)',
       onClick: onCopyFormatting,
     }, icon('copy', 14)),
     el('button', {
       className: `node-ctx-btn ${isMobile ? 'touch-target' : ''}`,
       disabled: !copiedRichStyle,
-      title: 'Colar formatação copiada (Ctrl+Shift+V)',
+      title: isMulti ? 'Colar formatação em todos os textos' : 'Colar formatação copiada (Ctrl+Shift+V)',
       onClick: onPasteFormatting,
     }, icon('wand', 14)),
     el('button', {
       className: `node-ctx-btn ${isMobile ? 'touch-target' : ''}`,
-      title: 'Limpar formatação do trecho (Ctrl+\\)',
+      title: isMulti ? 'Limpar formatação dos textos' : 'Limpar formatação do trecho (Ctrl+\\)',
       onClick: onClearFormatting,
     }, icon('removeFormatting', 14))
   );
 
-  if (!isMobile) {
+  if (!isMobile && !isMulti) {
     bar.append(
       el('button', {
         className: 'node-ctx-btn',
@@ -316,50 +441,52 @@ export function buildRichTextContextBar(ctx) {
 
   bar.appendChild(el('span', { className: 'node-ctx-sep' }));
 
-  if (!isEditing) {
-    bar.appendChild(
-      el('button', {
-        className: `node-ctx-btn primary ${isMobile ? 'touch-target' : ''}`,
-        title: 'Editar texto diretamente no canvas',
-        onClick: () => onEnterInlineEdit(obj.id),
-      }, [icon('text', 14), el('span', {}, isMobile ? 'Editar' : 'Editar no Canvas')])
-    );
-  } else {
-    bar.appendChild(
-      el('button', {
-        className: `node-ctx-btn primary ${isMobile ? 'touch-target' : ''}`,
-        title: 'Concluir edição (Esc)',
-        onClick: onExitInlineEdit,
-      }, [icon('check', 14), el('span', {}, 'Concluir')])
-    );
-  }
+  if (!isMulti) {
+    if (!isEditing) {
+      bar.appendChild(
+        el('button', {
+          className: `node-ctx-btn primary ${isMobile ? 'touch-target' : ''}`,
+          title: 'Editar texto diretamente no canvas',
+          onClick: () => onEnterInlineEdit(obj.id),
+        }, [icon('text', 14), el('span', {}, isMobile ? 'Editar' : 'Editar no Canvas')])
+      );
+    } else {
+      bar.appendChild(
+        el('button', {
+          className: `node-ctx-btn primary ${isMobile ? 'touch-target' : ''}`,
+          title: 'Concluir edição (Esc)',
+          onClick: onExitInlineEdit,
+        }, [icon('check', 14), el('span', {}, 'Concluir')])
+      );
+    }
 
-  if (onConvertTextVector) {
-    bar.appendChild(
-      el('button', {
-        className: `node-ctx-btn ${isMobile ? 'touch-target' : ''}`,
-        title: 'Converter em objetos vetoriais (curvas editáveis)',
-        onClick: () => onConvertTextVector(obj.id),
-      }, [icon('pen', 14), ...(isMobile ? [] : [el('span', {}, 'Vetores')])])
-    );
-  }
+    if (onConvertTextVector) {
+      bar.appendChild(
+        el('button', {
+          className: `node-ctx-btn ${isMobile ? 'touch-target' : ''}`,
+          title: 'Converter em objetos vetoriais (curvas editáveis)',
+          onClick: () => onConvertTextVector(obj.id),
+        }, [icon('pen', 14), ...(isMobile ? [] : [el('span', {}, 'Vetores')])])
+      );
+    }
 
-  if (onRasterizeText) {
-    bar.appendChild(
-      el('button', {
-        className: `node-ctx-btn ${isMobile ? 'touch-target' : ''}`,
-        title: 'Rasterizar texto em PNG transparente',
-        onClick: () => onRasterizeText(obj.id),
-      }, [icon('image', 14), ...(isMobile ? [] : [el('span', {}, 'Raster')])])
-    );
+    if (onRasterizeText) {
+      bar.appendChild(
+        el('button', {
+          className: `node-ctx-btn ${isMobile ? 'touch-target' : ''}`,
+          title: 'Rasterizar texto em PNG transparente',
+          onClick: () => onRasterizeText(obj.id),
+        }, [icon('image', 14), ...(isMobile ? [] : [el('span', {}, 'Raster')])])
+      );
+    }
   }
 
   bar.appendChild(
     el('button', {
       className: `node-ctx-btn ${isMobile ? 'touch-target' : ''}`,
-      title: isMobile ? 'Mais opções tipográficas' : 'Abrir editor expandido / revisão',
-      onClick: () => (isMobile ? onOpenSheet?.('propriedades') : onOpenTextModal?.(obj.id)),
-    }, [icon('sliders', 14), ...(isMobile ? [el('span', {}, 'Mais')] : [])])
+      title: isMobile ? 'Mais opções tipográficas' : isMulti ? 'Abrir propriedades tipográficas' : 'Abrir editor expandido / revisão',
+      onClick: () => (isMobile || isMulti ? onOpenSheet?.('propriedades') : onOpenTextModal?.(obj.id)),
+    }, [icon('sliders', 14), ...(isMobile || isMulti ? [el('span', {}, 'Mais')] : [])])
   );
 
   return bar;

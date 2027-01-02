@@ -398,6 +398,24 @@
   font-size: 15px;
 }
 
+.node-ctx-bar.mobile-thumb .rich-weight-select,
+.node-ctx-bar.mobile-thumb .rich-weight-select.studio-select {
+  height: 44px;
+  min-width: 96px;
+  font-size: 14px;
+}
+
+.node-ctx-bar.mobile-thumb .rich-micro-wrap {
+  height: 44px;
+}
+
+.node-ctx-bar.mobile-thumb .rich-micro-input,
+.node-ctx-bar.mobile-thumb .rich-micro-input.studio-input {
+  width: 58px;
+  height: 44px;
+  font-size: 14px;
+}
+
 @media (max-width: 767px) {
   input,
   select,
@@ -419,6 +437,18 @@
     padding: 9px 11px;
     font-size: 12.5px;
     min-height: 36px;
+  }
+  .rich-hl-align-grid {
+    grid-template-columns: repeat(3, 36px);
+    grid-template-rows: repeat(3, 36px);
+  }
+  .rich-hl-align-cell {
+    width: 36px;
+    height: 36px;
+  }
+  .rich-hl-axis-btn {
+    min-height: 36px;
+    font-size: 12px;
   }
   .layer-tree-row.is-mobile {
     min-height: 46px;
@@ -674,6 +704,90 @@
 .node-ctx-bar.mobile-thumb.art-ctx-bar .art-ctx-select {
   max-width: 160px;
 }
+
+/* Identificação de Formas (RN) — alvos de toque >= 44px no mobile */
+.ns-panel-embedded.is-mobile .ns-touch-btn,
+.ns-panel-embedded.is-mobile .ns-touch-row,
+.ns-floating-panel.mobile .ns-touch-btn,
+.ns-floating-panel.mobile .ns-touch-row {
+  min-height: 44px;
+}
+
+.ns-panel-embedded.is-mobile .ns-nav-row,
+.ns-floating-panel.mobile .ns-nav-row {
+  grid-template-columns: 44px 1fr 44px;
+}
+
+.ns-panel-embedded.is-mobile .ns-touch-chip,
+.ns-floating-panel.mobile .ns-touch-chip {
+  min-width: 34px;
+  height: 34px;
+  font-size: 11px;
+}
+
+.ns-panel-embedded.is-mobile .ns-swatch,
+.ns-floating-panel.mobile .ns-swatch {
+  width: 30px;
+  height: 30px;
+}
+
+.ns-panel-embedded.is-mobile .ns-color-input,
+.ns-floating-panel.mobile .ns-color-input {
+  width: 34px;
+  height: 30px;
+}
+
+.ns-panel-embedded.is-mobile .ns-slider,
+.ns-floating-panel.mobile .ns-slider {
+  min-height: 36px;
+}
+
+/* Botão compacto de Histórico no canto superior direito do canvas (mobile) */
+.mobile-history-fab {
+  position: absolute;
+  top: 10px;
+  right: 10px;
+  z-index: 26;
+  width: 34px;
+  height: 34px;
+  padding: 0;
+  border-radius: 10px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  background: var(--glass-elevated);
+  backdrop-filter: blur(12px);
+  -webkit-backdrop-filter: blur(12px);
+  color: var(--text-primary);
+  border: 1px solid var(--border-strong);
+  box-shadow: var(--shadow-sm), inset 0 1px 0 var(--hairline-inner);
+  cursor: pointer;
+  transition: background-color 120ms ease, border-color 120ms ease, transform 100ms ease, color 120ms ease;
+}
+
+.mobile-history-fab[data-has-rulers="true"] {
+  top: 28px;
+}
+
+.mobile-history-fab:active {
+  transform: scale(0.93);
+}
+
+.mobile-history-fab[data-active="true"] {
+  background: var(--accent-soft);
+  border-color: var(--accent-bright);
+  color: var(--accent-bright);
+}
+
+:is(html.liquid-glass, html.liquid-glass-heavy) .mobile-history-fab {
+  background: var(--lg-panel-bg);
+  backdrop-filter: var(--lg-blur);
+  -webkit-backdrop-filter: var(--lg-blur);
+  border-color: var(--border-strong);
+  box-shadow: var(--shadow-md), var(--lg-specular);
+}
+
+
 
 
 

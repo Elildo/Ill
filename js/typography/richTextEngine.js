@@ -25,6 +25,8 @@ export const RUN_STYLE_KEYS = [
   'backgroundColor',
   'backgroundPadding',
   'backgroundRadius',
+  'backgroundAlignX',
+  'backgroundAlignY',
   'letterSpacing',
   'wordSpacing',
   'kerning',
@@ -62,6 +64,8 @@ export const DEFAULT_RICH_STYLE = {
   backgroundColor: null,
   backgroundPadding: 3,
   backgroundRadius: 3,
+  backgroundAlignX: 'center',
+  backgroundAlignY: 'middle',
   letterSpacing: 0,
   wordSpacing: 0,
   kerning: 'auto',
@@ -81,6 +85,8 @@ export const DEFAULT_RICH_STYLE = {
 };
 
 const VALID_DECO_STYLES = new Set(['solid', 'double', 'dotted', 'dashed', 'wavy']);
+const VALID_BG_ALIGN_X = new Set(['left', 'center', 'right']);
+const VALID_BG_ALIGN_Y = new Set(['top', 'middle', 'bottom']);
 
 export function getBaseTextStyle(text = {}) {
   const fontWeight = Number.isFinite(Number(text.fontWeight))
@@ -114,8 +120,10 @@ export function getBaseTextStyle(text = {}) {
     gradientTo: text.gradientTo ?? DEFAULT_RICH_STYLE.gradientTo,
     gradientAngle: Number.isFinite(Number(text.gradientAngle)) ? Number(text.gradientAngle) : 0,
     backgroundColor: text.backgroundColor ?? null,
-    backgroundPadding: Number.isFinite(Number(text.backgroundPadding)) ? Math.max(0, Math.min(16, Number(text.backgroundPadding))) : DEFAULT_RICH_STYLE.backgroundPadding,
+    backgroundPadding: Number.isFinite(Number(text.backgroundPadding)) ? Math.max(0, Math.min(1000, Number(text.backgroundPadding))) : DEFAULT_RICH_STYLE.backgroundPadding,
     backgroundRadius: Number.isFinite(Number(text.backgroundRadius)) ? Math.max(0, Math.min(20, Number(text.backgroundRadius))) : DEFAULT_RICH_STYLE.backgroundRadius,
+    backgroundAlignX: VALID_BG_ALIGN_X.has(text.backgroundAlignX) ? text.backgroundAlignX : DEFAULT_RICH_STYLE.backgroundAlignX,
+    backgroundAlignY: VALID_BG_ALIGN_Y.has(text.backgroundAlignY) ? text.backgroundAlignY : DEFAULT_RICH_STYLE.backgroundAlignY,
     letterSpacing: Number.isFinite(Number(text.letterSpacing)) ? Number(text.letterSpacing) : 0,
     wordSpacing: Number.isFinite(Number(text.wordSpacing)) ? Number(text.wordSpacing) : 0,
     kerning: text.kerning ?? 'auto',
@@ -190,10 +198,16 @@ export function normalizeStylePatch(patch = {}) {
     out.backgroundColor = null;
   }
   if (out.backgroundPadding !== undefined) {
-    out.backgroundPadding = Math.max(0, Math.min(16, Number(out.backgroundPadding) || 0));
+    out.backgroundPadding = Math.max(0, Math.min(1000, Number(out.backgroundPadding) || 0));
   }
   if (out.backgroundRadius !== undefined) {
     out.backgroundRadius = Math.max(0, Math.min(20, Number(out.backgroundRadius) || 0));
+  }
+  if (out.backgroundAlignX !== undefined) {
+    out.backgroundAlignX = VALID_BG_ALIGN_X.has(out.backgroundAlignX) ? out.backgroundAlignX : 'center';
+  }
+  if (out.backgroundAlignY !== undefined) {
+    out.backgroundAlignY = VALID_BG_ALIGN_Y.has(out.backgroundAlignY) ? out.backgroundAlignY : 'middle';
   }
   return out;
 }
@@ -602,6 +616,8 @@ export function clearFormattingInRange(text, start, end) {
       backgroundColor: null,
       backgroundPadding: 3,
       backgroundRadius: 3,
+      backgroundAlignX: 'center',
+      backgroundAlignY: 'middle',
       letterSpacing: 0,
       wordSpacing: 0,
       kerning: 'auto',

@@ -172,6 +172,34 @@
   flex-shrink: 0;
 }
 
+.rich-weight-select {
+  max-width: 82px;
+  min-width: 72px;
+  font-size: 11px;
+  flex-shrink: 0;
+}
+
+.rich-micro-wrap {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  flex-shrink: 0;
+}
+
+.rich-micro-label {
+  font-size: 10px;
+  font-weight: 700;
+  color: var(--text-muted);
+}
+
+.rich-micro-input {
+  width: 52px;
+  height: 28px;
+  padding: 0 4px;
+  text-align: center;
+  font-size: 11px;
+}
+
 .rich-color-pill {
   position: relative;
   overflow: hidden;
@@ -194,6 +222,109 @@
   height: 100%;
   opacity: 0;
   cursor: pointer;
+}
+
+.rich-hl-settings {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 8px;
+  border-radius: 8px;
+  background: var(--bg-elevated);
+  border: 1px solid var(--border-subtle);
+}
+
+.rich-hl-align-box {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+
+.rich-hl-align-grid {
+  display: grid;
+  grid-template-columns: repeat(3, 24px);
+  grid-template-rows: repeat(3, 24px);
+  gap: 3px;
+  padding: 4px;
+  border-radius: 8px;
+  background: var(--bg-surface);
+  border: 1px solid var(--border-subtle);
+  flex-shrink: 0;
+}
+
+.rich-hl-align-cell {
+  width: 24px;
+  height: 24px;
+  padding: 0;
+  border-radius: 5px;
+  border: 1px solid transparent;
+  background: transparent;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+  transition: background-color 110ms ease, border-color 110ms ease;
+}
+
+.rich-hl-align-cell:hover {
+  background: var(--accent-soft);
+  border-color: var(--border-accent);
+}
+
+.rich-hl-align-cell[data-active="true"] {
+  background: var(--accent-primary);
+  border-color: var(--accent-primary);
+}
+
+.rich-hl-align-dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 999px;
+  background: var(--text-muted);
+  transition: background-color 110ms ease, transform 110ms ease;
+}
+
+.rich-hl-align-cell[data-active="true"] .rich-hl-align-dot {
+  background: #ffffff;
+  transform: scale(1.18);
+}
+
+.rich-hl-align-axes {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.rich-hl-axis-row {
+  display: grid;
+  grid-template-columns: repeat(3, 1fr);
+  gap: 3px;
+}
+
+.rich-hl-axis-btn {
+  padding: 4px 4px;
+  font-size: 10.5px;
+  font-weight: 600;
+  border-radius: 5px;
+  border: 1px solid var(--border-subtle);
+  background: var(--bg-surface);
+  color: var(--text-secondary);
+  cursor: pointer;
+  white-space: nowrap;
+  transition: background-color 110ms ease, border-color 110ms ease, color 110ms ease;
+}
+
+.rich-hl-axis-btn:hover {
+  color: var(--text-primary);
+  background: var(--bg-hover);
+}
+
+.rich-hl-axis-btn[data-active="true"] {
+  color: var(--accent-bright);
+  background: var(--accent-soft);
+  border-color: var(--accent-primary);
 }
 
 .rich-subtabs {
